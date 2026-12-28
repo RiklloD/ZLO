@@ -130,6 +130,7 @@ test "a project on a linked computer is asked there and an old one is not asked"
         zlo.mission.aside.on(mut s, .Made { parent: "box-bench", child: "side" })
         let .Some(i) = zlo.chat.find(s, "side") else { assert false; return }
         assert s.chat.talks[i].on == "fedora" && s.chat.talks[i].aside && zlo.mission.live.runs_on(s, "side") == "fedora"
+        assert zlo.mission.aside.trouble(s, "box-bench").is_empty()
         // The follow-up goes to the same one.
         zlo.mission.aside.on(mut s, .Asked { parent: "box-bench", got: .Ok(zlo.scenes.pane.ack()) })
         zlo.mission.sheet.on(mut s, .Say(.Edit(.Insert { text: "and what is left?" })))

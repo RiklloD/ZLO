@@ -301,7 +301,8 @@ pub fn trouble(s: zlo.State, parent: str) -> str {
     let c = chat(s, parent)
     if !c.why.is_empty() { return c.why }
     if silent(s, parent) { return "${zlo.mission.live.label(s, zlo.mission.live.runs_on(s, parent))} isn't answering." }
-    if zlo.chat.find(s, c.child) is .Some(i) { zlo.mission.phrase.plain(s.chat.talks[i].error) } else { "" }
+    let said = if zlo.chat.find(s, c.child) is .Some(i) { s.chat.talks[i].error.clone() } else { "" }
+    if said.is_empty() { "" } else { zlo.mission.phrase.plain(said) }
 }
 
 /// It is on a linked computer that does not answer now.
