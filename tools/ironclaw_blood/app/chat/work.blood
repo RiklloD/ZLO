@@ -70,14 +70,17 @@ pub enum Job {
 pub fn refresh(mut s: zlo.State, i: u64) {
     if s.chat.talks[i].work.loading { s.chat.talks[i].work.stale = true; return }
     if s.fixture { return }
-    s.chat.talks[i].work.loading = true
     let w = s.chat.talks[i].work
     // A merge waiting for the next message turns sent once it is.
     let lineage = !w.lineage_loaded || w.lineage.merges_in.find_index({ m => m.status == "pending" }) is .Some(_)
-    ask(mut s, i, .Read { lineage })
+    s.chat.talks[i].work.loading = ask(mut s, i, .Read { lineage })
 }
 
-priv fn ask(mut s: zlo.State, i: u64, move job: Job) { s.run("", .Chat(.Work { no: s.chat.talks[i].no, thread_id: s.chat.talks[i].thread_id.clone(), job })) }
+/// False when the computer it is on does not answer now.
+priv fn ask(mut s: zlo.State, i: u64, move job: Job) -> bool {
+    let (no, thread_id) = (s.chat.talks[i].no, s.chat.talks[i].thread_id.clone())
+    zlo.chat.hand(mut s, i, "", .Work { no, thread_id, job: move job })
+}
 
 pub fn on(mut s: zlo.State, i: u64, move say: Say) {
     match move say {
@@ -89,7 +92,7 @@ pub fn on(mut s: zlo.State, i: u64, move say: Say) {
             refresh(mut s, i)
             tick(mut s, i)
         }
-        .Cancel { task_id } => ask(mut s, i, .Cancel { task_id })
+        .Cancel { task_id } => { let _ = ask(mut s, i, .Cancel { task_id }) }
         .Cancelled { task } => match move task {
             .Ok(view) => {
                 for k in 0..s.chat.talks[i].work.tasks.len() { if s.chat.talks[i].work.tasks[k].task_id == view.task_id { s.chat.talks[i].work.tasks[k] = view.clone() } }
@@ -97,15 +100,14 @@ pub fn on(mut s: zlo.State, i: u64, move say: Say) {
             }
             .Err(f) => zlo.chat.failed(mut s, i, f)
         }
-        .Fork { at } => if !s.chat.talks[i].work.busy { s.chat.talks[i].work.busy = true; ask(mut s, i, .Fork { run: at.run, before: s.chat.talks[i].t.missing_before(at.gap), held: s.chat.talks[i].t.held() }) }
+        .Fork { at } => if !s.chat.talks[i].work.busy { s.chat.talks[i].work.busy = ask(mut s, i, .Fork { run: at.run, before: s.chat.talks[i].t.missing_before(at.gap), held: s.chat.talks[i].t.held() }) }
         .Forked { fork } => {
             s.chat.talks[i].work.busy = false
             match move fork { .Ok(f) => zlo.chat.go_to(mut s, f.fork_thread_id), .Err(f) => zlo.chat.failed(mut s, i, f) }
         }
         .MergeBack => if !s.chat.talks[i].work.busy {
-            s.chat.talks[i].work.busy = true
             s.chat.talks[i].work.note = ""
-            ask(mut s, i, .MergeBack)
+            s.chat.talks[i].work.busy = ask(mut s, i, .MergeBack)
         }
         .Merged { back } => {
             s.chat.talks[i].work.busy = false
@@ -119,9 +121,8 @@ pub fn on(mut s: zlo.State, i: u64, move say: Say) {
             }
         }
         .Queue { action } => if !s.chat.talks[i].work.busy {
-            s.chat.talks[i].work.busy = true
             s.chat.talks[i].work.note = ""
-            ask(mut s, i, .Queue { action })
+            s.chat.talks[i].work.busy = ask(mut s, i, .Queue { action })
         }
         .Queued { queue } => {
             s.chat.talks[i].work.busy = false
@@ -162,17 +163,21 @@ priv fn read(
     }
     if move lineage is .Some(.Ok(l)) {
         // A native fork already carries its parent's messages in its own timeline.
-        let prefix = l.forked_from is .Some(from) && !from.is_native_fork()
-        let merged = !l.merges_in.is_empty()
+        // What a side chat was told of the work beside it is nothing the person has to read again.
+        let own = s.chat.talks[i].aside
+        let prefix = !own && l.forked_from is .Some(from) && !from.is_native_fork()
+        let merged = !own && !l.merges_in.is_empty()
+        if own && l.forked_from is .Some(from) && from.is_native_fork() && from.created_at > 0 { s.chat.talks[i].t.set_hide_before_ms(.Some(from.created_at)); zlo.chat.refold(mut s, i) }
         // The strip names both by their titles, also those the list does not reach back to.
         let kin: Vec<str> = []
         if l.delegated_from is .Some(t) { kin.push(t.parent_thread_id.clone()) }
         if l.forked_from is .Some(from) { kin.push(from.source_thread.clone()) }
         s.chat.talks[i].work.lineage = move l
-        zlo.titles.ensure(mut s, kin)
+        // The engine in use does not know the threads of another.
+        if s.chat.talks[i].on.is_empty() { zlo.titles.ensure(mut s, kin) }
         s.chat.talks[i].work.lineage_loaded = true
-        if prefix { ask(mut s, i, .Prefix) }
-        if merged { ask(mut s, i, .Merges) }
+        if prefix { let _ = ask(mut s, i, .Prefix) }
+        if merged { let _ = ask(mut s, i, .Merges) }
     }
     show_tasks(mut s, i)
     // A run the transcript still shows at work though it stopped: its end was missed.

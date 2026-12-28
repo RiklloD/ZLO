@@ -18,6 +18,8 @@ here on this app is its own measure, and new work goes only here.
   `toggle`, ⇧⌘U, the title bar's "Classic", the `mission_home` preference);
 - the app always opens on the garden. Its left bar is the desk, its right pane shows a thread's sheet, the
   history or Nova; settings pages open from it and lead back to it;
+- a card's side chat (`app/mission/aside.blood`) is what is left of Classic's: the sign beside close, or a question to
+  Nova about one project, turns the card to it. Its field asks, the card's "What next?" instructs; neither sends the other's words;
 - "Open full thread", which left for Classic, widens the right pane to the whole conversation with its full
   composer; Esc or the same button narrows it again.
 

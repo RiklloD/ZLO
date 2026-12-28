@@ -86,6 +86,7 @@ pub mod schedules;
 mod scripts;
 pub mod segments;
 pub mod session_imports;
+mod side_chats;
 mod standin_route;
 pub mod standing;
 #[cfg(test)]

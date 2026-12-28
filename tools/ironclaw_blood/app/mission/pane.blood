@@ -46,7 +46,7 @@ priv fn msg(move m: Msg) -> zlo.Msg { .Mission(.Pane(move m)) }
 pub fn on(mut s: zlo.State, move m: Msg) {
     match move m {
         .Close => {
-            if !zlo.mission.reader.close(mut s) && !zlo.mission.sheet.narrow(mut s) && !zlo.mission.sheet.close(mut s) { let _ = zlo.mission.ledger.close(mut s) }
+            if !zlo.mission.reader.close(mut s) && !zlo.mission.aside.leave(mut s) && !zlo.mission.sheet.narrow(mut s) && !zlo.mission.sheet.close(mut s) { let _ = zlo.mission.ledger.close(mut s) }
             zlo.mission.round.resume(mut s)
         }
         .Moved { x, y } => {
@@ -201,7 +201,7 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, page_w: f32, page_h: f32) {
 priv fn stands_tall(s: zlo.State) -> bool {
     if covers(s) || is_full(s) { return true }
     if s.mission.reader.open is .Some(r) { return r.page is .Read { .. } | .Change { .. } }
-    if s.mission.sheet.open is .Some(x) { return x.work }
+    if s.mission.sheet.open is .Some(x) { return x.work || x.aside }
     if s.mission.ledger.open is .Some(_) { return true }
     false
 }
@@ -312,14 +312,15 @@ priv fn runs(s: zlo.State, mut v: ui.View<zlo.Msg>, on: ui.Color) {
 }
 
 /// A pane's first line: where it is, each step the way there, then the way out. `w` is the
-/// room between the gutters. `whole`: it is over a whole conversation, whose computer stands there.
-pub fn head(s: zlo.State, mut v: ui.View<zlo.Msg>, at: Option<Place>, w: f32, on: ui.Color, close_key: str, whole: bool = false) {
+/// room between the gutters. `whole`: it is over a whole conversation, whose computer stands there. `asks`: it
+/// is a card's, and beside the way out stands the one to its side chat.
+pub fn head(s: zlo.State, mut v: ui.View<zlo.Msg>, at: Option<Place>, w: f32, on: ui.Color, close_key: str, whole: bool = false, asks: bool = false) {
     let p = s.l.p
     v.row("mc-pane-head", ui.Box { w: .Fixed { pt: w + 8.0 }, h: .Fixed { pt: 28.0 }, gap: 8.0, align: .Center }) { mut v =>
         if at is .Some(place) {
             let f = s.l.font(zlo.mission.optics.word(p))
             let name = zlo.mission.profile_name(s, place.profile_id) ?? ""
-            let room = w - 28.0 - 12.0 - if whole { runs_width(s, mut v) + 8.0 } else { 0.0 }
+            let room = w - 28.0 - 12.0 - if asks { 32.0 } else { 0.0 } - if whole { runs_width(s, mut v) + 8.0 } else { 0.0 }
             let nw = std.num.min<f32>(std.f32.ceil(v.measure_text(name, f)) + 21.0, room * if place.project is .Some(_) { 0.5 } else { 1.0 })
             step(s, mut v, "mc-place-profile", name, place.profile_id, nw, msg(.ToProfile { id: place.profile_id.clone() }))
             if place.project is .Some(under) {
@@ -331,7 +332,10 @@ pub fn head(s: zlo.State, mut v: ui.View<zlo.Msg>, at: Option<Place>, w: f32, on
         }
         zlo.kit.push(mut v, "room")
         if whole { runs(s, mut v, on) }
-        close(s, mut v, close_key, on)
+        if asks { v.row("ends", ui.Box { w: .Hug, h: .Hug, gap: 4.0 }) { mut v =>
+            sign_button(s, mut v, "mc-sheet-aside-sign", zlo.kit.glyphs.MESSAGES_SQUARE, if zlo.mission.aside.shown(s) { "Back to the answer" } else { "Ask about this" }, on, .Mission(.Sheet(.Aside)))
+            close(s, mut v, close_key, on)
+        } } else { close(s, mut v, close_key, on) }
     }
 }
 

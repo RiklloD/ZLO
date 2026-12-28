@@ -1,0 +1,325 @@
+/// A project's side chat: what the person asks about it is answered there, on the same pane as its
+/// card, while the project itself goes on and hears nothing of it.
+///
+/// It is a fork of the project's thread, marked as its side chat on the engine, which gives it what
+/// the project did since with every question. A project has one, made by the first question and found
+/// again by its mark (`InboxRow.side_chat_of`). A question goes out on a worker as one job (fork,
+/// mark, send), so it arrives also when the person is somewhere else by then.
+///
+/// A project on a linked computer has its side chat there: the question goes to that computer and the answer is
+/// streamed from it. Nothing is relayed through the engine in use.
+///
+/// The sheet hosts it (`Sheet.aside`): the same head, the same field with other words in it, and the
+/// conversation where the brief was.
+namespace zlo.mission.aside
+
+/// What the side chat's thread is called on the engine.
+priv const TITLE: str = "Side chat"
+
+struct Question { id: str, words: str }
+
+/// The side chat of one project or task.
+struct Chat {
+    /// Its thread; empty until the first question made it, or it was found on the engine.
+    child: str = ""
+    /// Asked and not taken by the engine yet, the first of them on its way.
+    waiting: Vec<Question> = []
+    busy: bool = false
+    /// The bubble of the one on its way.
+    row: Option<u64> = .None
+    /// Why the last question did not get through.
+    why: str = ""
+    /// What is written in the field and not asked.
+    draft: str = ""
+}
+
+pub struct Part {
+    /// By the thread each hangs off.
+    chats: Map<str, Chat> = Map.new()
+    /// In pictures and tests, where nothing leaves: every question asked, and of which thread.
+    pub asked: Vec<(str, str)> = []
+}
+
+pub enum Msg {
+    /// The sign in the head of the card: there and back.
+    Toggle
+    /// The side chat of `parent` was made.
+    Made { parent: str, child: str }
+    /// The engine took the first question that waited, or did not.
+    Asked { parent: str, got: Result<zlo.client.wire.SubmitAck, zlo.client.Failure> }
+}
+
+pub enum Job {
+    /// `far`: the linked computer it is asked on, none for the one in use.
+    Ask { far: Option<zlo.client.Client>, channel: str, parent: str, child: str, id: str, words: str }
+    /// What a conversation on a linked computer needs of it.
+    There { client: zlo.client.Client, job: zlo.chat.Job }
+}
+
+priv fn msg(move m: Msg) -> zlo.Msg { .Mission(.Aside(move m)) }
+
+pub fn on(mut s: zlo.State, move m: Msg) {
+    match move m {
+        .Toggle => if !leave(mut s) { enter(mut s) }
+        .Made { parent, child } => made(mut s, parent, child)
+        .Asked { parent, got } => answered(mut s, parent, move got)
+    }
+}
+
+// ── which ────────────────────────────────────────────────────────────────
+
+/// What is known of the side chat of `parent`.
+fn chat(s: zlo.State, parent: str) -> Chat {
+    let c = s.mission.aside.chats.lookup(parent) ?? Chat {}
+    if c.child.is_empty() { c.child = kept(s, parent) }
+    c
+}
+
+/// The side chat of `parent` as the engine lists it: the one last spoken in.
+priv fn kept(s: zlo.State, parent: str) -> str {
+    let on = zlo.mission.live.runs_on(s, parent)
+    if on.is_empty() { return last_of(s.inbox.rows, parent) }
+    for p in s.inbox.peers { if p.key == on && p.list is .Some(l) { return last_of(l.rows, parent) } }
+    ""
+}
+
+/// The side chat of `parent` among `rows` that was last spoken in; empty without one.
+fn last_of(rows: [zlo.client.inbox.InboxRow], parent: str) -> str {
+    let (found, at): (str, i64) = ("", -1)
+    for r in rows { if r.side_chat_of == .Some(parent.clone()) && r.last_activity_at > at { found = r.thread_id.clone(); at = r.last_activity_at } }
+    found
+}
+
+/// The thread that `thread` is a side chat of.
+pub fn parent_of(s: zlo.State, thread: str) -> Option<str> {
+    for p in s.mission.aside.chats.keys() { if (s.mission.aside.chats.lookup(p) ?? Chat {}).child == thread { return .Some(p.clone()) } }
+    if s.inbox.find(thread) is .Some(i) { return s.inbox.rows[i].side_chat_of.clone() }
+    for p in s.inbox.peers { if p.list is .Some(l) { for r in l.rows { if r.thread_id == thread { return r.side_chat_of.clone() } } } }
+    .None
+}
+
+/// Whether `thread` can be asked about beside it, here or on a linked computer: a cloud's cannot.
+pub fn can(s: zlo.State, thread: str) -> bool {
+    let engine: Option<zlo.client.inbox.InboxEngine> = if s.mission.store.task(thread) is .Some(t) { .Some(t.engine.clone()) } else if s.mission.store.project_of(thread) is .Some(p) { .Some(p.engine.clone()) } else { .None }
+    if engine is .Some(e) { !zlo.mission.engines.hosted(e) } else { false }
+}
+
+/// The open sheet shows it instead of the card.
+pub fn shown(s: zlo.State) -> bool { if s.mission.sheet.open is .Some(x) { x.aside && !x.full } else { false } }
+
+/// The side chat on the pane, by its thread; none before its first question.
+pub fn reading(s: zlo.State) -> Option<str> {
+    if !shown(s) { return .None }
+    let child = chat(s, zlo.mission.sheet.thread(s) ?? "").child
+    if child.is_empty() { .None } else { .Some(child) }
+}
+
+/// The linked computer of `parent` whose ZLO is too old to be asked on, by name.
+priv fn too_old(s: zlo.State, parent: str) -> Option<str> {
+    let on = zlo.mission.live.runs_on(s, parent)
+    if zlo.mission.live.takes_questions(s, on) { .None } else { .Some(zlo.mission.live.label(s, on)) }
+}
+
+priv fn update_first(there: str) -> str { "ZLO on $there needs an update before you can ask there." }
+
+// ── there and back ───────────────────────────────────────────────────────
+
+/// Turns the open card to its side chat, with the keys in its field.
+pub fn enter(mut s: zlo.State) {
+    let .Some(parent) = zlo.mission.sheet.thread(s) else { return }
+    if shown(s) || !can(s, parent) { return }
+    if too_old(s, parent) is .Some(there) { zlo.mission.notice(mut s, update_first(there)); return }
+    let _ = zlo.mission.reader.close(mut s)
+    zlo.mission.sheet.turn(mut s, true)
+    if reading(s) is .Some(child) { follow(mut s, child) }
+    zlo.mission.sheet.focus_field(mut s)
+}
+
+/// Back to the card, as it was left. False when it is what shows.
+pub fn leave(mut s: zlo.State) -> bool {
+    if !shown(s) { return false }
+    zlo.mission.sheet.turn(mut s, false)
+    if zlo.mission.sheet.thread(s) is .Some(parent) { if zlo.mission.live.runs_on(s, parent).is_empty() { zlo.mission.thread.open(mut s, parent) } }
+    true
+}
+
+/// Opens the conversation of `child`. Only two are followed live at once: Nova may still be speaking, so it
+/// is the card's that rests until the person is back at it. One on a linked computer is followed beside them.
+priv fn follow(mut s: zlo.State, child: str) {
+    let on = zlo.mission.live.runs_on(s, zlo.mission.sheet.thread(s) ?? "")
+    if !on.is_empty() { zlo.mission.live.remember(mut s, on, [child.clone()]); zlo.chat.open_aside(mut s, child, on); return }
+    let nova = zlo.mission.talk.thread(s)
+    if zlo.chat.find(s, nova) is .Some(i) { if s.chat.talks[i].lane is .Some(_) { zlo.chat.open(mut s, nova) } }
+    zlo.chat.open_aside(mut s, child, "")
+}
+
+// ── asking ───────────────────────────────────────────────────────────────
+
+/// Nova was asked about one project: the question goes on there in the person's own words, wherever they
+/// are, and its side chat opens for it in the garden.
+pub fn carried(mut s: zlo.State, d: zlo.client.mission.MissionPresentDirective) {
+    let (Option.Some(thread), Option.Some(words)) = (d.thread_id.clone(), d.message.clone()) else { return }
+    let front = !s.window.active || s.page is .Mission
+    if front && zlo.mission.live.node_for(s, thread) is .Some(id) {
+        let answers = zlo.mission.talk.answers(s)
+        if zlo.mission.sheet.thread(s) != .Some(thread.clone()) { zlo.mission.open_node(mut s, id) }
+        enter(mut s)
+        // What Nova says to it herself is read under the garden.
+        if answers { zlo.mission.talk.led(mut s, s.mission.focus.clone()) }
+    }
+    ask(mut s, thread, words)
+}
+
+/// Asks `words` in the side chat of `parent`.
+pub fn ask(mut s: zlo.State, parent: str, words: str) {
+    if too_old(s, parent) is .Some(there) { zlo.mission.notice(mut s, update_first(there)); return }
+    let c = chat(s, parent)
+    c.why = ""
+    c.waiting.push(Question { id: zlo.mission.next_action(mut s), words: words.trim() })
+    s.mission.aside.chats.insert(parent.clone(), c)
+    go_on(mut s, parent)
+}
+
+/// Sends the first question that waits, one at a time: the first of all makes the side chat.
+priv fn go_on(mut s: zlo.State, parent: str) {
+    let c = chat(s, parent)
+    if c.busy || c.waiting.is_empty() { return }
+    c.busy = true
+    let q = c.waiting[0].clone()
+    let child = c.child.clone()
+    s.mission.aside.chats.insert(parent.clone(), c)
+    say(mut s, parent)
+    if s.fixture { s.mission.aside.asked.push((parent.clone(), q.words.clone())); return }
+    let on = zlo.mission.live.runs_on(s, parent)
+    let .Some(at) = zlo.mission.peers.at(s, on) else { answered(mut s, parent, .Err(zlo.client.Failure.of_kind(.NotThere))); return }
+    if !on.is_empty() && at.client is .None { answered(mut s, parent, .Err(zlo.client.Failure.of_kind(.NotThere))); return }
+    s.run("", .Mission(.Aside(.Ask { far: at.client.clone(), channel: at.channel.clone(), parent: parent.clone(), child, id: q.id.clone(), words: q.words.clone() })))
+}
+
+/// The question on its way stands in the conversation at once, where that is open.
+priv fn say(mut s: zlo.State, parent: str) {
+    let c = chat(s, parent)
+    if c.row is .Some(_) || !c.busy || c.waiting.is_empty() || c.child.is_empty() || zlo.chat.find(s, c.child) is .None { return }
+    let row = zlo.chat.show_sent(mut s, c.child, c.waiting[0].words, [], false)
+    c.row = .Some(row)
+    s.mission.aside.chats.insert(parent.clone(), c)
+}
+
+fn made(mut s: zlo.State, parent: str, child: str) {
+    let c = chat(s, parent)
+    c.child = child.clone()
+    s.mission.aside.chats.insert(parent.clone(), c)
+    if shown(s) && zlo.mission.sheet.thread(s) == .Some(parent.clone()) { follow(mut s, child); say(mut s, parent) }
+}
+
+fn answered(mut s: zlo.State, parent: str, move got: Result<zlo.client.wire.SubmitAck, zlo.client.Failure>) {
+    let c = chat(s, parent)
+    c.busy = false
+    let row = std.mem.replace(mut c.row, .None)
+    let (why, how, steer): (str, zlo.chat.Settled, Option<str>) = match got {
+        .Ok(a) => match a.landed() {
+            .Refused => ("The side chat is busy. Ask again in a moment.", .Gone, .None)
+            .Steered { .. } => ("", .Steered, a.steer_id.clone())
+            _ => ("", .Started, .None)
+        }
+        .Err(f) => (zlo.mission.phrase.refusal(zlo.mission.phrase.from_computer(f.clone(), zlo.mission.live.label(s, zlo.mission.live.runs_on(s, parent)))), .Gone, .None)
+    }
+    if row is .Some(id) { zlo.chat.settle_sent(mut s, c.child, id, how, steer) }
+    if why.is_empty() { if !c.waiting.is_empty() { let _ = c.waiting.remove(0) catch { std.NotFound { .. } => return } } }
+    else {
+        // Nobody has to write it again: what did not get through is in the field.
+        let words = [q.words.clone() for q in c.waiting]
+        if !c.draft.is_empty() { words.push(c.draft.clone()) }
+        c.waiting.clear()
+        c.draft = std.text.join(words, "\n")
+        c.why = why.clone()
+    }
+    let (child, failed) = (c.child.clone(), !why.is_empty())
+    s.mission.aside.chats.insert(parent.clone(), c)
+    if failed {
+        if shown(s) && zlo.mission.sheet.thread(s) == .Some(parent.clone()) { zlo.mission.sheet.put_back(mut s, take_draft(mut s, parent)) }
+        else { zlo.mission.notice(mut s, "Your question didn't get through. $why") }
+        return
+    }
+    if zlo.chat.find(s, child) is .Some(i) { zlo.chat.load(mut s, i); zlo.chat.work.refresh(mut s, i) }
+    go_on(mut s, parent)
+}
+
+// ── the field ────────────────────────────────────────────────────────────
+
+/// Its field's words are kept apart from the card's: a question never ends up in "What next?".
+pub fn keep_draft(mut s: zlo.State, parent: str, words: str) {
+    let c = chat(s, parent)
+    c.draft = words.clone()
+    s.mission.aside.chats.insert(parent.clone(), c)
+}
+
+pub fn take_draft(mut s: zlo.State, parent: str) -> str {
+    let c = chat(s, parent)
+    let words = std.mem.replace(mut c.draft, "")
+    s.mission.aside.chats.insert(parent.clone(), c)
+    words
+}
+
+// ── on a worker ──────────────────────────────────────────────────────────
+
+pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken) needs { zlo.client.Wire, zlo.host.Pipe, std.sys.Fs } {
+    match move job {
+        .There { client, job } => zlo.chat.run(move job, client, msgs, wake, cancel)
+        .Ask { far, channel, parent, child, id, words } => {
+            let there = far is .Some(_)
+            let on = if far is .Some(x) { x.clone() } else if c is .Some(x) { x.clone() } else { return }
+            put(on, there, channel, parent, child, zlo.client.threads.Outgoing { id, words }, msgs, wake)
+        }
+    }
+}
+
+/// Asks in the side chat `child` of `parent` on the computer `on`, which is made when there is none.
+priv fn put(on: zlo.client.Client, there: bool, channel: str, parent: str, child: str, out: zlo.client.threads.Outgoing, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake) needs { zlo.client.Wire, zlo.host.Pipe } {
+    let got: Result<zlo.client.wire.SubmitAck, zlo.client.Failure> = try {
+        let to = child.clone()
+        // One made there, or from here before ZLO was opened, goes on: its list may not be read here yet.
+        if to.is_empty() && there {
+            to = last_of(zlo.client.inbox.list(on)?.rows, parent)
+            if !to.is_empty() { let _ = zlo.crew.tell(msgs, wake, msg(.Made { parent: parent.clone(), child: to.clone() })) }
+        }
+        if to.is_empty() {
+            to = zlo.client.orchestration.fork_thread(on, parent, zlo.client.orchestration.ForkOptions { title: .Some(TITLE) })?.fork_thread_id
+            // Before anything is said in it: the mark is what makes it answer and nothing else.
+            if !zlo.client.inbox.side_chat(on, to, .Some(parent.clone()))? { fail zlo.client.Failure { kind: .Decode, message: "This engine is too old for side chats." } }
+            let _ = zlo.crew.tell(msgs, wake, msg(.Made { parent: parent.clone(), child: to.clone() }))
+        }
+        .Ok(zlo.client.threads.send_words(on, channel, to, out)?)
+    } catch { f => .Err(f) }
+    let _ = zlo.crew.tell(msgs, wake, msg(.Asked { parent: parent.clone(), got: move got }))
+}
+
+// ── how it is drawn ──────────────────────────────────────────────────────
+
+/// Why the last question did not get through, or the answer does not come in, over the field.
+pub fn trouble(s: zlo.State, parent: str) -> str {
+    let c = chat(s, parent)
+    if !c.why.is_empty() { return c.why }
+    if silent(s, parent) { return "${zlo.mission.live.label(s, zlo.mission.live.runs_on(s, parent))} isn't answering." }
+    if zlo.chat.find(s, c.child) is .Some(i) { zlo.mission.phrase.plain(s.chat.talks[i].error) } else { "" }
+}
+
+/// It is on a linked computer that does not answer now.
+priv fn silent(s: zlo.State, parent: str) -> bool { !zlo.mission.live.runs_on(s, parent).is_empty() && !zlo.mission.live.reaches(s, parent) }
+
+/// The conversation, `w` wide, where the card's brief is.
+pub fn view(s: zlo.State, mut v: ui.View<zlo.Msg>, parent: str, w: f32, on: ui.Color) {
+    let c = chat(s, parent)
+    let read = if zlo.chat.find(s, c.child) is .Some(i) { zlo.chat.told_aside(s.chat.talks[i]) } else { false }
+    let more = zlo.mission.pane.GUTTER - 16.0
+    if read { v.col("mc-aside-chat", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(more, 0.0) }) { mut v => zlo.chat.transcript(s, mut v, c.child, w - 2.0 * more, on, .Work) }; return }
+    // Before there is a conversation to show: what was asked, and that it is on its way.
+    let p = s.l.p
+    let g = zlo.mission.pane.GUTTER
+    let quiet = zlo.mission.optics.reading(p).tint(p.muted)
+    v.col("mc-aside-first", ui.Box { w: .Fill, h: .Fill, gap: 14.0, pad: ui.Insets { left: g, top: 24.0, right: g } }) { mut v =>
+        for i in 0..c.waiting.len() { let _ = zlo.kit.told(mut v, s.l, "q$i", "“${c.waiting[i].words}”", zlo.kit.Type { line: 19.0, ..zlo.mission.optics.line(p) }.tint(p.muted), w - 2.0 * g, 6) }
+        if silent(s, parent) { } else if !c.waiting.is_empty() || !c.child.is_empty() { zlo.kit.line(mut v, s.l, "busy", "Reading what was done", zlo.mission.optics.reading(p).tint(p.faint)) }
+        else { let _ = zlo.kit.told(mut v, s.l, "none", "Ask anything about this. It is answered here, and the work goes on undisturbed.", quiet, w - 2.0 * g) }
+    }
+}

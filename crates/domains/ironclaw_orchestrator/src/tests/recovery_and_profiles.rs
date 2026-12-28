@@ -350,6 +350,72 @@ async fn fork_hands_off_context_and_merge_back_sends_the_delta() {
     assert!(!merged[0].contains("the plan"));
 }
 
+/// A question beside a task: the side chat brings along what the task did
+/// since, once, is told on each turn that it only answers, and its agent
+/// cannot send the task anything.
+#[tokio::test]
+async fn a_side_chat_keeps_up_with_its_task_and_leaves_it_alone() {
+    let h = harness().await;
+    let src = tid("src");
+    h.engine.ensure_thread(&src, &scope(), None).await.unwrap();
+    let mut said = vec![
+        msg(HistoryRole::User, "plan it"),
+        msg(HistoryRole::Assistant, "the plan"),
+    ];
+    let tell = |said: &[crate::runtime::HistoryMessage]| {
+        let mut history = h.rt.history.lock().unwrap();
+        history.insert(src.clone(), said.to_vec());
+    };
+    tell(&said);
+    let store = h.engine.store();
+    let source = store.thread(&src).await.unwrap().unwrap();
+    let fork = h
+        .engine
+        .fork(
+            &ctx("src"),
+            &source,
+            None,
+            Some("Side chat"),
+            None,
+            Author::User,
+        )
+        .await
+        .unwrap();
+    let chat = tid(fork["forkThreadId"].as_str().unwrap());
+    let owner = crate::profiles::ProfileOwner::from(&scope());
+    store
+        .inbox_set_side_chat(&owner, &chat, Some(&src), now_ms())
+        .await
+        .unwrap();
+
+    let take = async || h.engine.take_next_message_context(&chat).await.unwrap();
+    assert!(take().await.unwrap().contains("the plan"));
+    assert_eq!(take().await, None, "nothing happened since");
+    said.push(msg(HistoryRole::Assistant, "step one is done"));
+    tell(&said);
+    let news = take().await.unwrap();
+    assert!(news.contains("step one is done") && !news.contains("the plan"));
+    // Hidden again wherever the person's message is shown.
+    let sent = format!("{news}{}why?", crate::handoff::HANDOFF_SEP);
+    assert_eq!(crate::handoff::strip_context(&sent), Some("why?"));
+    assert_eq!(take().await, None);
+
+    let note = h.engine.side_chat_note(&chat).await.unwrap();
+    assert!(
+        note.contains("Change nothing") && !note.contains('{'),
+        "{note}"
+    );
+    assert_eq!(h.engine.side_chat_note(&src).await, None);
+    let from = ctx(chat.as_str());
+    let refused = h
+        .engine
+        .send(&from, &src, "do B instead", SendMode::Auto)
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code(), "side_chat");
+    assert!(h.rt.starts_on(&src).is_empty());
+}
+
 #[tokio::test]
 async fn legacy_threads_import_once() {
     let dir = tempfile::tempdir().unwrap();

@@ -4,12 +4,13 @@ namespace zlo.mission.sheet
 
 /// None for the full composer, the empty key for the current engine.
 pub fn destination(s: zlo.State, id: str) -> Option<str> {
-    if full(s) || thread(s) != .Some(id.clone()) { return .None }
+    if full(s) || zlo.mission.aside.shown(s) || thread(s) != .Some(id.clone()) { return .None }
     .Some(zlo.mission.live.runs_on(s, id))
 }
 
 fn paste(mut s: zlo.State, text: str) {
     let .Some(id) = thread(s) else { return }
+    if zlo.mission.aside.shown(s) { let _ = s.mission.sheet.reply.apply(.Insert { text: text.clone() }); return }
     let .Some(on) = destination(s, id) else { return }
     if zlo.mission.ask.takes_words(s) is .Some(_) {
         let _ = s.mission.sheet.reply.apply(.Insert { text: text.clone() })
@@ -45,6 +46,12 @@ fn held(s: zlo.State) -> zlo.compose.inline.Held { zlo.compose.inline.held(s.mis
 
 fn take_draft(mut s: zlo.State) {
     let .Some(id) = thread(s) else { return }
+    if zlo.mission.aside.shown(s) {
+        s.mission.sheet.files.clear()
+        s.mission.sheet.reply = zlo.kit.Editor.of(zlo.mission.aside.take_draft(mut s, id))
+        caret_to_end(mut s)
+        return
+    }
     let on = zlo.mission.live.runs_on(s, id)
     let draft = if on.is_empty() && zlo.compose.at(s, id) is .Some(i) {
         zlo.compose.inline.held(s.compose.boxes[i].edit, s.compose.boxes[i].files)
@@ -58,6 +65,7 @@ pub fn leave_draft(mut s: zlo.State) {
     rest(mut s)
     let .Some(id) = thread(s) else { return }
     if full(s) { return }
+    if zlo.mission.aside.shown(s) { let words = s.mission.sheet.reply.text.clone(); zlo.mission.aside.keep_draft(mut s, id, words); return }
     prune(mut s)
     let on = s.mission.sheet.owner.clone()
     if !on.is_empty() { zlo.mission.afar.keep_draft(mut s, on, id, held(s)); return }

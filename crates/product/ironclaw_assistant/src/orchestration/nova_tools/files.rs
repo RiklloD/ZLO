@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 
 use base64::Engine as _;
 use ironclaw_host_api::ids::ActivityId;
+use ironclaw_orchestrator::handoff::strip_context;
 use ironclaw_product_contracts::inbound_requests::ProductInboundAttachment;
 use ironclaw_product_contracts::product_wire::{RebornAttachmentBytes, RebornAttachmentRequest};
 use ironclaw_product_contracts::surface::{BoundProductSurface, ProductSurfaceQueryRequest};
@@ -108,6 +109,39 @@ fn last_sent(messages: Vec<Message>, earlier: bool) -> Vec<Sent> {
     said.into_iter().rev().flatten().collect()
 }
 
+/// The person's words since the last answer. A side chat takes words only.
+fn asked(messages: Vec<Message>) -> Result<String, Refusal> {
+    let mut said: Vec<String> = Vec::new();
+    for message in messages.into_iter().rev() {
+        match message.kind.as_str() {
+            "user" => {
+                let words = message.content.clone().unwrap_or_default();
+                if !sent_in(message).is_empty() {
+                    return Err(Refusal::new(
+                        "has_files",
+                        "Files came with the question, and a side chat takes words only. Answer it \
+                         yourself.",
+                    ));
+                }
+                let words = strip_context(&words).unwrap_or(&words).trim().to_string();
+                if !words.is_empty() {
+                    said.push(words);
+                }
+            }
+            "assistant" if !said.is_empty() => break,
+            _ => {}
+        }
+    }
+    if said.is_empty() {
+        return Err(Refusal::new(
+            "no_question",
+            "There is no question of the person's to pass on.",
+        ));
+    }
+    said.reverse();
+    Ok(said.join("\n\n"))
+}
+
 /// The ones `wanted` names, counted from 1.
 fn chosen(sent: Vec<Sent>, wanted: Option<&[usize]>) -> Result<Vec<Sent>, Refusal> {
     let Some(wanted) = wanted else {
@@ -182,39 +216,7 @@ impl Garden<'_> {
         if self.unattended || wanted.is_some_and(<[usize]>::is_empty) {
             return Ok(Vec::new());
         }
-        let surface = self
-            .handle
-            .upgrade()
-            .ok_or_else(|| Refusal::new("unavailable", "Mission Control is not running yet."))?;
-        let surface = BoundProductSurface::new(surface, self.caller.clone());
-        let page = surface
-            // safety: ProductSurface::query is a read-only view fetch, not a DB transaction
-            .query(ProductSurfaceQueryRequest {
-                view_id: TIMELINE_VIEW.id.to_string(),
-                input: json!({"thread_id": self.thread.as_str(), "limit": LOOK_BACK}),
-                cursor: None,
-                limit: None,
-            })
-            .await
-            .map_err(|error| {
-                tracing::debug!(?error, "Nova's own messages could not be read");
-                Refusal::new(
-                    "files_unknown",
-                    "Nothing was sent: whether files came with the message could not be read. \
-                     Try again.",
-                )
-            })?;
-        let messages = match page.items.into_iter().next() {
-            Some(item) => {
-                serde_json::from_value::<Page>(item)
-                    .map_err(|error| {
-                        tracing::debug!(%error, "Nova's own messages did not read");
-                        Refusal::new("files_unknown", "Nothing was sent: try again.")
-                    })?
-                    .messages
-            }
-            None => Vec::new(),
-        };
+        let (surface, messages) = self.said_to_nova().await?;
         let mut out = Vec::new();
         let mut total = 0u64;
         for file in chosen(last_sent(messages, wanted.is_some()), wanted)? {
@@ -232,6 +234,50 @@ impl Garden<'_> {
             out.push(file);
         }
         Ok(out)
+    }
+
+    /// The newest messages of Nova's own conversation, oldest first.
+    async fn said_to_nova(&self) -> Result<(BoundProductSurface, Vec<Message>), Refusal> {
+        let surface = self
+            .handle
+            .upgrade()
+            .ok_or_else(|| Refusal::new("unavailable", "Mission Control is not running yet."))?;
+        let surface = BoundProductSurface::new(surface, self.caller.clone());
+        let page = surface
+            // safety: ProductSurface::query is a read-only view fetch, not a DB transaction
+            .query(ProductSurfaceQueryRequest {
+                view_id: TIMELINE_VIEW.id.to_string(),
+                input: json!({"thread_id": self.thread.as_str(), "limit": LOOK_BACK}),
+                cursor: None,
+                limit: None,
+            })
+            .await
+            .map_err(|error| {
+                tracing::debug!(?error, "Nova's own messages could not be read");
+                Refusal::new(
+                    "message_unknown",
+                    "Nothing was sent: the person's message could not be read back. Try again.",
+                )
+            })?;
+        let messages = match page.items.into_iter().next() {
+            Some(item) => {
+                serde_json::from_value::<Page>(item)
+                    .map_err(|error| {
+                        tracing::debug!(%error, "Nova's own messages did not read");
+                        Refusal::new("message_unknown", "Nothing was sent: try again.")
+                    })?
+                    .messages
+            }
+            None => Vec::new(),
+        };
+        Ok((surface, messages))
+    }
+
+    /// What the person just asked, in their own words: every message of
+    /// theirs since an answer.
+    pub(super) async fn question(&self) -> Result<String, Refusal> {
+        let (_, messages) = self.said_to_nova().await?;
+        asked(messages)
     }
 
     /// One file as a message carries it, and its size where it was read.

@@ -113,6 +113,10 @@ pub fn open(mut s: zlo.State, id: str) {
         if which < made.len() { zlo.mission.made.open(mut s, rest.after, made[which]) }
         return
     }
+    // A side chat is read on the card it belongs to.
+    if zlo.mission.aside.parent_of(s, id) is .Some(parent) {
+        if zlo.mission.live.node_for(s, parent) is .Some(at) { zlo.mission.open_node(mut s, at); zlo.mission.aside.enter(mut s); return }
+    }
     if s.mission.store.project_of(id) is .Some(p) { let project = p.project_id.clone(); zlo.mission.open_project(mut s, project); return }
     let past = s.mission.found.rows.find({ r => r.thread_id == id })
     zlo.mission.close_panels(mut s)

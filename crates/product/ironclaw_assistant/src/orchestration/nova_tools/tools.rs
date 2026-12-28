@@ -1483,6 +1483,7 @@ enum Show {
     Computers,
     File,
     Change,
+    SideChat,
 }
 
 #[derive(Deserialize)]
@@ -1565,6 +1566,10 @@ impl Garden<'_> {
                 self.show_file(&computers, here, &reference, given(args.file))
                     .await
             }
+            Show::SideChat => {
+                let reference = given(args.project).ok_or_else(|| missing("a project"))?;
+                self.ask_aside(&computers, here, &reference).await
+            }
             Show::Change => {
                 let reference = given(args.project).ok_or_else(|| missing("a project"))?;
                 let (computer, project) = self.find(&computers, &reference)?;
@@ -1608,6 +1613,51 @@ impl Garden<'_> {
                 .to_string())
             }
         }
+    }
+
+    /// Put the person's question to a project's side chat, in the words they
+    /// wrote. The app asks it on the computer the project is on; the project
+    /// itself hears nothing.
+    async fn ask_aside(&self, computers: &[Computer], here: &Computer, reference: &str) -> Said {
+        let not_there = |why: String| {
+            Refusal::new(
+                "no_side_chat",
+                format!("{why} Answer the question yourself, from the state or mission_read."),
+            )
+        };
+        let (computer, project) = self.find(computers, reference)?;
+        let found: Found = self.ask(computer, NovaOp::Locate { project }).await?;
+        if found.put_away {
+            return Err(not_there("That project is put away.".to_string()));
+        }
+        match found.side_chat {
+            Some(true) => {}
+            Some(false) => return Err(not_there("That project runs in a cloud.".to_string())),
+            None => {
+                let label = line(&computer.label, 40);
+                return Err(not_there(format!(
+                    "ZLO on {label} is too old for side chats and needs an update."
+                )));
+            }
+        }
+        let question = self.question().await?;
+        let shown = MissionPresentDirective {
+            profile_id: Some(found.profile_id),
+            thread_id: Some(found.thread_id),
+            message: Some(question),
+            ..directive(MissionPresentAction::OpenSideChat)
+        };
+        self.ask::<MissionAck>(here, NovaOp::Present { directive: shown })
+            .await
+            .map_err(|refusal| {
+                tracing::debug!(why = %refusal.message, "a question found no app to go on in");
+                not_there("ZLO's window is not open to answer it in.".to_string())
+            })?;
+        Ok(
+            "Their question is in the project's side chat, open on their screen, and is answered \
+            there in full."
+                .to_string(),
+        )
     }
 
     /// Open a document a project made, by its name: which file that is, the

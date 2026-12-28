@@ -131,6 +131,22 @@ pub fn turned(thread: str, run: str, how: str, more: str = "") -> zlo.client.wir
 
 fn scene(mut s: zlo.State, move map: zlo.client.mission.MissionMap) { zlo.scenes.mission.scene(mut s, move map) }
 
+/// A question put to the side chat of the finished chapter; `told`: with its answer.
+fn aside(mut s: zlo.State, told_too: bool) {
+    result(mut s)
+    zlo.mission.aside.enter(mut s)
+    let why = "Why did you leave the 2019 survey out?"
+    zlo.mission.aside.ask(mut s, "thesis-ch3", why)
+    if !told_too { return }
+    zlo.mission.aside.on(mut s, .Made { parent: "thesis-ch3", child: "thesis-aside" })
+    zlo.mission.aside.on(mut s, .Asked { parent: "thesis-ch3", got: .Ok(ack()) })
+    fill(mut s, "thesis-aside", [asked(why), told("It asked 40 people in one city, and the chapter compares regions. Its two findings that hold everywhere are cited in 3.1 through the later replication."), asked("Would it hurt to add it?"), told("No. One sentence in 3.1 is enough, as long as it says how small the sample was.")], false)
+    if zlo.chat.find(s, "thesis-aside") is .Some(i) { s.chat.talks[i].work.lineage_loaded = true }
+}
+
+/// The engine's word that it took a message.
+pub fn ack() -> zlo.client.wire.SubmitAck { std.json.decode<zlo.client.wire.SubmitAck>(r#"{"outcome":"submitted","delivery":"started"}"#) catch { std.json.Bad { .. } => { assert false; ack() } } }
+
 /// Opens `id`'s sheet with `all` as its thread's conversation.
 pub fn sheet_on(mut s: zlo.State, id: zlo.mission.model.NodeId, all: [Said]) {
     zlo.mission.open_node(mut s, id)
@@ -520,6 +536,9 @@ pub fn set(mut s: zlo.State, name: str) -> bool {
     match name {
         "mission-sheet-decision" => decision(mut s)
         "mission-sheet-result" => result(mut s)
+        "mission-aside" => aside(mut s, true)
+        "mission-aside-first" => { result(mut s); zlo.mission.aside.enter(mut s) }
+        "mission-aside-asked" => aside(mut s, false)
         "mission-sheet-long" => sheet_long(mut s)
         "mission-way" => on_the_way(mut s)
         "mission-sheet-picture" => picture(mut s)

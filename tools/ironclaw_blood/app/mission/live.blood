@@ -412,6 +412,8 @@ pub fn node_for(s: zlo.State, thread_id: str) -> Option<zlo.mission.model.NodeId
 /// Carries out what Nova asked the screen to show. Navigation only: nothing here answers anything, and a
 /// suggestion is kept for questions alone.
 pub fn present(mut s: zlo.State, d: zlo.client.mission.MissionPresentDirective) {
+    // A question is asked wherever its answer is read.
+    if d.action is .Known(.OpenSideChat) { zlo.mission.aside.carried(mut s, d); return }
     // Who reads a settings page in this very window is not moved behind their back.
     if s.window.active && !(s.page is .Mission) { return }
     let answers = zlo.mission.talk.answers(s)
@@ -447,7 +449,7 @@ pub fn present(mut s: zlo.State, d: zlo.client.mission.MissionPresentDirective) 
         }
         .ConfirmStart => if d.pending_start is .Some(start) { zlo.mission.queue.propose(mut s, start, d.message) }
         // `on_hint` keeps these; what another surface asks for changes nothing here.
-        .HoldWords | .HoldStart => {}
+        .HoldWords | .HoldStart | .OpenSideChat => {}
     }
     // A page Nova opened takes the talk's place: what it goes on to say about it is read under the garden.
     if action is .OpenSheet | .OpenFile | .OpenChange | .OpenHistory && answers && (zlo.mission.queue.folded(s) || s.mission.focus is .Some(_)) { zlo.mission.talk.led(mut s, s.mission.focus.clone()) }
@@ -742,6 +744,12 @@ pub fn reaches(s: zlo.State, thread_id: str) -> bool {
     if who.is_empty() { return false }
     let .Some(ix) = s.mission.live.at(who) else { return false }
     !s.mission.live.sources[ix].gone
+}
+
+/// Whether the engine of `who` is one that a side chat can be asked on.
+pub fn takes_questions(s: zlo.State, who: str) -> bool {
+    if who.is_empty() { return true }
+    if map_of(s, who) is .Some(m) { m.side_chats } else { false }
 }
 
 /// Reads the last turns of a thread on a linked computer, for its sheet.

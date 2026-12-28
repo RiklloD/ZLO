@@ -63,7 +63,7 @@ pub enum Say {
 
 /// The line at the top of the list; none when there is nothing to say.
 pub fn sign(c: zlo.chat.Talk) -> Option<Sign> {
-    if c.staged { return .None }
+    if c.staged || c.aside { return .None }
     if c.t.earlier() is .Some(_) { return .Some(if c.past.failed is .Some(w) && w != .Between { .Failed } else { .Reading }) }
     // A fork says "Forked here" where it began.
     if c.t.began() && c.t.held() > 0 && !c.t.is_borrowed() && (c.past.tall || c.t.reads() > 1) { .Some(.Began) } else { .None }
@@ -80,7 +80,7 @@ pub fn ask(mut s: zlo.State, i: u64, what: What) {
     s.chat.talks[i].past.turn = turn
     s.chat.talks[i].past.failed = .None
     s.chat.talks[i].past.asking = .Some(what.clone())
-    s.run("chat-past-$no", .Chat(.Past { no, thread_id, turn, what: what.clone(), cursor }))
+    if !zlo.chat.hand(mut s, i, "chat-past-$no", .Past { no, thread_id, turn, what: what.clone(), cursor }) { s.chat.talks[i].past.asking = .None; s.chat.talks[i].past.failed = .Some(what.clone()) }
 }
 
 /// Ends what is being read.
@@ -189,7 +189,7 @@ pub fn place(f: zlo.kit.Feed) -> Place {
 /// The person reads at `p` in conversation `i`, whose list was just laid out: reads what comes before the window or
 /// after it, and lets go what is far from it. True when something must be drawn again.
 pub fn attend(mut s: zlo.State, i: u64, move p: Place) -> bool {
-    if s.fixture || s.chat.talks[i].staged || !s.chat.talks[i].loaded || p.seen.is_empty() { return false }
+    if s.fixture || s.chat.talks[i].staged || s.chat.talks[i].aside || !s.chat.talks[i].loaded || p.seen.is_empty() { return false }
     let again = false
     if !s.chat.talks[i].past.tall && p.all > p.room + 1.0 {
         s.chat.talks[i].past.tall = true

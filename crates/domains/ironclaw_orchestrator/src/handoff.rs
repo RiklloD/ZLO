@@ -365,6 +365,19 @@ pub fn delta_context(
     body(header, items(delta), budget, "[End of merged fork context]")
 }
 
+/// What a thread did since its side chat last heard of it; `None` when none
+/// of it can be read (only tool output came in).
+pub(crate) fn side_chat_news(news: &[HistoryMessage], budget: usize) -> Option<String> {
+    let items = items(news);
+    if items.is_empty() {
+        return None;
+    }
+    let header = "Context handoff (side chat). This is what the task did since you last heard of it, newest \
+                  last. It is there to answer from, not to go on with."
+        .to_string();
+    Some(body(header, items, budget, "[End of context handoff]"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

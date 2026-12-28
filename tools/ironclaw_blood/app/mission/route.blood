@@ -66,6 +66,7 @@ pub struct Part {
     pub ledger: zlo.mission.ledger.Part = zlo.mission.ledger.Part {}
     pub reader: zlo.mission.reader.Part = zlo.mission.reader.Part {}
     pub sheet: zlo.mission.sheet.Part = zlo.mission.sheet.Part {}
+    pub aside: zlo.mission.aside.Part = zlo.mission.aside.Part {}
     pub herald: zlo.mission.herald.Part = zlo.mission.herald.Part {}
     pub held: zlo.mission.held.Part = zlo.mission.held.Part {}
     pub rest: zlo.mission.rest.Part = zlo.mission.rest.Part {}
@@ -124,6 +125,7 @@ pub enum Msg {
     Ledger(zlo.mission.ledger.Msg)
     Reader(zlo.mission.reader.Msg)
     Sheet(zlo.mission.sheet.Msg)
+    Aside(zlo.mission.aside.Msg)
     Herald(zlo.mission.herald.Msg)
     Held(zlo.mission.held.Msg)
     Rest(zlo.mission.rest.Msg)
@@ -145,6 +147,7 @@ pub enum Job {
     Live(zlo.mission.live.Job)
     Desk(zlo.mission.desk.Job)
     Talk(zlo.mission.talk.Job)
+    Aside(zlo.mission.aside.Job)
     Reader(zlo.mission.reader.Job)
     Made(zlo.mission.made.Job)
     Changes(zlo.mission.changes.Job)
@@ -196,6 +199,7 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
         .Ledger(m) => zlo.mission.ledger.on(mut s, move m)
         .Reader(m) => zlo.mission.reader.on(mut s, move m)
         .Sheet(m) => zlo.mission.sheet.on(mut s, move m)
+        .Aside(m) => zlo.mission.aside.on(mut s, move m)
         .Herald(m) => zlo.mission.herald.on(mut s, move m)
         .Held(m) => zlo.mission.held.on(mut s, move m)
         .Rest(m) => zlo.mission.rest.on(mut s, move m)
@@ -223,6 +227,7 @@ pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<z
         .Live(j) => zlo.mission.live.run(move j, c, msgs, wake, cancel)
         .Desk(j) => zlo.mission.desk.run(move j, c, msgs, wake, cancel)
         .Talk(j) => zlo.mission.talk.run(move j, c, msgs, wake, cancel)
+        .Aside(j) => zlo.mission.aside.run(move j, c, msgs, wake, cancel)
         .Reader(j) => zlo.mission.reader.run(move j, c, msgs, wake, cancel)
         .Made(j) => zlo.mission.made.run(move j, c, msgs, wake, cancel)
         .Changes(j) => zlo.mission.changes.run(move j, c, msgs, wake, cancel)

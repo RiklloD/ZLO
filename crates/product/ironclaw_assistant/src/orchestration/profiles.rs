@@ -611,7 +611,7 @@ impl ProfileIdentityContextSource {
             // Read per turn: a computer linked or unlinked shows on the next one.
             let linked = self.engine.linked_machines_note().await;
             let holds = match store.thread(thread).await {
-                Ok(Some(of)) => self.engine.rules_note(&of).await,
+                Ok(Some(of)) => self.engine.holds_note(&of).await,
                 Ok(None) => None,
                 Err(error) => {
                     tracing::debug!(%error, "thread unreadable; turn runs without what holds");

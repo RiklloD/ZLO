@@ -42,10 +42,16 @@ pub struct Talk {
     /// How long each settled prompt's turn worked.
     pub spans: Map<str, i64> = Map.new()
 
+    /// The linked computer it is on (`zlo.mission.peers`); empty for the one in use.
+    pub on: str = ""
+    /// The connection to that computer it was last followed on.
+    pub joined: u64 = 0
     /// The stream slot it follows its thread in; none while it only remembers.
     pub lane: Option<u64> = .None
     pub live: zlo.client.StreamStatus = .Connecting
     pub loaded: bool = false
+    /// It is a side chat, read beside what it was forked from: it shows only its own words.
+    pub aside: bool = false
     /// The stream has said how the runs before it stand: that is the first thing it tells, and no news.
     pub caught_up: bool = false
     pub error: str = ""

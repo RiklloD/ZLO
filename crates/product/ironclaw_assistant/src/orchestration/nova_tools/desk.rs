@@ -121,13 +121,15 @@ impl NovaOp {
             | Self::Routines
             | Self::Start { .. } => true,
             // Words kept for later are words sent, and a start is a start. A
-            // document or a change opens when the person asks to see it.
+            // document or a change opens when the person asks to see it, and a
+            // side chat when they ask something.
             Self::Present { directive } => !matches!(
                 directive.action,
                 MissionPresentAction::HoldWords
                     | MissionPresentAction::HoldStart
                     | MissionPresentAction::OpenFile
                     | MissionPresentAction::OpenChange
+                    | MissionPresentAction::OpenSideChat
             ),
             Self::Open(_)
             | Self::Close { .. }
@@ -232,6 +234,10 @@ pub(super) struct Found {
     /// The project it belongs to (itself, unless it is a task).
     pub project_id: String,
     pub put_away: bool,
+    /// Whether it can be asked in a side chat (a cloud's conversation cannot
+    /// be branched). `None` from an engine too old to keep one to answering.
+    #[serde(default)]
+    pub side_chat: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

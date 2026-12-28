@@ -349,6 +349,8 @@ pub struct MissionMap {
     pub nova_thread_id: Option<str> = .None
     /// This engine's computer and the roles as it knows them; none from one that knows of no roles.
     pub devices: Option<zlo.client.device_roles.MapDevices> = .None
+    /// The engine keeps a side chat to answering, so one can be asked there from another computer.
+    pub side_chats: bool = false
 }
 
 @derive(std.Json, std.Eq)
@@ -403,6 +405,9 @@ pub enum MissionPresentAction {
     OpenFile
     /// Open what the last result of `thread_id` changed in the code.
     OpenChange
+    /// Put `message`, the person's own question, to the side chat of
+    /// `thread_id` and open it there.
+    OpenSideChat
 }
 
 /// A place in the app beside the garden, for `OpenPlace`.

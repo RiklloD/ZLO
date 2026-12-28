@@ -317,12 +317,12 @@ pub(super) fn nova_tool_specs() -> [(&'static str, &'static str, Value); 9] {
         ),
         (
             MISSION_PRESENT_TOOL,
-            "Take the person's screen somewhere: a project, a profile, a decision that waits for them, a document a project made (file), what it changed in the code (change), put-away work (history), a place in the app, or the walk through everything new, one thing at a time (catch_up).",
+            "Take the person's screen somewhere: a project, a profile, a decision that waits for them, a document a project made (file), what it changed in the code (change), put-away work (history), a place in the app, a project's side chat, which answers the question they just asked you about it (side_chat), or the walk through everything new, one thing at a time (catch_up).",
             json!({
                 "type": "object",
                 "properties": {
-                    "show": {"type": "string", "enum": ["project", "file", "change", "profile", "decision", "history", "catch_up", "activity", "agents", "browser", "routines", "computers"]},
-                    "project": {"type": "string", "description": format!("show=project, file or change. {reference}")},
+                    "show": {"type": "string", "enum": ["project", "file", "change", "profile", "decision", "history", "catch_up", "side_chat", "activity", "agents", "browser", "routines", "computers"]},
+                    "project": {"type": "string", "description": format!("show=project, file, change or side_chat. {reference}")},
                     "file": {"type": "string", "description": "show=file: which of the documents it made, by name; leave out for the first."},
                     "open": {"type": "boolean", "description": "show=project: also open it to read."},
                     "profile": {"type": "string", "description": "show=profile: its id. show=history: its id, or leave out for everybody's."},
