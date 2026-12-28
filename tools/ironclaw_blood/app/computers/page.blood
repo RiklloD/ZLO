@@ -22,7 +22,7 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32) {
                 zlo.computers.cards.saved(s, mut v, env, first)
             }
         }
-        zlo.computers.cards.default_row(s, mut v)
+        zlo.computers.cards.roles_rows(s, mut v)
         zlo.computers.cards.main_row(s, mut v)
 
         let connected = c.focus.client is .Some(_) || s.fixture

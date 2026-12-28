@@ -180,6 +180,8 @@ pub fn show(mut s: zlo.State, page: zlo.Page) {
     if page.is_settings() && !s.page.is_settings() { s.frame.search = "" }
     if s.page is .Games && !(page is .Games) { zlo.games.left(mut s) }
     s.page = page
+    // The settings of another computer were a visit.
+    if page is .Mission { zlo.computers.devices.homeward(mut s) }
     s.frame.seek = .None
     s.over.pop = .None
     zlo.pages.opened(mut s, page)

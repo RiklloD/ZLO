@@ -59,7 +59,7 @@ pub fn ensure_poll(mut s: zlo.State) {
 
 fn take(mut s: zlo.State, key: str, step: zlo.mission.desk.fleet.Step) {
     match step {
-        .Switch | .Connect => zlo.computers.focus.go(mut s, key)
+        .Connect => zlo.computers.peers.connect(mut s, key)
         .Wake => {
             zlo.computers.pairing.discover(mut s)
             zlo.computers.peers.front(mut s)
@@ -189,11 +189,11 @@ fn act(s: zlo.State, mut v: ui.View<zlo.Msg>, m: zlo.mission.desk.fleet.Machine)
     let p = s.l.p
     let on = zlo.mission.desk.parts.ground(s)
     let .Some(step) = zlo.mission.desk.fleet.step(m) else {
-        if m.in_use { zlo.kit.line(mut v, s.l, "in-use", "In use", zlo.kit.Type { line: 28.0, ..zlo.mission.optics.line(p) }.tint(p.faint)) }
+        let part = zlo.computers.devices.part_of(s, m.key)
+        if !part.is_empty() { zlo.kit.line(mut v, s.l, "part", part, zlo.kit.Type { line: 28.0, ..zlo.mission.optics.line(p) }.tint(p.faint)) }
         return
     }
     let (label, tip) = match step {
-        .Switch => ("Switch", "Work on ${m.label}")
         .Wake => ("Look again", "Look for ${m.label} again")
         .Connect => ("Connect", "Connect to ${m.label}")
         .Fix => ("Fix", "See what it needs")
@@ -242,7 +242,7 @@ fn facts(s: zlo.State, mut v: ui.View<zlo.Msg>, m: zlo.mission.desk.fleet.Machin
 fn head(s: zlo.State, mut v: ui.View<zlo.Msg>, m: zlo.mission.desk.fleet.Machine, words: str) {
     let p = s.l.p
     let away = !m.answers()
-    let end = if zlo.mission.desk.fleet.step(m) is .Some(step) { zlo.mission.pane.word_width(s, mut v, match step { .Switch => "Switch", .Wake => "Look again", .Connect => "Connect", .Fix => "Fix" }) }
+    let end = if zlo.mission.desk.fleet.step(m) is .Some(step) { zlo.mission.pane.word_width(s, mut v, match step { .Wake => "Look again", .Connect => "Connect", .Fix => "Fix" }) }
         else if m.in_use { std.f32.ceil(v.measure_text("In use", s.l.font(zlo.mission.optics.line(p)))) } else { 0.0 }
     v.row("head", ui.Box { h: .Hug, gap: 6.0, pad: ui.Insets { left: zlo.mission.desk.parts.GUTTER - zlo.mission.desk.parts.HANG, right: zlo.mission.desk.parts.GUTTER } }) { mut v =>
         zlo.mission.desk.parts.pressed(s, mut v, "mc-computer-${m.key}", zlo.mission.desk.parts.Press { spoken: "${m.label}: $words", send: msg(.Open { key: m.key.clone() }), above: 5.0 }) { mut v =>

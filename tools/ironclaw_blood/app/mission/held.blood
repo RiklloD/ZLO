@@ -91,18 +91,24 @@ pub fn keep_start(mut s: zlo.State, computer: str, start: zlo.client.mission.Mis
 /// A project Nova was asked to start on a computer that is away.
 pub fn leave_start(mut s: zlo.State, revision: u64, directive: zlo.client.mission.MissionPresentDirective) {
     let .Some(start) = directive.pending_start else { return }
-    let .Some(computer) = start.computer else { return }
+    let computer = start.computer ?? ""
+    // Her computer does not reach the one in use, but this app does.
+    if computer.is_empty() || zlo.computers.devices.who_of(s, computer) == .Some("") { zlo.mission.live.send(mut s, .Start { on: "", start: asked_for(revision, start) }); return }
     // The agents reach it over a link of their own; this app does not.
     if zlo.mission.live.label(s, computer).is_empty() {
         zlo.mission.notice(mut s, "“${start.goal ?? start.prompt}” could not wait here: this app has no link to that computer.")
         return
     }
-    keep_start(mut s, computer, zlo.client.mission.MissionStartRequest {
-        profile_id: start.profile_id.clone(), prompt: start.prompt.clone(), goal: start.goal.clone(), origin: .Nova, confirmed: true
-        client_action_id: .Some(same_id(revision, start.profile_id, start.prompt)), effort: start.effort.clone(), own_worktree: start.own_worktree
-    })
+    keep_start(mut s, computer, asked_for(revision, start))
     // It came back in the meantime.
     if zlo.mission.live.is_there(s, computer) { go_out(mut s, computer) }
+}
+
+priv fn asked_for(revision: u64, start: zlo.client.mission.MissionPendingStart) -> zlo.client.mission.MissionStartRequest {
+    zlo.client.mission.MissionStartRequest {
+        profile_id: start.profile_id.clone(), prompt: start.prompt.clone(), goal: start.goal.clone(), origin: .Nova, confirmed: true
+        client_action_id: .Some(same_id(revision, start.profile_id, start.prompt)), effort: start.effort.clone(), own_worktree: start.own_worktree
+    }
 }
 
 /// Words Nova was asked to leave for a project whose computer is away. Every open app hears
@@ -110,6 +116,8 @@ pub fn leave_start(mut s: zlo.State, revision: u64, directive: zlo.client.missio
 pub fn leave(mut s: zlo.State, revision: u64, directive: zlo.client.mission.MissionPresentDirective) {
     let .Some(thread) = directive.thread_id else { return }
     let .Some(text) = directive.message else { return }
+    // It is on the computer in use, which hers does not reach.
+    if zlo.mission.live.runs_on(s, thread).is_empty() && s.mission.store.locate(thread) is .Some(_) { zlo.mission.live.send(mut s, .Message { id: same_id(revision, thread, text), thread_id: thread, text }); return }
     keep(mut s, same_id(revision, thread, text), thread, text)
     // It came back in the meantime.
     if zlo.mission.live.reaches(s, thread) { let who = zlo.mission.live.runs_on(s, thread); go_out(mut s, who) }

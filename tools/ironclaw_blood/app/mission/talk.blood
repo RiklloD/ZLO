@@ -73,9 +73,12 @@ pub enum Msg {
     Doc { key: str, say: zlo.kit.DocSay }
     /// Nova's newest messages, read while another conversation is open.
     Overheard { page: Option<zlo.client.wire.TimelinePage> }
+    /// She runs on the computer `id` from now on: hers does not answer, or nobody chose yet.
+    Run { id: str }
 }
 
-pub enum Job { Overhear { thread: str } }
+/// `on`: her computer, when that is not the one in use.
+pub enum Job { Overhear { on: Option<zlo.client.Client>, thread: str } }
 
 /// What "Try again" does.
 @derive(Eq)
@@ -108,13 +111,19 @@ pub fn on(mut s: zlo.State, move m: Msg) {
             .Over { href } => s.mission.hover = node(href)
         }
         .Overheard { page } => if move page is .Some(p) { overheard(mut s, answer_in(p.messages)) }
+        .Run { id } => {
+            zlo.computers.devices.on(mut s, .Nova { id })
+            s.mission.talk.failed = ""
+            if thread(s).is_empty() { find(mut s) } else { let hers = thread(s); zlo.mission.thread.open(mut s, hers) }
+            pass_on(mut s)
+        }
     }
 }
 
 pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken) needs { zlo.crew.Hands, std.sys.Fs } {
     let _ = cancel
-    let .Overhear { thread } = move job
-    let .Some(on) = c else { return }
+    let .Overhear { on: hers, thread } = move job
+    let on = if hers is .Some(x) { x.clone() } else if c is .Some(x) { x.clone() } else { return }
     let page: Option<zlo.client.wire.TimelinePage> = try { .Some(zlo.client.threads.timeline(on, thread, LATEST)?) } catch { zlo.client.Failure { .. } => .None }
     let _ = zlo.crew.tell(msgs, wake, msg(.Overheard { page }))
 }
@@ -130,7 +139,7 @@ pub fn showing(s: zlo.State) -> bool { s.mission.talk.open && s.mission.focus is
 
 /// Whether there is anything to read back: words said, on their way, or still being fetched.
 pub fn has_words(s: zlo.State) -> bool {
-    if !s.mission.talk.waiting.is_empty() || !s.mission.talk.failed.is_empty() { return true }
+    if !s.mission.talk.waiting.is_empty() || !s.mission.talk.failed.is_empty() || where_she_is(s) is .Some(_) { return true }
     let id = thread(s)
     if zlo.mission.thread.rows(s, id) is .Some(rows) { !rows.is_empty() || !zlo.mission.thread.trouble(s, id).is_empty() } else { false }
 }
@@ -152,9 +161,17 @@ fn before_them(s: zlo.State) -> Option<About> {
 /// How old what Nova was told may be before she is told again: her engine forgets it after half an hour.
 priv const TOLD_FOR: i64 = 10 * 60_000
 
+/// `p` as Nova's own computer reads it: with the computer it is on, where that is another one than hers.
+priv fn as_told(s: zlo.State, p: zlo.client.mission.GardenPlace) -> zlo.client.mission.GardenPlace {
+    let .Some(thread) = p.thread_id else { return p.clone() }
+    let on = zlo.mission.live.runs_on(s, thread)
+    if zlo.computers.devices.roles(s).coo is .None || zlo.computers.devices.nova(s) == .Some(on.clone()) { return p.clone() }
+    zlo.client.mission.GardenPlace { computer: zlo.computers.devices.id_of(s, on), ..p.clone() }
+}
+
 /// Nova is turned to from `about`; she is told when that is news to her.
 fn turned(mut s: zlo.State, move about: Option<About>) {
-    let place = if about is .Some(x) { x.place.clone() } else { zlo.client.mission.GardenPlace {} }
+    let place = if about is .Some(x) { as_told(s, x.place) } else { zlo.client.mission.GardenPlace {} }
     s.mission.talk.about = move about
     let on = s.link.turn
     let known = if s.mission.talk.told is .Some(x) { x.0 == place && x.2 == on && (place == zlo.client.mission.GardenPlace {} || s.wall_ms - x.1 < TOLD_FOR) } else { place == zlo.client.mission.GardenPlace {} }
@@ -242,6 +259,13 @@ pub fn unreachable(mut s: zlo.State, why: str) {
     if !s.mission.talk.waiting.is_empty() || showing(s) { s.mission.talk.failed = why.clone() } else { zlo.mission.notice(mut s, why) }
 }
 
+/// `who` told of itself. When that is Nova's computer, back again, words that could not reach her go out.
+pub fn reached(mut s: zlo.State, who: str) {
+    if s.mission.talk.waiting.is_empty() || s.mission.talk.failed.is_empty() || !zlo.computers.devices.is_hers(s, who) || !zlo.computers.devices.nova_away(s).is_empty() { return }
+    s.mission.talk.failed = ""
+    pass_on(mut s)
+}
+
 /// Says `said` to Nova. `claim`: talk mode said it, and waits for the answer.
 pub fn say(mut s: zlo.State, said: zlo.compose.inline.Held, claim: Option<zlo.voice.turn.Submission> = .None) {
     if claim is .Some(_) { s.mission.talk.claim = claim }
@@ -265,6 +289,19 @@ pub fn stop(mut s: zlo.State) {
 priv fn pass_on(mut s: zlo.State) {
     if s.mission.talk.waiting.is_empty() { return }
     let id = thread(s)
+    let away = zlo.computers.devices.nova_away(s)
+    if !away.is_empty() {
+        let why = "$away isn't answering, and Nova runs there."
+        let claim = std.mem.replace(mut s.mission.talk.claim, .None)
+        zlo.voice.submission_refused(mut s, claim, why)
+        let out = zlo.compose.inline.outgoing(s.mission.talk.waiting)
+        // Words wait for her on this computer's disk. Files cannot: they stay here until she is back.
+        if id.is_empty() || !out.files.is_empty() || zlo.computers.devices.nova(s) is .None { s.mission.talk.failed = why; return }
+        s.mission.talk.waiting = zlo.compose.inline.Held {}
+        let action = zlo.mission.next_action(mut s)
+        zlo.mission.held.keep(mut s, action, id, out.text)
+        return
+    }
     if id.is_empty() { find(mut s) }
     else if s.fixture { zlo.mission.live.send(mut s, .NovaMessage(zlo.compose.inline.join(s.mission.talk.waiting, zlo.compose.inline.Held {}))) }
     else { zlo.mission.thread.open(mut s, id); deliver(mut s) }
@@ -335,7 +372,11 @@ pub fn overhear(mut s: zlo.State, hint: zlo.client.mission.MissionHintEvent) {
     if id.is_empty() || held(s) { return }
     let waits = if fold(s) is .Some(f) { f.words.is_empty() } else { false }
     let hers = hint.thread_ids.is_empty() || hint.thread_ids.any({ t => t == id })
-    if waits && hers && !(hint.kind.known() is .Some(.Activity)) { s.run("mission-overhear", .Mission(.Talk(.Overhear { thread: id }))) }
+    if waits && hers && !(hint.kind.known() is .Some(.Activity)) {
+        let nova = zlo.computers.devices.nova_key(s)
+        let .Some(at) = zlo.mission.peers.at(s, nova) else { return }
+        s.run("mission-overhear", .Mission(.Talk(.Overhear { on: at.client.clone(), thread: id })))
+    }
 }
 
 /// The answer to the last words said, if it is there.
@@ -521,10 +562,15 @@ enum Line {
     /// Did not get through, or stopped. `retry`: how to go on; none once the conversation did.
     /// `accounts`: no AI account could answer, and this is the way to them.
     Failed { key: str, words: str, retry: Option<Retry>, accounts: bool }
+    /// What only the person can say of where Nova runs: her computer does not answer, or nobody chose one.
+    Where { words: str, ways: Vec<Way> }
 }
 
+/// A computer Nova could run on, and what the press says.
+struct Way { id: str, label: str }
+
 fn Line.key(x: Line) -> str {
-    match x { .Said { key, .. } => key.clone(), .Failed { key, .. } => key.clone(), .Told { key, .. } => key.clone(), .Card { key, .. } => key.clone(), .Busy(_) => "busy", .Past { gap, .. } => if gap { zlo.client.transcript.GAP } else { "~past" } }
+    match x { .Said { key, .. } => key.clone(), .Failed { key, .. } => key.clone(), .Told { key, .. } => key.clone(), .Card { key, .. } => key.clone(), .Busy(_) => "busy", .Where { .. } => "where", .Past { gap, .. } => if gap { zlo.client.transcript.GAP } else { "~past" } }
 }
 
 /// The whole conversation, first to last. What Nova did on the way (its steps, its reasoning)
@@ -565,16 +611,34 @@ fn lines(s: zlo.State) -> Vec<Line> {
     }
     let t = s.mission.talk
     if !t.waiting.is_empty() { out.push(.Said { key: "waiting", words: t.waiting.text.clone(), by: .None }); busy = t.failed.is_empty() }
-    if !t.failed.is_empty() { out.push(.Failed { key: "failed-nova", words: t.failed.clone(), retry: .Some(.Send), accounts: false }) }
+    // Written while her computer was away: they go out when it is back.
+    if !id.is_empty() { for h in zlo.mission.held.all(s) { if h.thread == id { out.push(.Said { key: "held-${h.id}", words: h.text.clone(), by: .None }) } } }
+    let place = where_she_is(s)
+    if place is .None && !t.failed.is_empty() { out.push(.Failed { key: "failed-nova", words: t.failed.clone(), retry: .Some(.Send), accounts: false }) }
     // What the conversation went on from is over: only the last can be tried again.
     for i in 0..out.len() {
         if i + 1 == out.len() && !busy { break }
         if out[i] is .Failed { key, words, .. } { out[i] = .Failed { key: key.clone(), words: words.clone(), retry: .None, accounts: false } }
     }
+    if place is .Some(w) { out.push(w); return out }
     // Quiet once the answer itself is coming.
     let coming = if out.is_empty() { false } else { out[out.len() - 1] is .Told { .. } | .Card { .. } }
     if busy && !coming { out.push(.Busy(if steps { "Looking into it" } else { "Thinking" })) }
     out
+}
+
+/// What there is to say of the computer Nova runs on; none while she can simply be spoken to.
+fn where_she_is(s: zlo.State) -> Option<Line> {
+    let away = zlo.computers.devices.nova_away(s)
+    if away.is_empty() {
+        if !zlo.computers.devices.asks(s) { return .None }
+        return .Some(.Where { words: "Which computer should Nova run on? One that stays on is best: she goes on working there while this one sleeps.", ways: [Way { id: c.id.clone(), label: c.label.clone() } for c in zlo.computers.devices.candidates(s)] })
+    }
+    let here = zlo.computers.devices.id_of(s, "")
+    let able = zlo.computers.devices.candidates(s)
+    let ways = [Way { id: c.id.clone(), label: "Run Nova on ${c.label}" } for c in able if .Some(c.id.clone()) == here]
+    if zlo.computers.devices.nova(s) is .None { return .Some(.Where { words: "Nova runs on a computer that is not added to this app. Add it under Settings, Computers.", ways }) }
+    .Some(.Where { words: "Nova runs on $away, which isn't answering. What you write goes to her once it is back.", ways })
 }
 
 /// The blocks of the line `key`, in the order they are drawn.
@@ -583,7 +647,7 @@ pub fn passages(s: zlo.State, key: str) -> Vec<zlo.kit.Passage> {
         if x.key() != key { continue }
         return match x {
             .Said { words, by, .. } => [zlo.kit.Passage { text: (by ?? words).clone() }]
-            .Failed { words, .. } => [zlo.kit.Passage { text: words.clone() }]
+            .Failed { words, .. } | .Where { words, .. } => [zlo.kit.Passage { text: words.clone() }]
             .Told { .. } => if s.mission.talk.docs.get_view(key) is .Some(d) { if d.parts.is_empty() { d.doc.pieces() } else { zlo.chat.reply.passages(d.parts) } } else { [] }
             .Card { .. } | .Busy(_) | .Past { .. } => []
         }
@@ -605,7 +669,7 @@ pub const LIST: str = "mission:talk"
 /// them. An answer is followed as it is written until its question is at the top: from there it
 /// is read from its beginning, and the view does not run on to its end. True to draw again.
 pub fn settle(mut s: zlo.State, scene: ui.Scene<zlo.Msg>) -> bool {
-    if !held(s) && s.mission.talk.waiting.is_empty() && s.mission.talk.failed.is_empty() { return false }
+    if !held(s) && s.mission.talk.waiting.is_empty() && s.mission.talk.failed.is_empty() && where_she_is(s) is .None { return false }
     let changed = read(mut s)
     if !showing(s) { return changed }
     let all = lines(s)
@@ -702,11 +766,15 @@ priv fn line(s: zlo.State, mut v: ui.View<zlo.Msg>, all: [Line], ix: u64, width:
                 zlo.kit.line(mut v, s.l, "t", zlo.chat.past.words(sign, gap), zlo.mission.optics.small(p).tint(if sign is .Failed { p.muted } else { p.faint }))
                 if sign is .Failed && zlo.chat.find(s, thread(s)) is .Some(i) { zlo.mission.nova.action(s, mut v, "mc-talk-past-again", "Try again", "", zlo.chat.past.again(s.chat.talks[i])) }
             }
+            .Where { words, .. } => zlo.mission.picking.area(s, mut v, "where", .Line { key: "where" }, .Talk) { mut v, mut r => let _ = zlo.kit.words(mut v, s.l, "t", words, reading.tint(p.text), width, mut r) }
             .Failed { key, words, retry, accounts } => {
                 let ways = retry is .Some(_) || accounts
                 zlo.mission.picking.area(s, mut v, "why", .Line { key: key.clone() }, .Talk) { mut v, mut r => let _ = zlo.kit.words(mut v, s.l, "t", words, reading.tint(if ways { p.text } else { p.muted }), width, mut r) }
             }
         }
+    }
+    if all[ix] is .Where { ways, .. } {
+        if !ways.is_empty() { v.row("where-ways", ui.Box { w: .Hug, h: .Hug, gap: 2.0, pad: ui.Insets { top: 6.0 } }) { mut v => for w in ways { zlo.mission.nova.action(s, mut v, "mc-talk-where-${w.id}", w.label, "", msg(.Run { id: w.id.clone() })) } } }
     }
     // What can be done about it, on the words' margin.
     if all[ix] is .Failed { retry, accounts, .. } {

@@ -213,7 +213,7 @@ fn far(s: zlo.State, mut v: ui.View<zlo.Msg>, step: Step, on: ui.Color) {
             let os = os_of(s, e)
             let (tone, breathes) = tone_of(zlo.computers.state_of(s, e.environment_id))
             let mark: Option<zlo.computers.roles.LinkMark> = if zlo.computers.agents.directions(s, e.environment_id, e.label) is .Some(d) { zlo.computers.roles.link_mark(d.0, d.1) } else { .None }
-            chip(mut v, l, "peer-${e.environment_id}", on, .Some((ink(p, tone), breathes)), zlo.computers.roles.os_icon(os, ssh_only(e)), e.label, zlo.computers.roles.os_badge(os), mark, s.computers.focus.key == e.environment_id, e.environment_id)
+            chip(mut v, l, "peer-${e.environment_id}", on, .Some((ink(p, tone), breathes)), zlo.computers.roles.os_icon(os, ssh_only(e)), e.label, zlo.computers.roles.os_badge(os), mark, s.computers.focus.key == e.environment_id, "")
         }
         if shown.len() > 3 {
             v.row("more", ui.Box { style: v.style(ui.Style { bg: .Some(chip_fill(p, on)), radius: zlo.kit.CONTROL_RADIUS }), w: .Fill, h: .Fixed { pt: 24.0 }, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>

@@ -11,6 +11,7 @@
 /// | `offer` | the person's own computers found on the tailnet, pairing back |
 /// | `agents` | agent links both ways |
 /// | `syncing` | settings sync, the main computer |
+/// | `devices` | the roles: where Nova runs, which computer is spared, where this app is at home |
 /// | `linked` | agent links of the computer in use, clouds, what they run and cost |
 /// | `moving` | a conversation sent to another computer |
 /// | `fleet` | asking any computer, connected or not (updates, `zlo.updates`) |
@@ -80,6 +81,7 @@ pub struct Part {
     pub sync: zlo.computers.syncing.Part = zlo.computers.syncing.Part {}
     pub linked: zlo.computers.linked.Part = zlo.computers.linked.Part {}
     pub moving: zlo.computers.moving.Part = zlo.computers.moving.Part {}
+    pub devices: zlo.computers.devices.Part = zlo.computers.devices.Part {}
     /// What was just copied, whose button says so for a moment.
     pub copied: str = ""
 
@@ -97,6 +99,7 @@ pub enum Msg {
     Sync(zlo.computers.syncing.Msg)
     Linked(zlo.computers.linked.Msg)
     Moving(zlo.computers.moving.Msg)
+    Devices(zlo.computers.devices.Msg)
     /// The loop looked for this computer's own engine.
     FoundHere { generation: u64, got: Result<zlo.client.Client, zlo.client.Failure> }
     Saved { why: str }
@@ -105,8 +108,6 @@ pub enum Msg {
     RunHere { on: bool }
     /// "Use this computer" on the screen of one that does not answer.
     UseThis
-    /// "New threads start on"; empty for the computer last used.
-    PickDefault { key: str }
     OpenLink { url: str }
     /// Starts Tailscale's sign-in and opens its page.
     SignIn { url: str }
@@ -124,6 +125,7 @@ pub enum Job {
     Sync(zlo.computers.syncing.Job)
     Linked(zlo.computers.linked.Job)
     Moving(zlo.computers.moving.Job)
+    Devices(zlo.computers.devices.Job)
     /// Writes the list; then the old `gateway.json` goes when its computer is in it.
     Save { path: str, registry: zlo.client.environments.Registry, drop_legacy: str }
     Migrate { legacy: zlo.client.environments.LegacyGateway, tokens: zlo.client.keychain.Keychain }
@@ -138,7 +140,7 @@ pub enum Job {
 @derive(Copy, Eq, Show) pub struct Ends { pub here: u64 = 0, pub there: u64 = 0 }
 
 /// The menus this area opens.
-@derive(Copy, Eq, Show) pub enum Menu { DefaultComputer, MainComputer }
+@derive(Copy, Eq, Show) pub enum Menu { NovaRunsOn, WorksFrom, MainComputer }
 
 // --- at startup ---
 
@@ -159,6 +161,8 @@ pub fn read(mut p: Part, config: str, light: bool) needs { std.sys.Fs } {
         .Err(f) => if !listed { p.registry_error = "ZLO could not read the computer it was paired with (gateway.json): ${f.message}" }
     }
     p.legacy_active = p.legacy is .Some(_) && !listed
+    // The app works from the computer it runs on. An older one kept the computer that was picked last: that is over.
+    if !light && p.registry.run_local_backend && !p.legacy_active && p.registry.active is .Environment(_) { p.registry.active = .ThisMac }
     // A light app starts on the first saved computer.
     if light && p.registry.active is .ThisMac && !p.registry.environments.is_empty() { p.registry.active = .Environment(p.registry.environments[0].environment_id.clone()) }
 }
@@ -244,25 +248,6 @@ pub fn state_of(s: zlo.State, key: str) -> zlo.computers.roles.EnvState {
     .Saved
 }
 
-/// The computer new threads start on when the person named one that is still there: key, name.
-pub fn default_computer(s: zlo.State) -> Option<(str, str)> {
-    let key = (s.prefs.default_computer ?? "").clone()
-    if key.is_empty() { return .None }
-    if key == zlo.peers.THIS { return if offers_here(s) { .Some((key, here_label(s))) } else { .None } }
-    let e = s.computers.registry.get(key)?
-    .Some((key, e.label.clone()))
-}
-
-fn offers_here(s: zlo.State) -> bool { !s.computers.app_only && (s.computers.registry.run_local_backend || !zlo.computers.focus.remote(s)) }
-
-/// What "New threads start on" offers: key and name; an empty key is the computer last used.
-pub fn default_options(s: zlo.State) -> Vec<(str, str)> {
-    let out: Vec<(str, str)> = [("", "Computer last used")]
-    if offers_here(s) { out.push((zlo.peers.THIS.clone(), here_label(s))) }
-    for e in s.computers.registry.environments { out.push((e.environment_id.clone(), e.label.clone())) }
-    out
-}
-
 /// What "Main computer" offers: its id and name; none is no main computer.
 pub fn main_options(s: zlo.State) -> Vec<(Option<str>, str)> {
     let out: Vec<(Option<str>, str)> = [(.None, "None: the latest change wins")]
@@ -332,7 +317,6 @@ pub fn remove(mut s: zlo.State, key: str) {
     zlo.mission.peers.dropped(mut s, key)
     zlo.updates.forget(mut s, key)
     let _ = s.computers.problems.shift_remove(key)
-    if s.prefs.default_computer == .Some(key.clone()) { let before = s.prefs.keys(); s.prefs.default_computer = .None; s.save_prefs(before) }
     if !targets.is_empty() { s.run("", .Computers(.StopThere { targets })) }
     s.run("", .Computers(.DropToken { key: key.clone(), tokens: tokens(s), quiet: false }))
     if !in_use { save(mut s); zlo.computers.peers.sync(mut s); return }
@@ -508,6 +492,7 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
         .Sync(m) => zlo.computers.syncing.on(mut s, move m)
         .Linked(m) => zlo.computers.linked.on(mut s, move m)
         .Moving(m) => zlo.computers.moving.on(mut s, move m)
+        .Devices(m) => zlo.computers.devices.on(mut s, move m)
         .FoundHere { generation, got } => if s.computers.trying is .Some(t) && t.generation == generation { zlo.computers.focus.found_here(mut s, generation, move got) } else { zlo.computers.peers.found_here(mut s, generation, move got) }
         .Saved { why } => {
             s.computers.saving = false
@@ -519,7 +504,6 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
         .TokenGone { why } => if !why.is_empty() { s.computers.pair.error = "$why. Its token may still be in ${zlo.client.os_words.mac_or("the Keychain", "the token file")}." }
         .RunHere { on: want } => run_here(mut s, want)
         .UseThis => use_this(mut s)
-        .PickDefault { key } => { let before = s.prefs.keys(); s.prefs.default_computer = if key.is_empty() { .None } else { .Some(key) }; s.save_prefs(before) }
         .OpenLink { url } => s.acts.push(.OpenUrl { url })
         .SignIn { url } => { zlo.computers.pairing.on(mut s, .StartTailscale); s.acts.push(.OpenUrl { url }) }
         .CopyText { what, text } => { s.acts.push(.Copy { text }); s.computers.copied = what.clone(); s.later("computers-copied", 1_600, .Computers(.CopiedOver { what })) }
@@ -562,6 +546,7 @@ pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<z
         .Sync(j) => zlo.computers.syncing.run(move j, msgs, wake, cancel)
         .Linked(j) => zlo.computers.linked.run(move j, msgs, wake)
         .Moving(j) => zlo.computers.moving.run(move j, msgs, wake)
+        .Devices(j) => zlo.computers.devices.run(move j, msgs, wake)
         .Save { path, registry, drop_legacy } => {
             let why: str = try { zlo.client.environments.save_registry(path, registry)?; "" } catch { zlo.client.Failure { message, .. } => message }
             if why.is_empty() && !drop_legacy.is_empty() { let _ = try std.sys.Fs.remove(drop_legacy) }
@@ -591,9 +576,12 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) { let _ = h; 
 
 pub fn items(s: zlo.State, m: Menu) -> Vec<zlo.kit.Item> {
     match m {
-        .DefaultComputer => {
-            let now = if default_computer(s) is .Some(d) { d.0.clone() } else { "" }
-            [zlo.kit.Item { checked: o.0 == now, ..zlo.kit.Item.new(o.1) } for o in default_options(s)]
+        .NovaRunsOn => { let now = zlo.computers.devices.roles(s).coo; [zlo.kit.Item { checked: now == .Some(c.id.clone()), ..zlo.kit.Item.new(c.label) } for c in zlo.computers.devices.candidates(s)] }
+        .WorksFrom => {
+            let now = zlo.computers.devices.roles(s).shell
+            let out = [zlo.kit.Item { checked: now == .Some(c.id.clone()), ..zlo.kit.Item.new(c.label) } for c in zlo.computers.devices.candidates(s)]
+            out.push(zlo.kit.Item { checked: now is .None, ..zlo.kit.Item.new("None") })
+            out
         }
         .MainComputer => {
             let now = zlo.computers.syncing.main_id(s)
@@ -604,7 +592,8 @@ pub fn items(s: zlo.State, m: Menu) -> Vec<zlo.kit.Item> {
 
 pub fn picked(mut s: zlo.State, m: Menu, ix: u64) {
     match m {
-        .DefaultComputer => { let all = default_options(s); if ix < all.len() { on(mut s, .PickDefault { key: all[ix].0.clone() }) } }
+        .NovaRunsOn => { let all = zlo.computers.devices.candidates(s); if ix < all.len() { on(mut s, .Devices(.Nova { id: all[ix].id.clone() })) } }
+        .WorksFrom => { let all = zlo.computers.devices.candidates(s); on(mut s, .Devices(.Shell { id: if ix < all.len() { .Some(all[ix].id.clone()) } else { .None } })) }
         .MainComputer => { let all = main_options(s); if ix < all.len() { on(mut s, .Sync(.Choose { id: all[ix].0.clone() })) } }
     }
 }

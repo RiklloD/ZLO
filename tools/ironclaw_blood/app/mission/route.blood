@@ -247,6 +247,10 @@ pub fn sidebar(s: zlo.State, mut v: ui.View<zlo.Msg>) { zlo.mission.desk.draw(s,
 
 /// Opens a conversation in the right pane, at one of its messages when a search found that.
 pub fn open_thread(mut s: zlo.State, thread_id: str, at: Option<str>) {
+    // Pressed on a page of another computer: the app goes home, and the thread is read from there.
+    let from = s.computers.focus.key.clone()
+    zlo.computers.devices.homeward(mut s)
+    if s.computers.focus.key != from { zlo.mission.live.remember(mut s, from, [thread_id.clone()]) }
     zlo.mission.command.open(mut s, thread_id)
     // A message is read in the conversation around it.
     if at is .Some(message) && zlo.mission.thread.held(s, thread_id) {

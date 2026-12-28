@@ -1,0 +1,282 @@
+/// Which computer is what (`docs/internal/reborn/contracts/device-roles.md`): the COO, the only one
+/// Nova runs on, and the shell, the one the person works from, which is spared. Every engine keeps
+/// a copy of that choice and says it on its map; the latest one counts, and whoever holds an older
+/// one is told.
+///
+/// The app itself works from the computer it runs on, whatever the roles are (`home`): there is no
+/// computer to pick. The settings of another one are a visit.
+///
+/// The garden names computers by a key of its own, the empty text for the one in use; an engine
+/// names them by environment id. `who_of` and `id_of` go between the two.
+namespace zlo.computers.devices
+
+pub struct Part {
+    /// The last choice made here, until the maps say it.
+    pub chosen: Option<zlo.client.device_roles.DeviceRoles> = .None
+    /// Which term each computer was handed last.
+    told: Map<str, u64> = Map.new()
+    /// Computers `chosen` is on its way to, and whether one has taken it.
+    out: u64 = 0
+    taken: bool = false
+    pub error: str = ""
+    /// Links being raised for the COO.
+    pub linking: u64 = 0
+}
+
+pub enum Msg {
+    /// Nova runs on the computer `id` from now on.
+    Nova { id: str }
+    /// The person works from `id`; none for no computer in particular.
+    Shell { id: Option<str> }
+    Wrote { key: str, roles: zlo.client.device_roles.DeviceRoles, got: Result<zlo.client.device_roles.DeviceRoles, zlo.client.Failure> }
+    Linked { a: str, b: str, why: str }
+}
+
+pub enum Job {
+    Write { key: str, client: zlo.client.Client, roles: zlo.client.device_roles.DeviceRoles }
+    /// The COO and a computer it is to manage reach each other fully.
+    Link { a: (str, zlo.client.Client), b: (str, zlo.client.Client) }
+}
+
+// ── what is known ────────────────────────────────────────────────────────
+
+/// What the engine of `who` said of itself; none from one that knows of no roles.
+fn said(s: zlo.State, who: str) -> Option<zlo.client.device_roles.MapDevices> { if zlo.mission.live.map_of(s, who) is .Some(m) { m.devices.clone() } else { .None } }
+
+/// The roles as they stand: the latest choice any computer knows of.
+pub fn roles(s: zlo.State) -> zlo.client.device_roles.DeviceRoles {
+    let best = s.computers.devices.chosen ?? zlo.client.device_roles.DeviceRoles {}
+    for x in s.mission.live.sources { if x.map is .Some(m) { if m.devices is .Some(d) { let r = d.roles(); if r.supersedes(best) { best = r } } } }
+    best
+}
+
+/// The environment id of the garden's `who`.
+pub fn id_of(s: zlo.State, who: str) -> Option<str> {
+    if said(s, who) is .Some(d) { if !d.here.is_empty() { return .Some(d.here) } }
+    let key = if who.is_empty() { s.computers.focus.key.clone() } else { who.clone() }
+    if key == zlo.peers.THIS { zlo.computers.here_id(s) } else { .Some(key) }
+}
+
+/// What the garden calls the computer `id`; none for one this app does not have.
+pub fn who_of(s: zlo.State, id: str) -> Option<str> {
+    if id_of(s, "") == .Some(id.clone()) { return .Some("") }
+    for x in s.mission.live.sources { if x.map is .Some(m) { if m.devices is .Some(d) { if d.here == id { return .Some(x.who.clone()) } } } }
+    if zlo.computers.here_id(s) == .Some(id.clone()) { return .Some(zlo.peers.THIS.clone()) }
+    if s.computers.registry.get(id) is .Some(_) { .Some(id.clone()) } else { .None }
+}
+
+/// What the computer `id` is called.
+pub fn name_of(s: zlo.State, id: str) -> str {
+    let .Some(who) = who_of(s, id) else { return "a computer that is not added here" }
+    zlo.computers.peers.label_of(s, if who.is_empty() { s.computers.focus.key } else { who })
+}
+
+/// Where Nova is, as the garden names computers: the empty text while nobody chose, and each engine keeps its own.
+/// None: on a computer this app does not have.
+pub fn nova(s: zlo.State) -> Option<str> {
+    let .Some(id) = roles(s).coo else { return .Some("") }
+    who_of(s, id)
+}
+
+/// The same for a request to her, which goes nowhere when she cannot be reached from here.
+pub fn nova_key(s: zlo.State) -> str { nova(s) ?? NOWHERE }
+
+/// No computer goes by this.
+pub const NOWHERE: str = "nowhere"
+
+/// The computer Nova is on, by name, while it does not answer; empty while she can be spoken to.
+pub fn nova_away(s: zlo.State) -> str {
+    if s.fixture && s.mission.live.sources.is_empty() { return "" }
+    let .Some(id) = roles(s).coo else { return "" }
+    let .Some(who) = who_of(s, id) else { return name_of(s, id) }
+    if who.is_empty() || zlo.mission.live.is_there(s, who) { "" } else { name_of(s, id) }
+}
+
+/// Whether word from `who` is Nova's: from the computer she is on. While nobody chose, each speaks for itself.
+pub fn is_hers(s: zlo.State, who: str) -> bool { if roles(s).coo is .None { who.is_empty() } else { nova(s) == .Some(who.clone()) } }
+
+/// The person works from the garden's `who` and it is to be spared.
+pub fn spared(s: zlo.State, who: str) -> bool { roles(s).shell is .Some(id) && id_of(s, who) == .Some(id) }
+
+/// Whether the computer with the app's `key` is Nova's, and whether it is the one the person works from.
+pub fn parts(s: zlo.State, key: str) -> (bool, bool) {
+    let r = roles(s)
+    let id = id_of(s, if key == s.computers.focus.key { "" } else { key })
+    (r.coo is .Some(_) && r.coo == id, r.shell is .Some(_) && r.shell == id)
+}
+
+/// The same in a word or two.
+pub fn part_of(s: zlo.State, key: str) -> str { match parts(s, key) { (true, true) => "Nova, and yours", (true, false) => "Nova", (false, true) => "Yours", _ => "" } }
+
+/// A computer that can be given a part: its id, its name, whether it runs on a battery.
+pub struct Candidate { pub id: str, pub label: str, pub portable: Option<bool> }
+
+/// Every computer whose engine knows of roles and answers, the one in use first.
+pub fn candidates(s: zlo.State) -> Vec<Candidate> {
+    let out: Vec<Candidate> = []
+    for x in s.mission.live.sources {
+        if x.gone { continue }
+        if x.map is .Some(m) { if m.devices is .Some(d) { if !d.here.is_empty() { out.push(Candidate { id: d.here.clone(), label: name_of(s, d.here), portable: d.portable }) } } }
+    }
+    out
+}
+
+/// Every computer of this app answered and knows of roles.
+fn all_here(s: zlo.State) -> bool {
+    let n = s.computers.registry.environments.len() + if zlo.computers.runs_here(s) { 1 } else { 0 }
+    n > 1 && candidates(s).len() == n
+}
+
+/// Nobody chose yet where Nova runs, and only the person can say.
+pub fn asks(s: zlo.State) -> bool { roles(s).term == 0 && all_here(s) && only(s, false) is .None }
+
+/// The one computer that is portable, or is not; none where that is not exactly one.
+fn only(s: zlo.State, portable: bool) -> Option<Candidate> {
+    let found: Option<Candidate> = .None
+    for c in candidates(s) {
+        let .Some(p) = c.portable else { return .None }
+        if p == portable { if found is .Some(_) { return .None }; found = .Some(c.clone()) }
+    }
+    found
+}
+
+// ── home ─────────────────────────────────────────────────────────────────
+
+/// The computer this app works from: the one it runs on. Without an engine here it is Nova's, else the one it is on.
+pub fn home(s: zlo.State) -> str {
+    if zlo.computers.runs_here(s) { return zlo.peers.THIS }
+    if roles(s).coo is .Some(id) { if s.computers.registry.get(id) is .Some(_) { return id } }
+    s.computers.focus.key.clone()
+}
+
+/// The app is at another computer than its own: its settings are open, or its own does not answer.
+pub fn visiting(s: zlo.State) -> bool { home(s) != s.computers.focus.key }
+
+/// Back to the app's own computer, in this turn, when that one answers.
+pub fn homeward(mut s: zlo.State) {
+    if s.fixture || !visiting(s) { return }
+    let to = home(s)
+    if zlo.computers.peers.get(s, to) is .Some(p) { if p.conn is .Ready { zlo.computers.focus.go(mut s, to) } }
+}
+
+/// After every turn in the garden: home as soon as nothing is lost by it.
+pub fn rest(mut s: zlo.State) {
+    if s.fixture || !visiting(s) || zlo.mission.sheet.shown(s) || zlo.mission.talk.showing(s) || !s.mission.bar.input.text.is_empty() { return }
+    homeward(mut s)
+}
+
+// ── choosing ─────────────────────────────────────────────────────────────
+
+fn choose(mut s: zlo.State, coo: Option<str>, shell: Option<str>) {
+    let now = roles(s)
+    if now.coo == coo && now.shell == shell { return }
+    s.computers.devices.chosen = .Some(zlo.client.device_roles.DeviceRoles { coo, shell, term: now.term + 1, set_at: s.wall_ms })
+    s.computers.devices.error = ""
+    s.computers.devices.taken = false
+    spread(mut s)
+    zlo.mission.live.remerge(mut s)
+}
+
+/// Hands the roles to every computer that holds older ones, once each.
+fn spread(mut s: zlo.State) {
+    if s.fixture { return }
+    let now = roles(s)
+    if now.term == 0 { return }
+    let due: Vec<(str, zlo.client.Client)> = []
+    for x in s.mission.live.sources {
+        let .Some(d) = said(s, x.who) else { continue }
+        if x.gone || !now.supersedes(d.roles()) { continue }
+        let key = if x.who.is_empty() { s.computers.focus.key.clone() } else { x.who.clone() }
+        if s.computers.devices.told.lookup(key) == .Some(now.term) { continue }
+        if zlo.computers.peers.client(s, key) is .Some(c) { due.push((key, c)) }
+    }
+    for (key, client) in due {
+        s.computers.devices.told.insert(key.clone(), now.term)
+        s.computers.devices.out += 1
+        s.run("", .Computers(.Devices(.Write { key, client, roles: now.clone() })))
+    }
+}
+
+/// A map came in: what follows from what it says of the roles.
+pub fn heard(mut s: zlo.State) {
+    if s.fixture { return }
+    let now = roles(s)
+    if now.term == 0 {
+        if !all_here(s) || s.computers.devices.chosen is .Some(_) { return }
+        // The computer that is always on, when there is exactly one; the portable one is what the person works from.
+        let .Some(coo) = only(s, false) else { return }
+        let shell: Option<str> = if only(s, true) is .Some(c) { .Some(c.id) } else { .None }
+        choose(mut s, .Some(coo.id), shell)
+        zlo.pop.tell(mut s, zlo.pop.Toast { text: "Nova runs on ${coo.label} now", detail: "One Nova for all your computers. Settings, Computers has the choice." })
+        return
+    }
+    spread(mut s)
+}
+
+pub fn on(mut s: zlo.State, move m: Msg) {
+    match move m {
+        .Nova { id } => {
+            if !candidates(s).any({ c => c.id == id }) { s.computers.devices.error = "${name_of(s, id)} isn't answering. Nova can move there once it is back."; return }
+            let shell = roles(s).shell
+            choose(mut s, .Some(id.clone()), shell)
+            raise(mut s, id)
+        }
+        .Shell { id } => { let coo = roles(s).coo; choose(mut s, coo, id) }
+        .Wrote { key, roles: sent, got } => {
+            s.computers.devices.out = s.computers.devices.out.saturating_sub(1)
+            match move got {
+                .Ok(held) => if held.supersedes(sent) {
+                    // A later choice was made elsewhere: that one counts.
+                    s.computers.devices.chosen = .Some(held)
+                    zlo.mission.live.remerge(mut s)
+                    spread(mut s)
+                } else { s.computers.devices.taken = true }
+                .Err(f) => {
+                    let _ = s.computers.devices.told.shift_remove(key)
+                    s.computers.devices.error = "${zlo.computers.peers.label_of(s, key)} did not take the change: ${zlo.computers.roles.first_line(f.message)}"
+                }
+            }
+            if s.computers.devices.out > 0 { return }
+            // Nobody has it: it was not chosen.
+            if !s.computers.devices.taken && s.computers.devices.chosen is .Some(c) && c.term == sent.term { s.computers.devices.chosen = .None; zlo.mission.live.remerge(mut s) }
+            if s.computers.devices.taken { s.computers.devices.error = "" }
+            zlo.mission.live.refetch(mut s)
+        }
+        .Linked { a, b, why } => {
+            s.computers.devices.linking = s.computers.devices.linking.saturating_sub(1)
+            if !why.is_empty() { s.computers.devices.error = "Nova has no full access between $a and $b: $why" }
+            if s.computers.devices.linking == 0 { zlo.computers.linked.load(mut s); zlo.computers.agents.again(mut s) }
+        }
+    }
+}
+
+/// The person put Nova on `id`: it and every other computer reach each other fully from here on.
+fn raise(mut s: zlo.State, id: str) {
+    if s.fixture { return }
+    let .Some(at) = who_of(s, id) else { return }
+    let key = if at.is_empty() { s.computers.focus.key.clone() } else { at }
+    let .Some(coo) = zlo.computers.peers.client(s, key) else { return }
+    for l in zlo.computers.peers.lines(s) {
+        // One the person unlinked on purpose stays so.
+        if l.key == key || s.prefs.agent_links_declined.contains(l.key) { continue }
+        s.computers.devices.linking += 1
+        s.run("", .Computers(.Devices(.Link { a: (name_of(s, id), coo.clone()), b: (zlo.computers.peers.label_of(s, l.key), l.client.clone()) })))
+    }
+}
+
+pub fn run(move job: Job, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake) needs { zlo.crew.Hands } {
+    let m: Msg = match move job {
+        .Write { key, client, roles: r } => {
+            let got: Result<zlo.client.device_roles.DeviceRoles, zlo.client.Failure> = try { .Ok(zlo.client.device_roles.write(client, r)?) } catch { f => .Err(f) }
+            .Wrote { key, roles: r, got }
+        }
+        .Link { a, b } => {
+            let why: str = try {
+                let both = zlo.client.peer_link_pair.raise_both_ways(a.1, b.1)?
+                if both.here_to_there.is_linked() && both.there_to_here.is_linked() { "" } else { "see its card below" }
+            } catch { f => zlo.computers.roles.first_line(f.message) }
+            .Linked { a: a.0, b: b.0, why }
+        }
+    }
+    let _ = zlo.crew.tell(msgs, wake, .Computers(.Devices(move m)))
+}

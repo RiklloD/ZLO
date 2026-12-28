@@ -84,9 +84,12 @@ pub fn go(mut s: zlo.State, key: str) {
     move_to(mut s, key)
 }
 
-/// Works on `key` and opens `thread` there once it is in use. Any newer move drops the wish.
+/// Shows the whole conversation of `thread`, which is on `key`, where the person is: it is read from there. Only
+/// one on a computer the garden does not hear (its ZLO is older) opens by working there. Any newer move drops the
+/// wish.
 pub fn go_to_thread(mut s: zlo.State, key: str, thread: str) {
     s.computers.navigation += 1
+    if zlo.mission.desk.brings(mut s, key, thread) { return }
     if ready(s, key) { s.computers.open_there = .None; zlo.computers.open_thread(mut s, thread); return }
     s.computers.open_there = .Some((key.clone(), thread.clone()))
     move_to(mut s, key)

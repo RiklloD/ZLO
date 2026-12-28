@@ -347,6 +347,8 @@ pub struct MissionMap {
     pub profiles: Vec<MapProfile> = []
     pub attention: Vec<AttentionItem> = []
     pub nova_thread_id: Option<str> = .None
+    /// This engine's computer and the roles as it knows them; none from one that knows of no roles.
+    pub devices: Option<zlo.client.device_roles.MapDevices> = .None
 }
 
 @derive(std.Json, std.Eq)
@@ -580,6 +582,8 @@ pub struct MissionNovaThreadRequest { @std.Json(omit_empty: true) pub from: Opti
 pub struct GardenPlace {
     @std.Json(omit_empty: true) pub profile_id: Option<str> = .None
     @std.Json(omit_empty: true) pub thread_id: Option<str> = .None
+    /// The computer it is on, by environment id; none for the one that is told.
+    @std.Json(omit_empty: true) pub computer: Option<str> = .None
 }
 
 @derive(std.Json, std.Eq)

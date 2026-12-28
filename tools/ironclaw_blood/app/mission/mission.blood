@@ -207,7 +207,7 @@ pub fn switched(mut s: zlo.State, was: str, now: str) {
     s.mission.back = move back
     s.mission.loaded = loaded
     s.mission.bar = move bar
-    s.mission.bar.place = ""
+    s.mission.bar.place = .None
     s.mission.bar.awaited = .None
     s.mission.afar = move afar
     s.mission.desk = zlo.mission.desk.Part.carried(move desk)
@@ -458,6 +458,7 @@ pub fn poll(mut s: zlo.State) -> bool {
     zlo.mission.quiet.poll(mut s)
     zlo.mission.herald.poll(mut s)
     if s.fixture || !(s.page is .Mission) { return changed }
+    zlo.computers.devices.rest(mut s)
     let now = s.wall_ms
     let mode = presence(s)
     // Escalation needs no window focus: it is what brings the person back.

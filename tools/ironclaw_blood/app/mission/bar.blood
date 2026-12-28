@@ -33,8 +33,8 @@ pub struct Bar {
     pub picked: Option<str> = .None
     /// The person asked who else the words could go to.
     pub choosing: bool = false
-    /// The linked computer picked for what starts next; empty: the one in use.
-    pub place: str = ""
+    /// The computer picked for what starts next, the empty text for the one in use; none: `fresh` says.
+    pub place: Option<str> = .None
     /// The person asked which other computer it could start on.
     pub placing: bool = false
     /// Where the next project works, once the person said: a worktree of its own, or the folder.
@@ -56,7 +56,7 @@ pub struct Bar {
 }
 
 /// What a draft does not say about a line: the computer picked, the worktree chosen, and whether it was tucked away.
-struct Left { place: str = "", own_worktree: Option<bool> = .None, dismissed: bool = false }
+struct Left { place: Option<str> = .None, own_worktree: Option<bool> = .None, dismissed: bool = false }
 
 pub enum Msg {
     Say(zlo.kit.EditorSay)
@@ -105,7 +105,7 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
         .ChoosePlace => { s.mission.bar.placing = !s.mission.bar.placing; s.mission.bar.choosing = false; s.mission.bar.input.focused = true }
         .Pick { profile_id } => pick(mut s, profile_id)
         .TurnWorktree => { if worktree(s) is .Some(own) { s.mission.bar.own_worktree = .Some(!own) }; s.mission.bar.input.focused = true }
-        .PickPlace { who } => { s.mission.bar.place = who; s.mission.bar.placing = false; s.mission.bar.input.focused = true }
+        .PickPlace { who } => { s.mission.bar.place = .Some(who); s.mission.bar.placing = false; s.mission.bar.input.focused = true }
     }
 }
 
@@ -163,7 +163,17 @@ pub fn place(s: zlo.State) -> Option<zlo.mission.live.Place> {
     let .Profile { id, .. } = address(s) else { return .None }
     let all = zlo.mission.live.places(s, id)
     if all.is_empty() { return .None }
-    .Some(all[all.find_index({ x => x.who == s.mission.bar.place }) ?? 0].clone())
+    let picked: Option<u64> = if s.mission.bar.place is .Some(who) { all.find_index({ x => x.who == who }) } else { .None }
+    .Some(all[picked ?? fresh(s, all)].clone())
+}
+
+/// Which of `all` new work goes to unasked: Nova's computer, else one the person does not work from, else the first.
+fn fresh(s: zlo.State, all: [zlo.mission.live.Place]) -> u64 {
+    if zlo.computers.devices.roles(s).term == 0 { return 0 }
+    let nova = zlo.computers.devices.nova(s)
+    for i in 0..all.len() { if nova == .Some(all[i].who.clone()) && !all[i].away { return i } }
+    for i in 0..all.len() { if !all[i].away && !zlo.computers.devices.spared(s, all[i].who) { return i } }
+    0
 }
 
 /// Whether what is written would start in a git worktree of its own; none where there is no choice.
@@ -184,7 +194,7 @@ pub fn places(s: zlo.State) -> Vec<zlo.mission.live.Place> {
 /// Puts `words` for `profile_id` back on the line, to start on `who`.
 pub fn take_up(mut s: zlo.State, profile_id: str, who: str, words: str) {
     turn_to(mut s, profile_id)
-    s.mission.bar.place = who.clone()
+    s.mission.bar.place = .Some(who.clone())
     let written = s.mission.bar.input.text.trim()
     if written.is_empty() { s.mission.bar.input.set(words) } else { over(mut s, zlo.compose.inline.words(words)) }
 }
@@ -427,7 +437,7 @@ pub fn dismiss(mut s: zlo.State) {
     s.mission.bar.beside = false
     s.mission.bar.choosing = false
     s.mission.bar.placing = false
-    if s.mission.bar.input.text.is_empty() { s.mission.bar.picked = .None; s.mission.bar.place = ""; s.mission.bar.own_worktree = .None; follow(mut s) }
+    if s.mission.bar.input.text.is_empty() { s.mission.bar.picked = .None; s.mission.bar.place = .None; s.mission.bar.own_worktree = .None; follow(mut s) }
     s.mission.bar.dismissed = true
 }
 
@@ -484,7 +494,7 @@ pub fn submit(mut s: zlo.State) {
     }
     s.mission.bar.input.focused = false
     s.mission.bar.beside = false
-    s.mission.bar.place = ""
+    s.mission.bar.place = .None
     s.mission.bar.own_worktree = .None
     let target: Option<str> = match to { .Profile { id, .. } => .Some(id.clone()), .Task { thread_id, .. } => s.mission.store.home_of(thread_id), _ => .None }
     let id = zlo.mission.next_action(mut s)

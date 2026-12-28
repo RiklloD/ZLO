@@ -1,0 +1,56 @@
+/// Which computer is what: the COO, where Nova runs, and the shell, the one the person works
+/// from (`ironclaw_product_contracts::device_roles`, contract
+/// `docs/internal/reborn/contracts/device-roles.md`). One small record that every linked computer
+/// keeps a copy of; the one with the higher term counts.
+namespace zlo.client.device_roles
+
+priv const PATH: str = "/operator/devices/roles"
+
+/// Both by environment id; none where nobody was chosen.
+@derive(std.Json, std.Eq, std.Show)
+pub struct DeviceRoles {
+    @std.Json(omit_empty: true) pub coo: Option<str> = .None
+    @std.Json(omit_empty: true) pub shell: Option<str> = .None
+    /// Goes up by one with every change; 0 while nothing was ever chosen.
+    pub term: u64 = 0
+    pub set_at: i64 = 0
+}
+
+/// What one computer says of itself and of the roles, on its map (`MissionMap.devices`).
+@derive(std.Json, std.Eq, std.Show)
+pub struct MapDevices {
+    /// Its own environment id.
+    pub here: str = ""
+    pub coo: Option<str> = .None
+    pub shell: Option<str> = .None
+    pub term: u64 = 0
+    pub set_at: i64 = 0
+    /// It runs on a battery. None where it does not know.
+    pub portable: Option<bool> = .None
+}
+
+pub fn MapDevices.roles(d: MapDevices) -> DeviceRoles { DeviceRoles { coo: d.coo.clone(), shell: d.shell.clone(), term: d.term, set_at: d.set_at } }
+
+priv fn above(a: Option<str>, b: Option<str>) -> Option<bool> {
+    let (x, y) = (a ?? "", b ?? "")
+    if x == y { .None } else { .Some(x > y) }
+}
+
+/// Chosen after `other`. The same on every computer, whatever their clocks say.
+pub fn DeviceRoles.supersedes(r: DeviceRoles, other: DeviceRoles) -> bool {
+    if r.term != other.term { return r.term > other.term }
+    if r.set_at != other.set_at { return r.set_at > other.set_at }
+    above(r.coo, other.coo) ?? above(r.shell, other.shell) ?? false
+}
+
+/// Hands `roles` to a computer, which tells the ones it is linked to. Answers what it holds after: that is `roles`,
+/// unless it knew of a later choice.
+pub fn write(c: zlo.client.Client, roles: DeviceRoles) -> DeviceRoles needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    match (try zlo.client.post_document<DeviceRoles, MapDevices>(c, "${zlo.client.V2}$PATH", roles)) {
+        .Ok(held) => held.roles()
+        // It holds a later one, and says which.
+        .Err(f) => if f.status == 409u16 { read(c)?.roles() } else { fail f.clone() }
+    }
+}
+
+pub fn read(c: zlo.client.Client) -> MapDevices needs { zlo.client.Wire } fails { zlo.client.Failure } { zlo.client.get_document<MapDevices>(c, "${zlo.client.V2}$PATH")? }

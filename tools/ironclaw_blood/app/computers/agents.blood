@@ -65,6 +65,12 @@ pub fn forgotten(mut s: zlo.State, gone: str) {
     else if zlo.computers.here_id(s) == .Some(gone.clone()) { let there = s.computers.focus.key.clone(); unlinked(mut s, there) }
 }
 
+/// Links were made or raised elsewhere: every pair is looked at again.
+pub fn again(mut s: zlo.State) {
+    for key in s.computers.agents.rows.keys() { let r = s.computers.agents.rows.lookup(key) ?? continue; if !r.running { s.computers.agents.rows.insert(key.clone(), Row { due: true, ..r.clone() }) } }
+    sync(mut s)
+}
+
 /// The window came to the front: a blocked computer whose wait is over is tried again.
 pub fn front(mut s: zlo.State) {
     for key in s.computers.agents.rows.keys() {

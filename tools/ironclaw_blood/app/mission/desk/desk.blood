@@ -290,6 +290,18 @@ pub fn coming(s: zlo.State) -> Option<Coming> {
     .Some(Coming { name, when })
 }
 
+/// Opens the whole conversation of `thread`, which is on the computer `key`, over the garden. False when the garden
+/// does not hear that one.
+pub fn brings(mut s: zlo.State, key: str, thread: str) -> bool {
+    let who = if key == s.computers.focus.key { "" } else { key.clone() }
+    if who.is_empty() || !zlo.mission.live.answering(s).contains(who) { return false }
+    if !(s.page is .Mission) { zlo.frame.show(mut s, .Mission) }
+    zlo.mission.live.remember(mut s, who, [thread.clone()])
+    zlo.mission.sheet.widen(mut s, thread)
+    if zlo.mission.sheet.thread(s) != .Some(thread.clone()) { zlo.mission.sheet.open(mut s, thread, ""); zlo.mission.sheet.widen(mut s, thread) }
+    true
+}
+
 /// Goes to a thread on the computer `key`: where it is in the garden, else its sheet over it,
 /// whichever computer holds it. Only one on a computer the garden does not hear takes the person there.
 fn visit(mut s: zlo.State, key: str, thread: str, title: str) {

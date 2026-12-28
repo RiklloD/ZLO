@@ -25,7 +25,7 @@ test "a press on the computer of an empty line offers the others, and a press on
         press(mut s, mut w, "mc-bar-on")
         assert zlo.mission.bar.places(s).len() == 2
         press(mut s, mut w, "mc-place-1")
-        assert s.mission.bar.place == "macbook" && !s.mission.bar.placing
+        assert s.mission.bar.place == .Some("macbook") && !s.mission.bar.placing
         // The words go on where they were.
         zlo.hand.types(mut s, mut w, "Hi")
         assert s.mission.bar.input.text == "Hi"

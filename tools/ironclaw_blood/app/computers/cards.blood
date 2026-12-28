@@ -83,13 +83,14 @@ fn way(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, w: Way) {
 /// What nothing else on the card says.
 fn pills(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str) {
     let l = s.l
-    let starts = zlo.computers.default_computer(s) is .Some(d) && d.0 == key
+    let (nova, shell) = zlo.computers.devices.parts(s, key)
     let f = s.computers.focus
     let uses = if f.key == key { f.readiness is .Some(r) && r.ready() } else if zlo.computers.peers.at(s, key) is .Some(i) { s.computers.peers[i].readiness is .Some(r) && r.ready() } else { false }
-    if !starts && !uses { return }
+    if !nova && !shell && !uses { return }
     inset(mut v, "pills", 0.0) { mut v =>
         v.row("r", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
-            if starts { pill(mut v, l, "starts", zlo.kit.glyphs.STAR, "New threads") }
+            if nova { pill(mut v, l, "nova", zlo.kit.glyphs.SPARKLES, "Nova runs here") }
+            if shell { pill(mut v, l, "shell", zlo.kit.glyphs.LAPTOP, "You work from here") }
             if uses { pill(mut v, l, "uses", zlo.kit.glyphs.TARGET, "Computer use") }
         }
     }
@@ -149,7 +150,6 @@ pub fn here(s: zlo.State, mut v: ui.View<zlo.Msg>) {
                     }
                     way(s, mut v, zlo.peers.THIS, way_here(s))
                 }
-                if !in_use && !(st is .Connecting) { zlo.pages.button(mut v, l, "use", press("Use", .Secondary, l), .Computers(.Focus(.To { key: zlo.peers.THIS.clone() }))) }
             }
         }
         pills(s, mut v, zlo.peers.THIS)
@@ -173,7 +173,7 @@ pub fn here(s: zlo.State, mut v: ui.View<zlo.Msg>) {
 fn state_tag(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, st: zlo.computers.roles.EnvState, in_use: bool, attention: bool) {
     let (words, tone): (str, zlo.pages.Tone) = if attention && !(st is .Blocked(_)) { ("Needs attention", .Warning) } else {
         match st {
-            .Connected => if in_use { ("In use", .Success) } else { ("Connected", .Quiet) }
+            .Connected => ("Connected", if in_use { .Success } else { .Quiet })
             .Connecting => ("Connecting…", .Quiet)
             .Silent => ("Not answering", .Quiet)
             .Asleep => ("Asleep", .Quiet)
@@ -234,8 +234,8 @@ pub fn saved(s: zlo.State, mut v: ui.View<zlo.Msg>, env: zlo.client.environments
                         zlo.pages.button(mut v, l, "remove-yes", press("Remove", .Danger, l), .Computers(.Pair(.Remove { id: id.clone() })))
                         zlo.pages.button(mut v, l, "remove-no", press("Keep", .Ghost, l), .Computers(.Pair(.KeepIt)))
                     } else {
-                        if !(in_use && st is .Connected) && !(st is .Connecting) {
-                            zlo.pages.button(mut v, l, "connect", press(if st is .Connected { "Switch to" } else { "Connect" }, .Secondary, l), .Computers(.Focus(.To { key: id.clone() })))
+                        if !(st is .Connected | .Connecting) {
+                            zlo.pages.button(mut v, l, "connect", press("Connect", .Secondary, l), if in_use || c_only(s) { .Computers(.Focus(.To { key: id.clone() })) } else { .Computers(.Peer(.Retry { key: id.clone() })) })
                         }
                         zlo.pages.button(mut v, l, "remove", press("Remove", .Ghost, l), .Computers(.Pair(.AskRemove { id: id.clone() })))
                     }
@@ -393,17 +393,39 @@ pub fn bare_hit() -> ui.Style { ui.Style { bg: .Some(ui.Color.clear()), hover_bg
 // --- the rows under the cards ---
 
 /// "New threads start on", once there is a choice.
-pub fn default_row(s: zlo.State, mut v: ui.View<zlo.Msg>) {
-    let all = zlo.computers.default_options(s)
-    if all.len() <= 2 { return }
-    let now = if zlo.computers.default_computer(s) is .Some(d) { d.1.clone() } else { all[0].1.clone() }
-    zlo.kit.gap_h(mut v, "default-gap", 8.0)
-    zlo.pages.rows(mut v, s.l, "default-computer") { mut v =>
-        zlo.pages.setting(mut v, s.l, "New threads start on", "Opens new drafts on that computer when it is connected. Otherwise the draft stays where it is.") { mut v =>
-            zlo.pages.select(mut v, s, "select-default-computer", "New threads start on", now, .Computers(.DefaultComputer), 200.0)
+/// Where Nova runs, and which computer is the person's own to work from.
+pub fn roles_rows(s: zlo.State, mut v: ui.View<zlo.Msg>) {
+    let d = s.computers.devices
+    if zlo.computers.devices.candidates(s).len() < 2 { return }
+    let r = zlo.computers.devices.roles(s)
+    let nova = if r.coo is .Some(id) { zlo.computers.devices.name_of(s, id) } else { "Each computer has its own" }
+    let shell = if r.shell is .Some(id) { zlo.computers.devices.name_of(s, id) } else { "None" }
+    zlo.kit.gap_h(mut v, "roles-gap", 8.0)
+    zlo.pages.rows(mut v, s.l, "roles") { mut v =>
+        zlo.pages.setting(mut v, s.l, "Nova runs on", nova_words(s)) { mut v =>
+            zlo.pages.select(mut v, s, "select-nova-computer", "Nova runs on", nova, .Computers(.NovaRunsOn), 200.0)
+        }
+        zlo.pages.setting(mut v, s.l, "You work from", "It is spared: new work goes to the others, unless you pick it, only it has the profile, or they are all full.") { mut v =>
+            zlo.pages.select(mut v, s, "select-shell-computer", "You work from", shell, .Computers(.WorksFrom), 200.0)
         }
     }
+    if !d.error.is_empty() { zlo.pages.error(mut v, s.l, d.error) }
 }
+
+/// What the row says of Nova's computer.
+pub fn nova_words(s: zlo.State) -> str {
+    if s.computers.devices.linking > 0 { return "Giving her full access to your other computers…" }
+    let r = zlo.computers.devices.roles(s)
+    let .Some(id) = r.coo else { return "Choose one, and you have one Nova with one chat, whichever computer you sit at. She gets full access to the others." }
+    let away = zlo.computers.devices.nova_away(s)
+    if !away.is_empty() { return "$away isn't answering. What you write to her waits until it is back. You can move her to another computer." }
+    let sleeps = zlo.computers.devices.candidates(s).any({ c => c.id == id && c.portable == .Some(true) })
+    if sleeps { "One chat with her, whichever computer you sit at. This one runs on a battery: Nova rests while it sleeps." }
+    else { "One chat with her, whichever computer you sit at. She goes on working there while the others sleep." }
+}
+
+/// The app has no engine of its own: a computer is connected by working on it.
+fn c_only(s: zlo.State) -> bool { !zlo.computers.runs_here(s) }
 
 /// What the "Main computer" row says.
 pub fn main_words(s: zlo.State) -> str {
@@ -415,7 +437,8 @@ pub fn main_words(s: zlo.State) -> str {
 
 pub fn main_row(s: zlo.State, mut v: ui.View<zlo.Msg>) {
     let c = s.computers
-    if c.app_only || c.registry.environments.is_empty() || c.sync.primary is .None { return }
+    // Only where one was named before: the roles above took its place, and the latest change wins.
+    if c.app_only || zlo.computers.syncing.main_id(s) is .None { return }
     let now = if zlo.computers.syncing.main_id(s) is .Some(id) { zlo.computers.syncing.computer_label(s, id) } else { "None: the latest change wins" }
     zlo.kit.gap_h(mut v, "main-gap", 8.0)
     zlo.pages.rows(mut v, s.l, "main-computer") { mut v =>

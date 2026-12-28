@@ -368,8 +368,9 @@ pub fn on_hint(mut s: zlo.State, who: str, hint: zlo.client.mission.MissionHintE
     let again = was != 0 && hint.skips(was)
     s.mission.live.sources[ix].revision = std.num.max<u64>(was, hint.revision)
     let kind = hint.kind.known()
+    let hers = zlo.computers.devices.is_hers(s, who)
+    if hers { zlo.mission.talk.overhear(mut s, hint) }
     if who.is_empty() {
-        zlo.mission.talk.overhear(mut s, hint)
         if zlo.mission.apply_hint(mut s, hint) { again = true }
     } else {
         // A linked computer's revisions are its own: only its verbs land.
@@ -382,20 +383,21 @@ pub fn on_hint(mut s: zlo.State, who: str, hint: zlo.client.mission.MissionHintE
             _ => again = true
         }
     }
-    // The engine in use and this computer's own ask what this app looks like, not every linked computer.
-    if (who.is_empty() || who == zlo.peers.THIS) && hint.app_settings is .Some(ask) { zlo.asked.asked(mut s, who, ask) }
+    // The engine in use, this computer's own and Nova's ask what this app looks like, not every linked computer.
+    if (who.is_empty() || who == zlo.peers.THIS || hers) && hint.app_settings is .Some(ask) { zlo.asked.asked(mut s, who, ask) }
     if kind is .Some(.Present) && hint.present is .Some(d) {
-        // Nova of the computer in use, not of every linked one: each keeps what she was asked to leave herself.
-        if who.is_empty() && d.action is .Known(.HoldWords) { zlo.mission.held.leave(mut s, hint.revision, d) }
-        else if who.is_empty() && d.action is .Known(.HoldStart) { zlo.mission.held.leave_start(mut s, hint.revision, d) }
-        else {
-            let there = d.clone()
-            // What another computer's Nova proposes is to start there.
-            if !who.is_empty() && there.pending_start is .Some(p) {
-                if p.computer is .None { there.pending_start = .Some(zlo.client.mission.MissionPendingStart { computer: .Some(who.clone()), ..p.clone() }) }
-            }
-            present(mut s, there)
+        // She speaks from one computer, once that is chosen: a former one's last words move nothing here.
+        if !hers && zlo.computers.devices.roles(s).coo is .Some(_) { if again { schedule(mut s, who) }; return }
+        let there = d.clone()
+        // She names computers as her own does: what she says of none is of hers, and the one in use has no name here.
+        if there.pending_start is .Some(p) {
+            let on = if p.computer is .Some(id) { zlo.computers.devices.who_of(s, id) ?? id } else { who.clone() }
+            there.pending_start = .Some(zlo.client.mission.MissionPendingStart { computer: if on.is_empty() { .None } else { .Some(on) }, ..p.clone() })
         }
+        // Each app keeps what she was asked to leave, but not what another computer's says to its own.
+        if hers && d.action is .Known(.HoldWords) { zlo.mission.held.leave(mut s, hint.revision, there) }
+        else if hers && d.action is .Known(.HoldStart) { zlo.mission.held.leave_start(mut s, hint.revision, there) }
+        else { present(mut s, there) }
     }
     if again { schedule(mut s, who) }
 }
@@ -567,6 +569,8 @@ fn take(mut s: zlo.State, ix: u64) {
     pay(mut s, who)
     zlo.mission.held.go_out(mut s, who)
     if !who.is_empty() { zlo.mission.afar.read(mut s) }
+    zlo.computers.devices.heard(mut s)
+    zlo.mission.talk.reached(mut s, who)
 }
 
 /// Keeps a read mark for `who`, which is away: the garden shows it read, and its engine hears of it later.
@@ -610,6 +614,9 @@ pub fn remerge(mut s: zlo.State) {
     let merged = zlo.mission.model.merge(local, peers)
     // The hints taken since it was read are in the count.
     merged.revision = std.num.max<u64>(merged.revision, s.mission.live.sources[ix].revision)
+    // Her thread is the one on the computer she runs on.
+    let nova = zlo.computers.devices.nova_key(s)
+    if !nova.is_empty() { merged.nova_thread_id = if map_of(s, nova) is .Some(m) { m.nova_thread_id.clone() } else { .None } }
     zlo.mission.set_map(mut s, move merged)
 }
 
@@ -619,6 +626,7 @@ pub fn remerge(mut s: zlo.State) {
 pub fn runs_on(s: zlo.State, thread_id: str) -> str {
     if s.mission.store.task(thread_id) is .Some(t) { return known(s, t.runs_on) }
     if s.mission.store.project_of(thread_id) is .Some(p) { return known(s, p.runs_on) }
+    if s.mission.store.map.nova_thread_id == .Some(thread_id.clone()) { return zlo.computers.devices.nova_key(s) }
     let key = s.mission.live.elsewhere.lookup(thread_id) ?? ""
     if s.mission.live.at(key) is .Some(_) { key } else { "" }
 }
@@ -753,6 +761,7 @@ pub fn asked_of(s: zlo.State, request: Request) -> str {
         .Ledger { on, .. } | .Upload { on, .. } => on.clone()
         .Start { on, .. } => on.clone()
         .Kept { on, .. } => on.clone()
+        .NovaThread | .TurnedToNova(_) | .NovaMessage(_) => zlo.computers.devices.nova_key(s)
         .DeclineAgentAsk { request_id } => of_item(s, request_id, "")
         .MarkAttention(m) => of_item(s, m.source_ref, "")
         other => {

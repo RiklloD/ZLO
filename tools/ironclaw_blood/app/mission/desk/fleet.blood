@@ -73,8 +73,6 @@ pub fn status(s: zlo.State, key: str, thread_id: str) -> Option<zlo.client.inbox
 /// What can be done about a computer from where it stands.
 @derive(Copy, Eq, Show)
 pub enum Step {
-    /// Connected and not in use: work on it.
-    Switch
     /// It does not answer: look for it again.
     Wake
     Connect
@@ -85,7 +83,7 @@ pub enum Step {
 pub fn step(m: Machine) -> Option<Step> {
     match m.conn {
         .Connecting => .None
-        .Connected => if m.in_use { .None } else { .Some(.Switch) }
+        .Connected => .None
         .Asleep | .Silent => .Some(.Wake)
         .Blocked(_) => .Some(.Fix)
         .Saved => .Some(.Connect)

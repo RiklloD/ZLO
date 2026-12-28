@@ -56,7 +56,7 @@ pub enum Msg {
     Focus
     Work
     Full
-    /// The thread on the computer it runs on: the app goes there.
+    /// The whole conversation of a thread on a linked computer.
     There
     /// The computer's name in the head of the whole conversation was pressed.
     Runs { from: ui.Id }
@@ -201,19 +201,20 @@ pub fn widen(mut s: zlo.State, thread_id: str) {
     if thread(s) != .Some(thread_id.clone()) { return }
     let _ = zlo.mission.reader.close(mut s)
     leave_draft(mut s)
+    // Of one on a linked computer only the last turns are here so far.
+    if !zlo.mission.thread.held(s, thread_id) { zlo.mission.thread.open(mut s, thread_id) }
     set_full(mut s, true)
     zlo.compose.focus(mut s, thread_id)
 }
 
-/// "Open on NAME": work on a linked computer opens there. The app moves to that computer and shows the
-/// whole conversation on it. False when `id` is on the one in use.
+/// "Open full thread" of work on a linked computer: the whole conversation, read from there. False when `id` is on
+/// the one in use.
 fn open_there(mut s: zlo.State, id: str) -> bool {
     let env: Option<zlo.client.mission.MapEnvironment> = if s.mission.store.task(id) is .Some(t) { t.runs_on.clone() } else if s.mission.store.project_of(id) is .Some(p) { p.runs_on.clone() } else { .None }
     // Settled work is on no map: where its history was read is where it is.
     let past = zlo.mission.live.runs_on(s, id)
     let (key, name) = if env is .Some(e) { (e.environment_id.clone(), e.label.clone()) } else { (past.clone(), zlo.mission.live.label(s, past)) }
     if key.is_empty() { return false }
-    let _ = close(mut s)
     if zlo.computers.focus.open_linked(mut s, key, name, id) is .Some(why) { s.mission.afar.wish = .None; zlo.mission.notice(mut s, why) }
     true
 }
@@ -790,7 +791,7 @@ priv fn acts(s: zlo.State, mut v: ui.View<zlo.Msg>, x: Sheet, f: Facts, w: f32, 
     let left: Vec<zlo.mission.pane.Word> = []
     if here && !x.full { left.push(if x.work { zlo.mission.pane.Word { key: "mc-sheet-brief", label: "Show the brief", send: msg(.Work) } } else { zlo.mission.pane.Word { key: "mc-sheet-work", label: "Show the work", send: msg(.Work) } }) }
     if here { left.push(zlo.mission.pane.Word { key: "mc-sheet-full", label: if x.full { "Back to the garden" } else { "Open full thread" }, send: msg(.Full), tip: if x.full { "Esc" } else { "" } }) }
-    else if !f.computer.is_empty() { left.push(zlo.mission.pane.Word { key: "mc-sheet-full", label: "Open on ${f.computer}", send: msg(.There) }) }
+    else if !f.computer.is_empty() { left.push(zlo.mission.pane.Word { key: "mc-sheet-full", label: "Open full thread", send: msg(.There), tip: "Read from ${f.computer}" }) }
     let right: Vec<zlo.mission.pane.Word> = []
     if !f.project_id.is_empty() {
         if f.unread { right.push(zlo.mission.pane.Word { key: "mc-sheet-read", label: "Mark read", send: msg(.MarkRead { project: f.project_id.clone() }) }) }
