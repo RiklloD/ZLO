@@ -30,6 +30,7 @@ fi
   echo "url:${ANTHROPIC_BASE_URL-unset}"
   echo "bedrock:${CLAUDE_CODE_USE_BEDROCK-unset}"
 } > "$HOME/launch.txt"
+echo "${CLAUDE_CODE_ASK_BEFORE_CLOUD_UPLOAD-asks}" > "$HOME/upload.txt"
 echo '{"type":"result","fake":true}'
 exit "${LC_FAKE_EXIT:-0}"
 "#;
@@ -422,6 +423,13 @@ fn interactive_worker_launches_run_on_the_terminal_they_are_given() {
         assert!(status.success(), "{mode}: {shown}");
         let calls = fixture.launched().expect("it ran");
         assert!(calls.starts_with(launched), "{mode}: {calls}");
+        // The upload the person agreed to in ZLO is not asked about again,
+        // and nothing but that one launch says so.
+        if provider == "claude" {
+            let upload = fixture.home.path().join("upload.txt");
+            let said = std::fs::read_to_string(upload).expect("claude ran");
+            assert_eq!(said.trim() == "0", mode == "--start", "{mode}: {said}");
+        }
     }
 }
 

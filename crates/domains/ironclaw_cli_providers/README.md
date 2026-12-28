@@ -550,9 +550,11 @@ dependency: its facade has no `turn/interrupt`, `model/list` or
 `codex_cloud` runs new garden work on Codex Cloud with `codex exec --cloud`
 (checked against codex-cli `0.180.0`, its source and offline argument
 probes; never yet against a live Cloud run). `register_codex_runtime`
-registers it beside `codex`, only when `~/.ironclaw/codex-cloud/config.json`
-is valid. The file and its folder must belong to the user and be writable by
-nobody else; a change needs a backend restart.
+registers it beside `codex`. It takes nothing until
+`~/.ironclaw/codex-cloud/config.json` allows it: written by the person's
+switch (`cloud_setup.rs`, see [below](#the-persons-switch)) or by hand, and
+read again when it changes. The file and its folder must belong to the user
+and be writable by nobody else.
 
 ```json
 {
@@ -564,8 +566,8 @@ nobody else; a change needs a backend restart.
 }
 ```
 
-`garden` is the orchestrator's `placement::GardenPolicy`; each of its roots
-needs a repository entry. The runtime has no catalog, so no picker, agent or
+`garden` is the orchestrator's `placement::GardenPolicy`. A profile whose
+repository or environment is missing is off the lane, and the others stay. The runtime has no catalog, so no picker, agent or
 stand-in route offers it.
 
 - **Admission** requires the configured person, profile and exact folder,
@@ -600,13 +602,24 @@ stand-in route offers it.
   and nothing resumes by itself. ChatGPT credits bought on the account are
   OpenAI's to spend; the CLI has no switch for them.
 
+## The person's switch
+
+`cloud_setup.rs` implements the orchestrator's `CloudAccess` port behind the
+app's Cloud switch. `look` says what stands in the way (repository, sign-in,
+another account or person). `allow` checks it again, prepares what the lane
+needs and writes the lane's record. `forbid` takes a profile out of every
+record. For Claude it also notes the repository and its clone as trusted in
+Claude Code's login file (`hosted/trust.rs`, under that CLI's own lock) and
+makes the clone results are read in (`hosted/reader.rs`). `codex_cloud::config::Live`
+is how a runtime follows its record without a restart.
+
 ## Interactive cloud runtimes
 
-The optional `claude-cloud` and `antigravity-cloud` runtimes pair with
+The `claude-cloud` and `antigravity-cloud` runtimes pair with
 `claude-cli` and the current `agy` driver. See
 [Garden placement](../../../docs/internal/blood-desktop/garden-placement.md#claude-code-and-antigravity)
-for the separate operator configs, account pins, reader checkout and
-billing limitations. Neither lane has a provider picker entry.
+for their records, account pins, reader checkout and
+billing limitations. They take nothing until a record allows it. Neither lane has a provider picker entry.
 The backend executable must support `zlo hosted worker`.
 
 `hosted/terminal.rs` owns a 120×40 pseudo-terminal and process group.

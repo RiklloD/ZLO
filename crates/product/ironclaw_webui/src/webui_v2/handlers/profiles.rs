@@ -55,6 +55,56 @@ pub async fn profile_icon(
     ))
 }
 
+/// `GET /api/webchat/v2/profiles/cloud/status` — how every profile stands
+/// with its provider's cloud. Host-wide (this machine's subscriptions and
+/// folders): operator only.
+pub async fn profiles_cloud(
+    State(state): State<WebUiV2State>,
+    Extension(caller): Extension<ProductSurfaceCaller>,
+    Extension(capabilities): Extension<super::WebUiV2Capabilities>,
+) -> Result<Json<Value>, WebUiV2HttpError> {
+    super::require_operator_webui_config(capabilities)?;
+    let view = PROFILES_CLOUD_VIEW.descriptor();
+    Ok(Json(
+        query_product_view(state.services(), caller, view, serde_json::json!({}), None).await?,
+    ))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProfileCloudBody {
+    pub allow: bool,
+    #[serde(default)]
+    pub cloud: Option<String>,
+    #[serde(default)]
+    pub folder: Option<String>,
+    #[serde(default)]
+    pub destination: Option<String>,
+}
+
+/// `POST /api/webchat/v2/profiles/{profile_id}/cloud` — the person's answer
+/// to running a profile's work in the cloud. Operator only.
+pub async fn profile_cloud_set(
+    State(state): State<WebUiV2State>,
+    Extension(caller): Extension<ProductSurfaceCaller>,
+    Extension(capabilities): Extension<super::WebUiV2Capabilities>,
+    Path(profile_id): Path<String>,
+    Json(body): Json<ProfileCloudBody>,
+) -> Result<Json<Value>, WebUiV2HttpError> {
+    super::require_operator_webui_config(capabilities)?;
+    let request = ProfileCloudSetRequest {
+        profile_id,
+        allow: body.allow,
+        cloud: body.cloud,
+        folder: body.folder,
+        destination: body.destination,
+    };
+    Ok(Json(
+        invoke_product_command(state.services(), caller, PROFILE_CLOUD_SET_COMMAND, request)
+            .await?,
+    ))
+}
+
 /// `POST /api/webchat/v2/profiles` — body: [`ProfileWriteRequest`].
 pub async fn profile_create(
     State(state): State<WebUiV2State>,

@@ -19,7 +19,7 @@ fn refused(message: &str) -> RuntimeError {
 /// The signed-in account and person as one digest. An API key, a missing
 /// sign-in, a free plan or one billed by usage is refused: a run is on the
 /// subscription or it does not happen.
-pub(super) async fn signed_in(login_file: &Path) -> Result<String, RuntimeError> {
+pub(crate) async fn signed_in(login_file: &Path) -> Result<String, RuntimeError> {
     let raw = tokio::fs::read(login_file).await.map_err(|error| {
         tracing::debug!(error = %error.kind(), "codex cloud: sign-in not readable");
         refused(SIGN_IN)

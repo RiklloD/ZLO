@@ -13,6 +13,7 @@ use std::sync::Arc;
 use ironclaw_host_api::ids::{TenantId, ThreadId, UserId};
 use ironclaw_product_contracts::mission::{MissionPlacement, MissionWork};
 use ironclaw_product_contracts::peer::EnvironmentResources;
+use ironclaw_product_contracts::profiles::ProfileSettings;
 
 use serde::{Deserialize, Serialize};
 
@@ -25,7 +26,7 @@ use crate::store::{Cols, s};
 
 /// Read only from the CLI driver's trusted machine configuration. A profile
 /// synced from another machine cannot authorize sending work to this account.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GardenPolicy {
     tenant_id: TenantId,
@@ -35,18 +36,96 @@ pub struct GardenPolicy {
     profiles: Vec<Planet>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Planet {
     profile_id: ProfileId,
     root: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     code_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     review_model: Option<String>,
     /// One busy planet need not occupy all the hosted slots.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     cloud_slots: Option<NonZeroU16>,
+    /// The person was told that the profile's choice of skills does not
+    /// reach the cloud. Without it, hidden skills keep the profile here.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    skills_stay_here: bool,
+}
+
+/// Turns on this computer, of every provider, from which new work spills: three.
+const LOCAL_SLOTS: NonZeroU16 = NonZeroU16::MIN.saturating_add(2);
+/// Hosted turns of one cloud at a time: two.
+const CLOUD_SLOTS: NonZeroU16 = NonZeroU16::MIN.saturating_add(1);
+
+/// The folder the person chose for a profile, as a real path.
+pub(crate) fn chosen_folder(settings: &ProfileSettings) -> Option<PathBuf> {
+    let folder = settings.working_folder.as_deref()?;
+    let path = match folder.strip_prefix("~/") {
+        Some(rest) => PathBuf::from(std::env::var_os("HOME")?).join(rest),
+        None => PathBuf::from(folder),
+    };
+    // silent-ok: a folder that is not there is said to be missing by who uses it
+    Some(std::fs::canonicalize(&path).unwrap_or(path))
+}
+
+/// What a profile asks for that no cloud can keep to.
+pub(crate) fn kept_here(settings: &ProfileSettings) -> Option<&'static str> {
+    if settings.private_to_nova {
+        return Some(
+            "It is kept from Nova, who hands work to the cloud. Turn that off to allow it.",
+        );
+    }
+    if settings.allowed_capabilities.is_some() {
+        return Some("It may use only some tools, and a cloud agent cannot be held to that list.");
+    }
+    if settings.enabled_mcp_servers.is_some() {
+        return Some("It picks its MCP servers, and a cloud agent cannot be held to that list.");
+    }
+    None
 }
 
 impl GardenPolicy {
+    /// Nothing allowed yet, for `scope`'s person.
+    pub fn new(scope: &ThreadScope) -> Self {
+        Self {
+            tenant_id: scope.tenant_id.clone(),
+            user_id: scope.user_id.clone(),
+            local_slots: LOCAL_SLOTS,
+            cloud_slots: CLOUD_SLOTS,
+            profiles: Vec::new(),
+        }
+    }
+
+    /// Allow `profile_id` in the repository at `root`, as the person agreed
+    /// to it. Models and slots set for the profile before stay.
+    pub fn allow(&mut self, profile_id: &ProfileId, root: &Path) {
+        let before = self.profiles.iter().find(|p| p.profile_id == *profile_id);
+        let planet = Planet {
+            profile_id: profile_id.clone(),
+            root: root.to_path_buf(),
+            code_model: before.and_then(|p| p.code_model.clone()),
+            review_model: before.and_then(|p| p.review_model.clone()),
+            cloud_slots: before.and_then(|p| p.cloud_slots),
+            skills_stay_here: true,
+        };
+        self.forbid(profile_id);
+        self.profiles.push(planet);
+    }
+
+    /// Whether there was a permission to take back.
+    pub fn forbid(&mut self, profile_id: &ProfileId) -> bool {
+        let before = self.profiles.len();
+        self.profiles.retain(|p| p.profile_id != *profile_id);
+        self.profiles.len() != before
+    }
+
+    /// Keep the planets whose repository still stands.
+    pub fn retain(&mut self, stands: impl Fn(&Path) -> bool) {
+        self.profiles.retain(|p| stands(&p.root));
+    }
+
     pub fn roots(&self) -> impl Iterator<Item = &Path> {
         self.profiles.iter().map(|p| p.root.as_path())
     }
@@ -67,17 +146,12 @@ impl GardenPolicy {
 
     fn eligible(&self, profile: &ProfileRecord) -> Option<&Planet> {
         let settings = &profile.settings;
-        if settings.private_to_nova
-            || settings.allowed_capabilities.is_some()
-            || settings.enabled_mcp_servers.is_some()
-            || !settings.hidden_skills.is_empty()
-        {
+        if kept_here(settings).is_some() {
             return None;
         }
-        self.planet(
-            profile.profile_id.as_str(),
-            Path::new(settings.working_folder.as_deref()?),
-        )
+        let folder = chosen_folder(settings)?;
+        self.planet(profile.profile_id.as_str(), &folder)
+            .filter(|p| p.skills_stay_here || settings.hidden_skills.is_empty())
     }
 }
 
@@ -149,12 +223,12 @@ struct Running {
 struct Destination {
     rt: Arc<dyn TurnRuntime>,
     local: String,
-    policy: GardenPolicy,
+    policy: Arc<GardenPolicy>,
 }
 
 impl Destination {
     fn of(rt: Arc<dyn TurnRuntime>, scope: &ThreadScope) -> Option<Self> {
-        let policy = rt.garden_policy().filter(|p| p.owns(scope))?.clone();
+        let policy = rt.garden_policy().filter(|p| p.owns(scope))?;
         let local = rt.garden_local_provider()?.to_owned();
         Some(Self { rt, local, policy })
     }
@@ -207,10 +281,12 @@ impl Engine {
         found
     }
 
-    /// Those the host mapped `profile` and its exact folder to.
+    /// Those the host mapped `profile` and its exact folder to, on the
+    /// profile's own provider. A permission left from a provider it had
+    /// before does nothing.
     fn mapped(&self, scope: &ThreadScope, profile: &ProfileRecord) -> Vec<Destination> {
         let mut found = self.destinations(scope);
-        found.retain(|d| d.policy.eligible(profile).is_some());
+        found.retain(|d| d.serves(profile) && d.policy.eligible(profile).is_some());
         found
     }
 
@@ -263,7 +339,7 @@ impl Engine {
 
     pub fn is_hosted(&self, thread: &ThreadRecord) -> Result<bool> {
         Ok(thread.runtime_id != self.default_runtime
-            && self.runtime(&thread.runtime_id)?.garden_policy().is_some())
+            && self.runtime(&thread.runtime_id)?.is_hosted())
     }
 
     /// Count the shared subscription's known cooldown even on the other
@@ -303,7 +379,7 @@ impl Engine {
         let mut by_runtime = self.store.running_by_runtime().await?;
         let mut hosted = HashMap::new();
         for rt in self.all_runtimes() {
-            if rt.garden_policy().is_some() {
+            if rt.is_hosted() {
                 let id = rt.id().as_str().to_owned();
                 let active = by_runtime.remove(&id).unwrap_or(0);
                 hosted.insert(id, active);
@@ -339,7 +415,9 @@ impl Engine {
         scope: &ThreadScope,
         sample: &EnvironmentResources,
     ) -> Result<Option<GardenCapacity>> {
-        let destinations = self.destinations(scope);
+        // A cloud whose last profile was switched off is no room for anyone.
+        let mut destinations = self.destinations(scope);
+        destinations.retain(|d| d.policy.roots().next().is_some());
         if destinations.is_empty() {
             return Ok(None);
         }
@@ -464,7 +542,10 @@ impl Engine {
                 "The approved subscription CLI is unavailable for this profile.",
             ));
         }
-        rt.garden_subscription().await?;
+        if !rt.garden_subscription().await? {
+            // Another account than the one allowed: the work stays here.
+            return Ok(None);
+        }
         let sample = crate::resources::probe().await;
         let running = self.running().await?;
         let lane = self.lane(&to, &running, busy(&sample)).await?;

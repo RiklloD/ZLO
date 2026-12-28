@@ -174,6 +174,37 @@ pub(crate) async fn get(
     Ok(info(home, record))
 }
 
+/// `profiles.cloud`: how every active profile stands with its provider's
+/// cloud, looked at side by side (each may ask a CLI who is signed in).
+pub(crate) async fn clouds(
+    engine: &Engine,
+    scope: &ThreadScope,
+) -> Result<ProfileCloudListResponse> {
+    let records = engine.store().profiles(&ProfileOwner::from(scope)).await?;
+    let looks = records
+        .iter()
+        .filter(|r| r.profile_id.as_str() != NOVA_PROFILE_ID)
+        .map(|r| engine.profile_cloud(r, scope));
+    Ok(ProfileCloudListResponse {
+        profiles: futures::future::join_all(looks).await,
+    })
+}
+
+/// `profiles.cloud_set`: the person's answer for one profile.
+pub(crate) async fn set_cloud(
+    engine: &Engine,
+    scope: &ThreadScope,
+    request: ProfileCloudSetRequest,
+) -> Result<ProfileCloud> {
+    let id = parse_profile_slug(&request.profile_id)?;
+    let record = engine
+        .store()
+        .profile(&ProfileOwner::from(scope), &id, false)
+        .await?
+        .ok_or_else(|| profile_not_found(&id))?;
+    engine.set_profile_cloud(&record, scope, &request).await
+}
+
 /// `profiles.icon`: the logo in the profile's folder (`profile_icon`), or
 /// the correctable `no_profile_icon` when it has none.
 pub(crate) async fn icon(
@@ -233,7 +264,12 @@ pub(crate) async fn delete(engine: &Engine, scope: &ThreadScope, raw: &str) -> R
     engine
         .store()
         .archive_profile(&ProfileOwner::from(scope), &id)
-        .await
+        .await?;
+    // A profile that comes back under this id is asked about again.
+    if let Err(error) = engine.forbid_cloud(scope, &id).await {
+        tracing::debug!(%error, "cloud permission of an archived profile not taken back");
+    }
+    Ok(())
 }
 
 /// The profile a new thread joins, validated before the thread exists.

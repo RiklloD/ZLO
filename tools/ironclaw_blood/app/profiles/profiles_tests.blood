@@ -323,6 +323,78 @@ test "containers are the ones in use, and one of its own" {
     }
 }
 
+/// The switch asks first and says what it means; a yes names the cloud and folder that were shown,
+/// and none of it is an edit of the profile.
+test "a cloud is allowed once with the person's yes and off at once" {
+    provide { std.sys.Random.Fixed } {
+        let s = editing()
+        on(mut s, .Cloud(.Read(.Ok(zlo.client.profile.ProfileCloudList { profiles: zlo.scenes.profiles.clouds() }))))
+        let _ = asked(mut s)
+        on(mut s, .Cloud(.Flip { id: "work" }))
+        assert s.profiles.clouds.asking == .Some(.One { id: "work" })
+        assert asked(mut s).is_empty()
+        on(mut s, .Cloud(.Agree))
+        let .Some(sent) = answered(asked(mut s), "work") else { assert false; return }
+        assert sent == zlo.client.profile.ProfileCloudAnswer { allow: true, cloud: .Some("claude-cloud"), folder: .Some("/home/you/work") }
+        assert !s.profiles.changed()
+        // Pressed again while it is on its way: one answer.
+        on(mut s, .Cloud(.Flip { id: "work" }))
+        on(mut s, .Cloud(.Agree))
+        assert asked(mut s).is_empty()
+
+        let now = zlo.scenes.profiles.clouds()[0].clone()
+        now.allowed = true
+        on(mut s, .Cloud(.Set { id: "work", got: .Ok(now.clone()) }))
+        assert cloud_words(now).starts_with("On.")
+        on(mut s, .Cloud(.Flip { id: "work" }))
+        assert answered(asked(mut s), "work") == .Some(zlo.client.profile.ProfileCloudAnswer { allow: false })
+
+        // One that cannot be allowed asks nothing, and says why.
+        on(mut s, .Cloud(.Flip { id: "default" }))
+        assert s.profiles.clouds.asking is .None && asked(mut s).is_empty()
+        // A refusal is said, and stays while how it stands is read again.
+        on(mut s, .Cloud(.Set { id: "work", got: .Err(failed("Not signed in.")) }))
+        assert s.profiles.clouds.error == "Not signed in."
+        assert asked(mut s).any({ j => j is .Clouds })
+    }
+}
+
+/// One yes on the list is for those that only wait for it.
+test "allow all answers for each profile that can be allowed" {
+    provide { std.sys.Random.Fixed } {
+        let s = editing()
+        s.profiles.clouds.items = zlo.scenes.profiles.clouds()
+        let named_one = s.profiles.clouds.items[1].clone()
+        named_one.profile_id = "agy"
+        named_one.destination = .Some(zlo.client.profile.ProfileCloudDestination { label: "Remote project" })
+        s.profiles.clouds.items.push(named_one)
+        assert [x.profile_id.clone() for x in offers(s.profiles)] == ["work", "research"]
+        let terms = cloud_terms(offers(s.profiles))
+        assert terms.len() == 5 && terms[1].contains("/home/you/work") && terms[2].contains("/home/you/research")
+        on(mut s, .Cloud(.AskAll))
+        let _ = asked(mut s)
+        on(mut s, .Cloud(.Agree))
+        let jobs = asked(mut s)
+        assert jobs.len() == 2 && answered(jobs, "work").is_some() && answered(jobs, "research").is_some()
+        assert named(["A"]) == "A" && named(["A", "B", "C"]) == "A, B and C"
+    }
+}
+
+/// An engine from before the switch shows none, and no error.
+test "an older engine has no cloud switch" {
+    provide { std.sys.Random.Fixed } {
+        let s = editing()
+        s.profiles.clouds.items = zlo.scenes.profiles.clouds()
+        on(mut s, .Cloud(.Read(.Err(zlo.client.Failure { kind: .Api, message: "not found", status: 404 }))))
+        assert s.profiles.clouds.items.is_empty() && s.profiles.clouds.error.is_empty()
+    }
+}
+
+fn answered(jobs: Vec<Job>, of: str) -> Option<zlo.client.profile.ProfileCloudAnswer> {
+    for j in jobs { if j is .SetCloud { id, answer } && id == of { return .Some(answer.clone()) } }
+    .None
+}
+
 fn skip(source: str, reason: str) -> zlo.client.profile.ProfileImportSkipped { zlo.client.profile.ProfileImportSkipped { source: source.clone(), reason: reason.clone() } }
 
 test "an import says what came and what did not" {

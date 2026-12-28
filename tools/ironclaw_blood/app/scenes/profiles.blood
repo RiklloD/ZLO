@@ -30,10 +30,34 @@ pub fn set(mut s: zlo.State, name: str) -> bool {
         }
         // No picture of the Rune app shows these two.
         "profile-model" => { editor(mut s); menu(mut s, .Model, ["access", "setting-Default model", "control", "pick", "hit"]) }
+        "profiles-cloud" => { list(mut s); s.profiles.clouds.items = clouds(); s.profiles.notice = ""; s.profiles.clouds.asking = .Some(.All) }
+        "profile-cloud" => { editor(mut s); s.profiles.clouds.items = clouds(); s.profiles.clouds.asking = .Some(.One { id: "work" }) }
         "profile-new" => { list(mut s); zlo.profiles.select(mut s, .None) }
         _ => return false
     }
     true
+}
+
+/// A profile in the repository `folder` that waits for a yes to Claude's cloud.
+priv fn cloud(id: str, folder: str) -> zlo.client.profile.ProfileCloud {
+    zlo.client.profile.ProfileCloud {
+        profile_id: id.clone(), cloud: .Some(zlo.client.profile.ProfileCloudRoute { id: "claude-cloud", name: "Claude Cloud" }), folder: .Some(folder.clone())
+        terms: [
+            "When this computer is short of room, new coding and review work may run there. It counts against the same Claude plan. If extra usage is on in your Claude account, Anthropic can charge for it; ZLO cannot see that."
+            "Claude gets the repository $folder: from its remote (origin) when Claude can read that, else uploaded from here with its history, commits you did not push and changes to tracked files."
+            "ZLO tells Claude Code that you trust this repository and agree to the upload, so it does not ask you again."
+            "The agent there acts without asking you, under that provider's own rules."
+        ]
+    }
+}
+
+/// Two profiles that wait for a yes, one whose folder is in the way, one allowed.
+pub fn clouds() -> Vec<zlo.client.profile.ProfileCloud> {
+    let home = cloud("home", "/home/you/lab")
+    home.allowed = true
+    let plain = cloud("default", "/home/you/notes")
+    plain.blocked = .Some("/home/you/notes is not a Git repository, and a cloud agent works on one.")
+    [cloud("work", "/home/you/work"), cloud("research", "/home/you/research"), plain, home]
 }
 
 /// What holds in the profile `id`.

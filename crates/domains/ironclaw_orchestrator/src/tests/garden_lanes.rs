@@ -7,6 +7,7 @@ use crate::profile_runtime::UserTurn;
 use crate::profiles::{ProfileOwner, parse_profile_slug};
 use ironclaw_product_contracts::mission::MissionWork;
 use ironclaw_product_contracts::profiles::{ApprovalMode, ProfileSettings};
+use std::path::Path;
 
 const PLANETS: [&str; 4] = ["cody", "clara", "clio", "andy"];
 
@@ -252,8 +253,9 @@ async fn each_provider_has_its_own_cloud_room_and_quota() {
     );
 }
 
-/// No cloud of the profile's own provider, or two that claim to be: the work
-/// goes to none, although others are mapped to the profile and have room.
+/// No cloud of the profile's own provider: the work stays here, although
+/// others are mapped to the profile and have room. Two that claim to be its
+/// own are a mistake in the setup, and the work waits for the person.
 #[tokio::test]
 async fn work_never_borrows_another_providers_cloud() {
     let h = harness().await;
@@ -263,27 +265,189 @@ async fn work_never_borrows_another_providers_cloud() {
     planet(&h, "clio", "claude-cli").await;
     runs_on(&h, "here-1", "codex").await;
     runs_on(&h, "here-2", "codex").await;
-
-    let refused = |id: &'static str, profile: &'static str| {
-        let h = &h;
-        async move {
-            let t = project(h, id, profile).await;
-            let e = &h.engine;
-            let answer = e.place_project(&t, &scope(), MissionWork::Code).await;
-            assert_eq!(answer.unwrap_err().code(), "garden_placement");
-            let kept = e.store().thread(&t).await.unwrap().unwrap();
-            assert_eq!(kept.runtime_id.as_str(), "claude-cli");
-        }
+    let e = &h.engine;
+    let stays = |t: ThreadId| async move {
+        let kept = e.store().thread(&t).await.unwrap().unwrap();
+        assert_eq!(kept.runtime_id.as_str(), "claude-cli");
     };
-    // Claude's cloud is not mapped to Clara; Codex's is, and is not hers.
-    refused("unmapped", "clara").await;
+
+    // Claude's cloud is not mapped to Clara; Codex's is, from a time she was
+    // on Codex, and is not hers.
+    let t = project(&h, "unmapped", "clara").await;
+    let answer = e.place_project(&t, &scope(), MissionWork::Code).await;
+    assert_eq!(answer.unwrap(), None);
+    stays(t).await;
     assert_eq!(send(&h, "own", "clio").await.0, "claude-cloud");
 
     let second = pair(&h, "claude-cli", "claude-other", gemini(), &["clio"]);
-    refused("twice", "clio").await;
+    let t = project(&h, "twice", "clio").await;
+    let answer = e.place_project(&t, &scope(), MissionWork::Code).await;
+    assert_eq!(answer.unwrap_err().code(), "garden_placement");
+    stays(t).await;
     for cloud in [&codex, &second] {
         assert!(cloud.started.lock().unwrap().is_empty());
         assert_eq!(*cloud.created.lock().unwrap(), 0);
     }
     assert_eq!(claude.started.lock().unwrap().len(), 1);
+}
+
+/// The person's switch, over a host that records it: what a profile's own
+/// settings say comes first, what was agreed to is what was shown, and the
+/// next placement goes by the answer. Hidden skills are no obstacle once the
+/// person was told what they mean there.
+#[tokio::test]
+async fn the_persons_switch_decides_and_nothing_else_does() {
+    use crate::engine::cloud_access::{CloudAccess, CloudAsk, CloudLook};
+    use crate::placement::GardenPolicy;
+    use ironclaw_product_contracts::profiles::{
+        ProfileCloudRoute, ProfileCloudSetRequest as Answer,
+    };
+
+    #[derive(Default)]
+    struct Host(Mutex<Vec<(String, std::path::PathBuf)>>);
+    #[async_trait]
+    impl CloudAccess for Host {
+        fn route(&self, provider: &str) -> Option<ProfileCloudRoute> {
+            (provider == "claude-cli").then(|| ProfileCloudRoute {
+                id: "claude-cloud".into(),
+                name: "Claude Cloud".into(),
+            })
+        }
+        async fn look(&self, ask: &CloudAsk) -> Option<CloudLook> {
+            let is = (ask.profile_id.to_string(), ask.folder.clone());
+            Some(CloudLook {
+                route: self.route(&ask.provider)?,
+                allowed: self.0.lock().unwrap().contains(&is),
+                blocked: None,
+                terms: vec!["It leaves this computer.".into()],
+                destination: None,
+            })
+        }
+        async fn allow(&self, ask: &CloudAsk, _: Option<&str>) -> crate::engine::Result<()> {
+            let is = (ask.profile_id.to_string(), ask.folder.clone());
+            self.0.lock().unwrap().push(is);
+            Ok(())
+        }
+        async fn forbid(&self, _: &ThreadScope, id: &ProfileId) -> crate::engine::Result<()> {
+            self.0.lock().unwrap().retain(|(p, _)| p != id.as_str());
+            Ok(())
+        }
+    }
+
+    let h = harness().await;
+    let e = &h.engine;
+    planet(&h, "clara", "claude-cli").await;
+    let store = e.store();
+    let owner = ProfileOwner::from(&scope());
+    let id = parse_profile_slug("clara").unwrap();
+    let saved = |change: fn(&mut ProfileSettings)| {
+        let (owner, id) = (&owner, &id);
+        async move {
+            let now = store.profile(owner, id, false).await.unwrap().unwrap();
+            let mut settings = now.settings;
+            change(&mut settings);
+            store.update_profile(owner, id, &settings).await.unwrap()
+        }
+    };
+    let clara = saved(|s| s.hidden_skills = vec!["pdf".into()]).await;
+    let nowhere = e.profile_cloud(&clara, &scope()).await;
+    assert!(nowhere.blocked.is_some() && nowhere.cloud.is_none());
+    let host = Arc::new(Host::default());
+    e.set_cloud_access(host.clone());
+
+    let shown = e.profile_cloud(&clara, &scope()).await;
+    assert_eq!((shown.allowed, &shown.blocked), (false, &None));
+    assert!(shown.terms.last().unwrap().contains("skills"), "{shown:?}");
+    let reach = e.profile_reach(&clara, &scope()).await.unwrap();
+    assert_eq!(reach.cloud_offer, None, "its folder is no repository yet");
+    std::fs::create_dir(h._dir.path().join(".git")).unwrap();
+    let reach = e.profile_reach(&clara, &scope()).await.unwrap();
+    assert_eq!(reach.cloud_offer.as_deref(), Some("Claude Cloud"));
+
+    let yes = Answer {
+        profile_id: "clara".into(),
+        allow: true,
+        cloud: Some("claude-cloud".into()),
+        folder: shown.folder.clone(),
+        destination: None,
+    };
+    let elsewhere = Answer {
+        folder: Some("/elsewhere".into()),
+        ..yes.clone()
+    };
+    let other_cloud = Answer {
+        cloud: Some("codex-cloud".into()),
+        ..yes.clone()
+    };
+    for stale in [&elsewhere, &other_cloud] {
+        let refused = e.set_profile_cloud(&clara, &scope(), stale).await;
+        assert_eq!(refused.unwrap_err().code(), "cloud_changed");
+    }
+    // Each is a choice a cloud cannot keep to: the switch stays off.
+    for (on, off) in [
+        (
+            (|s| s.approval_mode = Some(ApprovalMode::AskFirst)) as fn(&mut ProfileSettings),
+            (|s| s.approval_mode = Some(ApprovalMode::FullAccess)) as fn(&mut ProfileSettings),
+        ),
+        (|s| s.private_to_nova = true, |s| s.private_to_nova = false),
+        (
+            |s| s.allowed_capabilities = Some(vec![]),
+            |s| s.allowed_capabilities = None,
+        ),
+        (
+            |s| s.enabled_mcp_servers = Some(vec![]),
+            |s| s.enabled_mcp_servers = None,
+        ),
+    ] {
+        let kept = saved(on).await;
+        let refused = e.set_profile_cloud(&kept, &scope(), &yes).await;
+        assert_eq!(refused.unwrap_err().code(), "cloud_not_allowed");
+        assert!(e.profile_cloud(&kept, &scope()).await.blocked.is_some());
+        saved(off).await;
+    }
+    assert!(host.0.lock().unwrap().is_empty());
+    let now = e.set_profile_cloud(&clara, &scope(), &yes).await.unwrap();
+    assert!(now.allowed && now.blocked.is_none());
+
+    // The record the host writes on that answer lets her work leave, hidden
+    // skills and all; one from before the person was told of them does not.
+    runs_on(&h, "here-1", "fake").await;
+    let mut told = GardenPolicy::new(&scope());
+    told.allow(&id, Path::new(shown.folder.as_deref().unwrap()));
+    let mut untold = serde_json::to_value(&told).unwrap();
+    untold["profiles"][0]["skills_stay_here"] = json!(false);
+    for (name, policy, leaves) in [
+        ("untold", untold, false),
+        ("told", serde_json::to_value(&told).unwrap(), true),
+    ] {
+        let mut policy = policy;
+        policy["local_slots"] = json!(1);
+        e.register_runtime(Arc::new(FakeRuntime {
+            name: Some("claude-cloud"),
+            garden: Some(serde_json::from_value(policy).unwrap()),
+            pair: Some("claude-cli"),
+            ..FakeRuntime::default()
+        }));
+        e.register_runtime(Arc::new(FakeRuntime {
+            name: Some("claude-cli"),
+            ..FakeRuntime::default()
+        }));
+        let t = project(&h, name, "clara").await;
+        let placed = e.place_project(&t, &scope(), MissionWork::Code).await;
+        assert_eq!(placed.unwrap().is_some_and(|p| p.cloud), leaves, "{name}");
+    }
+
+    // Signed in to another account since: the work stays, and goes on.
+    e.register_runtime(Arc::new(FakeRuntime {
+        name: Some("claude-cloud"),
+        garden: Some(told),
+        pair: Some("claude-cli"),
+        other_account: true,
+        ..FakeRuntime::default()
+    }));
+    let t = project(&h, "switched", "clara").await;
+    let placed = e.place_project(&t, &scope(), MissionWork::Code).await;
+    assert_eq!(placed.unwrap(), None);
+    e.forbid_cloud(&scope(), &id).await.unwrap();
+    assert!(!e.profile_cloud(&clara, &scope()).await.allowed);
 }

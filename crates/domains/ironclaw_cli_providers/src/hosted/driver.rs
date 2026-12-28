@@ -3,7 +3,7 @@
 //! Never copy raw screens into history: they contain identity and context.
 use super::config::Target;
 use super::terminal::Terminal;
-use super::{Duration, Path, PathBuf, Provider, RuntimeError, Uuid, reject, unavailable};
+use super::{Duration, Path, PathBuf, Provider, RuntimeError, Uuid, reject};
 use std::process::Stdio;
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
@@ -26,39 +26,56 @@ fn command(worker: &Path, provider: Provider, cwd: &Path) -> Command {
 }
 
 #[derive(serde::Deserialize)]
-struct SignIn {
-    account: String,
+pub(crate) struct SignIn {
+    pub account: String,
     remote_plans: Vec<String>,
+}
+
+/// Who `provider`'s CLI is signed in as from `cwd`, on a subscription, or
+/// the worker's words for why that will not do.
+pub(crate) async fn signed_in(
+    worker: &Path,
+    provider: Provider,
+    cwd: &Path,
+) -> Result<SignIn, String> {
+    let output = timeout(
+        // A computer short of room is when the cloud is asked for.
+        Duration::from_secs(30),
+        command(worker, provider, cwd)
+            .arg("--check")
+            .stdin(Stdio::null())
+            .output(),
+    )
+    .await
+    .map_err(|_| "The subscription check did not answer in time.".to_string())?
+    .map_err(|e| format!("The subscription could not be checked ({}).", e.kind()))?;
+    if output.status.success()
+        && output.stdout.len() < 512
+        && let Ok(report) = serde_json::from_slice::<SignIn>(&output.stdout)
+        && (matches!(provider, Provider::Claude) || !report.remote_plans.is_empty())
+    {
+        return Ok(report);
+    }
+    let said = String::from_utf8_lossy(&output.stderr);
+    let why = said.lines().find_map(|l| l.trim().strip_prefix("Error: "));
+    Err(why.map_or_else(
+        || "The subscription could not be confirmed.".to_string(),
+        |why| why.chars().filter(|c| !c.is_control()).take(400).collect(),
+    ))
 }
 
 pub(super) async fn check(
     worker: &Path,
     provider: Provider,
-    state: &Path,
+    cwd: &Path,
     account: &str,
 ) -> Result<Vec<String>, RuntimeError> {
-    let output = timeout(
-        Duration::from_secs(12),
-        command(worker, provider, state)
-            .arg("--check")
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .output(),
-    )
-    .await
-    .map_err(|_| reject("hosted subscription check timed out"))?
-    .map_err(unavailable)?;
-    if output.status.success()
-        && output.stdout.len() < 512
-        && let Ok(report) = serde_json::from_slice::<SignIn>(&output.stdout)
-        && report.account == account
-        && (matches!(provider, Provider::Claude) || !report.remote_plans.is_empty())
-    {
-        Ok(report.remote_plans)
-    } else {
-        Err(reject(
-            "the configured hosted subscription is unavailable or the sign-in changed",
-        ))
+    match signed_in(worker, provider, cwd).await {
+        Ok(now) if now.account == account => Ok(now.remote_plans),
+        Ok(_) => Err(reject(
+            "the sign-in changed since the cloud was allowed; allow it again in the profile's settings",
+        )),
+        Err(why) => Err(RuntimeError::Rejected(why)),
     }
 }
 
@@ -99,6 +116,11 @@ impl Job {
         takeover: &mut String,
         notify: impl Fn(&str) + Send,
     ) -> Result<String, String> {
+        if let Target::Claude { reader } = &self.target {
+            super::reader::ensure(&self.root, reader)
+                .await
+                .map_err(|why| format!("Nothing was sent. {why}"))?;
+        }
         // A durable, exclusive claim before starting either program. Even
         // after a crash a second process cannot resend the brief.
         let mut ticket = tokio::fs::OpenOptions::new()

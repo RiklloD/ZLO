@@ -21,6 +21,7 @@ use serde_json::{Value, json};
 use tokio::sync::{Mutex, Notify};
 
 pub mod cli_maintenance;
+pub mod cloud_access;
 
 use crate::error::OrchestratorError;
 use crate::handoff;
@@ -167,6 +168,7 @@ pub struct Engine {
     runtime_discovery: OnceLock<Arc<dyn RuntimeDiscovery>>,
     /// Keeps the host's coding-agent CLIs current, plugged in by the host.
     cli_maintenance: OnceLock<Arc<dyn cli_maintenance::CliMaintenance>>,
+    cloud_access: OnceLock<Arc<dyn cloud_access::CloudAccess>>,
     /// Runtimes whose program is being replaced, with how many holds each
     /// has ([`Engine::hold_runtimes`]): no new turn starts on them.
     runtime_holds: StdMutex<HashMap<RuntimeId, usize>>,
@@ -270,6 +272,7 @@ impl Engine {
             secret_vault: OnceLock::new(),
             runtime_discovery: OnceLock::new(),
             cli_maintenance: OnceLock::new(),
+            cloud_access: OnceLock::new(),
             runtime_holds: StdMutex::new(HashMap::new()),
             request_waiters: StdMutex::new(HashMap::new()),
             admission: StdMutex::new(HashMap::new()),
@@ -817,10 +820,8 @@ impl Engine {
         let runtime = self.runtime(&thread.runtime_id)?;
         // Hosted recovery resolves uncertainty locally. No automatic
         // prompt is submitted to the provider after a restart.
-        let hosted = runtime.garden_policy().is_some();
-        let profile = if let Some(policy) = runtime.garden_policy()
-            && origin != TurnOrigin::AutoContinue
-        {
+        let hosted = runtime.is_hosted();
+        let profile = if hosted && origin != TurnOrigin::AutoContinue {
             if (!theirs && origin != TurnOrigin::DelegatedBrief)
                 || unattended
                 || !files.is_empty()
@@ -832,8 +833,14 @@ impl Engine {
                     "Cloud projects accept self-contained messages only.",
                 ));
             }
+            let Some(policy) = runtime.garden_policy() else {
+                return Err(OrchestratorError::request(
+                    "garden_placement",
+                    "Cloud runs were turned off on this computer.",
+                ));
+            };
             let Some(folder) = self
-                .hosted_folder(&thread, runtime.as_ref(), policy)
+                .hosted_folder(&thread, runtime.as_ref(), &policy)
                 .await?
             else {
                 return Ok(false);

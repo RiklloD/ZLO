@@ -47,6 +47,8 @@ pub struct Part {
     /// What the bar says, and the settings it was said about.
     pub said: Option<(Word, zlo.client.profile.ProfileSettings)> = .None
     pub catalog: Catalog = Catalog {}
+    /// Which profiles may run in a cloud (`cloud.blood`).
+    pub clouds: Clouds = Clouds {}
     /// The provider whose models the model menu lists, and what is searched for in the open menu.
     pub rail: str = ""
     pub search: str = ""
@@ -114,6 +116,7 @@ pub enum Msg {
     Tick { menu: Menu, id: str }
     Untick { menu: Menu }
     CopySoul { id: str }
+    Cloud(CloudSay)
 
     Save
     /// Ctrl+S and Enter in a field: saves when there is something to save.
@@ -133,6 +136,8 @@ pub enum Job {
     Tools
     Skills
     Mcp
+    Clouds
+    SetCloud { id: str, answer: zlo.client.profile.ProfileCloudAnswer }
     Thread { id: str }
     Import
     SetSection { id: str, section: Option<str> }
@@ -211,6 +216,8 @@ pub fn select(mut s: zlo.State, id: Option<str>) {
     s.profiles.notice = ""
     s.profiles.said = .None
     s.profiles.word = ""
+    s.profiles.clouds.asking = .None
+    s.profiles.clouds.error = ""
     close_menu(mut s)
     s.profiles.fill()
 }
@@ -324,6 +331,8 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
             for x in s.profiles.items { if x.profile_id == id { s.profiles.soul.set(x.settings.soul); break } }
         }
 
+        .Cloud(say) => on_cloud(mut s, move say)
+
         .Save => save(mut s)
         .Keep => { let _ = save_open(mut s) }
         .Discard => discard(mut s)
@@ -347,6 +356,7 @@ fn refresh(mut s: zlo.State) {
     s.run("profiles-skills", .Profiles(.Skills))
     s.run("profiles-mcp", .Profiles(.Mcp))
     s.run("profiles", .Profiles(.Read))
+    read_clouds(mut s)
 }
 
 fn read(mut s: zlo.State, move got: Result<zlo.client.profile.ProfileListResponse, zlo.client.Failure>) {
@@ -411,6 +421,8 @@ fn saved(mut s: zlo.State, move got: Result<zlo.client.profile.ProfileInfo, zlo.
     let .Some(sent) = move taken else { return }
     let info = match move got { .Ok(x) => x, .Err(f) => { s.profiles.say(.Problem { why: "Not saved. ${f.message}" }); return } }
     zlo.inbox.profile_saved(mut s, info)
+    // Its model, folder or approvals decide whether a cloud can take its work.
+    read_clouds(mut s)
     let known = false
     for i in 0..s.profiles.items.len() { if s.profiles.items[i].profile_id == info.profile_id { s.profiles.items[i] = info.clone(); known = true } }
     if !known {
@@ -475,6 +487,8 @@ pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<z
             list.sort_by { a, b => a.1.cmp(b.1) }
             .Ok(list)
         } catch { f => .Err(f) })
+        .Clouds => .Cloud(.Read(try { .Ok(zlo.client.profile.clouds(on_it)?) } catch { f => .Err(f) }))
+        .SetCloud { id, answer } => .Cloud(.Set { id: id.clone(), got: try { .Ok(zlo.client.profile.set_cloud(on_it, id, answer)?) } catch { f => .Err(f) } })
         .Thread { id } => .Threaded(try { .Ok(zlo.client.profile.create_thread(on_it, id)?) } catch { f => .Err(f) })
         .Import => .Imported(try { .Ok(zlo.client.profile.import_hermes(on_it)?) } catch { f => .Err(f) })
         .SetSection { id, section } => .Sectioned(try {

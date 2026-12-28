@@ -15,6 +15,8 @@
 //!   cover the second case;
 //! - errors are sanitized: no secrets, host paths or raw provider bodies.
 
+use std::sync::Arc;
+
 use async_trait::async_trait;
 use ironclaw_host_api::ids::ThreadId;
 use ironclaw_product_contracts::orchestration::{ThreadAction, ThreadActionOutcome};
@@ -536,14 +538,22 @@ impl RuntimeError {
 /// The seam between the engine and whatever executes turns.
 #[async_trait]
 pub trait TurnRuntime: Send + Sync {
-    /// A hosted destination opts in with a host-owned policy. It has no
-    /// ordinary model picker entries and is never a default or stand-in.
-    fn garden_policy(&self) -> Option<&crate::placement::GardenPolicy> {
+    /// Its turns run in a provider's cloud. It has no ordinary model picker
+    /// entries and is never a default or stand-in.
+    fn is_hosted(&self) -> bool {
+        self.garden_policy().is_some()
+    }
+
+    /// What the person allowed a hosted runtime on this computer, read from
+    /// the host's own record. `None`: nothing, or no hosted runtime.
+    fn garden_policy(&self) -> Option<Arc<crate::placement::GardenPolicy>> {
         None
     }
 
-    /// Preflight the paired CLI, including when the machine has headroom.
-    async fn garden_subscription(&self) -> Result<(), RuntimeError> {
+    /// Preflight the paired CLI, including when the machine has headroom:
+    /// an error when it is on no subscription, `false` when it is on another
+    /// account than the one the cloud was allowed for.
+    async fn garden_subscription(&self) -> Result<bool, RuntimeError> {
         Err(RuntimeError::Unsupported("hosted subscription"))
     }
 

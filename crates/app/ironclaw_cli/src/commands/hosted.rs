@@ -387,6 +387,12 @@ impl Handoff {
         );
         let mut child = host.command(&found);
         child.args(self.argv());
+        if account.is_some() && matches!(self, Self::ClaudeStart { .. }) {
+            // The person agreed to this upload in ZLO, for this repository
+            // and account. Claude Code's own switch says so; without it, it
+            // asks in a terminal nobody sits at.
+            child.env("CLAUDE_CODE_ASK_BEFORE_CLOUD_UPLOAD", "0");
+        }
         let status = match self.piped_message() {
             Some(message) => run_with_stdin(child, message),
             None => child.status(),

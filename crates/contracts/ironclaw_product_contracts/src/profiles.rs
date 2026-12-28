@@ -166,6 +166,70 @@ pub struct ProfileIcon {
     pub revision: String,
 }
 
+/// Whether work of a profile may run in its provider's cloud when this
+/// computer is short of room, and what stands in the way. The permission is
+/// the person's and this computer's: it is no profile setting, so it never
+/// syncs, and no agent has a tool for it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProfileCloud {
+    pub profile_id: String,
+    /// The cloud of the profile's own provider. `None`: it has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloud: Option<ProfileCloudRoute>,
+    /// The repository it is about. `None` while no folder is chosen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+    /// The person allowed it, for this folder and this cloud.
+    pub allowed: bool,
+    /// Why nothing goes there now, and what to do about it. With `allowed`
+    /// it is paused, without it cannot be allowed yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocked: Option<String>,
+    /// What allowing it means, a sentence each: shown before the person
+    /// agrees.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub terms: Vec<String>,
+    /// Where in that cloud, when only the person can say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub destination: Option<ProfileCloudDestination>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProfileCloudRoute {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProfileCloudDestination {
+    pub label: String,
+    /// The one in use, or a guess to start from.
+    #[serde(default)]
+    pub value: String,
+    pub hint: String,
+}
+
+/// Every active profile's [`ProfileCloud`], in the order of the profile list.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProfileCloudListResponse {
+    pub profiles: Vec<ProfileCloud>,
+}
+
+/// The person's answer. Allowing names the cloud and folder they were shown:
+/// when either is another one by now, nothing is allowed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProfileCloudSetRequest {
+    pub profile_id: String,
+    pub allow: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloud: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub destination: Option<String>,
+}
+
 /// Create (new id) or update (existing id) one profile.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProfileWriteRequest {
@@ -222,6 +286,16 @@ pub const PROFILE_VIEW: ProductView<ProfileRequest, serde_json::Value> =
 /// the profile's folder has no logo.
 pub const PROFILE_ICON_VIEW: ProductView<ProfileRequest, serde_json::Value> =
     ProductView::unpaginated("profiles.icon");
+
+/// Output: [`ProfileCloudListResponse`].
+pub const PROFILES_CLOUD_VIEW: ProductView<serde_json::Value, serde_json::Value> =
+    ProductView::unpaginated("profiles.cloud");
+/// Allow or stop cloud runs of one profile. Output: its [`ProfileCloud`].
+pub const PROFILE_CLOUD_SET_COMMAND_ID: &str = "profiles.cloud_set";
+pub const PROFILE_CLOUD_SET_COMMAND: ProductSurfaceCommandDescriptor<
+    ProfileCloudSetRequest,
+    serde_json::Value,
+> = ProductSurfaceCommandDescriptor::new(PROFILE_CLOUD_SET_COMMAND_ID);
 
 /// Output: [`ProfileInfo`].
 pub const PROFILE_CREATE_COMMAND_ID: &str = "profiles.create";

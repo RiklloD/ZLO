@@ -61,8 +61,9 @@ use crate::webui_v2::descriptors::{
     WEBUI_V2_PATTERN_ORCHESTRATOR_THREAD_ROUTE, WEBUI_V2_PATTERN_ORCHESTRATOR_THREAD_RUNS,
     WEBUI_V2_PATTERN_ORCHESTRATOR_THREAD_TASKS, WEBUI_V2_PATTERN_ORCHESTRATOR_THREAD_TELEMETRY,
     WEBUI_V2_PATTERN_ORCHESTRATOR_THREAD_WORKTREE, WEBUI_V2_PATTERN_OUTBOUND_DELIVERY_TARGETS,
-    WEBUI_V2_PATTERN_PAUSE_AUTOMATION, WEBUI_V2_PATTERN_PROFILE, WEBUI_V2_PATTERN_PROFILE_ICON,
-    WEBUI_V2_PATTERN_PROFILE_THREADS, WEBUI_V2_PATTERN_PROFILES,
+    WEBUI_V2_PATTERN_PAUSE_AUTOMATION, WEBUI_V2_PATTERN_PROFILE,
+    WEBUI_V2_PATTERN_PROFILE_CLOUD_SET, WEBUI_V2_PATTERN_PROFILE_ICON,
+    WEBUI_V2_PATTERN_PROFILE_THREADS, WEBUI_V2_PATTERN_PROFILES, WEBUI_V2_PATTERN_PROFILES_CLOUD,
     WEBUI_V2_PATTERN_PROFILES_CREATE_FRESH, WEBUI_V2_PATTERN_PROFILES_IMPORT_HERMES,
     WEBUI_V2_PATTERN_PROJECT_DETAIL, WEBUI_V2_PATTERN_PROJECT_MEMBER_DETAIL,
     WEBUI_V2_PATTERN_PROJECT_MEMBERS, WEBUI_V2_PATTERN_READ_FS_FILE,
@@ -913,6 +914,16 @@ pub fn webui_v2_router_with_options(state: WebUiV2State, options: WebUiV2RouteOp
             .route(
                 WEBUI_V2_PATTERN_ORCHESTRATOR_PROVIDERS_RESCAN,
                 post(handlers::orchestrator_providers_rescan),
+            )
+            // Which profiles this host may send to a cloud: operator
+            // surface only.
+            .route(
+                WEBUI_V2_PATTERN_PROFILES_CLOUD,
+                get(handlers::profiles_cloud),
+            )
+            .route(
+                WEBUI_V2_PATTERN_PROFILE_CLOUD_SET,
+                post(handlers::profile_cloud_set),
             )
             // This host's coding-agent CLIs: operator surface only.
             .route(

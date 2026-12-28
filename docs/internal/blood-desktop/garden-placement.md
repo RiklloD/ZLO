@@ -41,26 +41,74 @@ owner of the conversation.
    when available. A submission and a verified result are separate events.
    A new location never migrates an existing thread.
 
-## Operator setup
+## The switch
 
-A mapping is permission for one planet to send work from a specific Git
-folder to a specific cloud destination. For example, the builder planet can
-send work from `/home/example/work` to its approved Claude account. No other
-planet or folder inherits that permission. A Git remote alone grants none.
+Cloud runs are off until the person allows them, profile by profile: Settings,
+Profiles, the profile, **Cloud**. The Profiles page also offers one yes for
+every profile that only waits for it. ZLO shows what the yes means first
+(what leaves the computer, whose plan it counts against, that the agent there
+does not ask), then does the rest:
 
-Automatic hosting is off by default. The managed runtimes currently require
-a Unix host and a backend built with these changes. Each cloud has its own
-machine configuration. The local and hosted programs must be a matching pair.
-The owner, profile ID and absolute repository root must match. Use an
-absolute path in both settings, including the planet's working folder.
-The profile must allow Full Access. A Nova-private profile, hidden skills
-or an explicit tool or MCP server allowlist makes a profile ineligible.
-The hosted agent cannot enforce those restrictions. If you want to keep
-them, keep that profile local and use a separate eligible profile for
-the work you approve for cloud execution. Keep work that needs local approvals local.
-The provider controls permissions within its own environment. Disable
-provider overages and paid credits before opting in. The subscription checks
-exclude API keys but cannot see every account billing setting.
+| Step | Claude | Antigravity | Codex |
+|---|---|---|---|
+| Cloud | The one of the profile's own provider. A full or missing one never moves work to another. | same | same |
+| Repository | The working folder (`~/` and links resolved). It must be the main checkout. | same | same |
+| Subscription | Checked with the CLI, account pinned. | same | ChatGPT plan, pinned per thread |
+| Where in the cloud | Nothing to name. | The remote project's exact name. Guessed from the folder. | The environment's id. |
+| First-use questions | Trust is noted in Claude Code's login file (`hasTrustDialogAccepted`, as its permissions guide says to do by hand). The upload runs with `CLAUDE_CODE_ASK_BEFORE_CLOUD_UPLOAD=0`, the switch the CLI names in its own refusal. | Answered in a terminal if the CLI asks. | None |
+| Reading results | A clone under `readers/`, made in the background and again when missing. | None | None |
+
+It takes effect at once, without a restart, and so does turning it off.
+Work already in the cloud goes on. Turning off the last profile of a
+repository also forgets the agreement to upload it. Claude Code keeps its
+own note of trust.
+
+The permission lives in the machine's records below, not in the profile, so
+it does not sync. The routes are for the operator only
+(`profiles.cloud`, `profiles.cloud_set`), and no agent has a tool for them:
+Nova can say that a cloud is waiting to be allowed, and nothing more. A yes
+names the cloud and folder that were shown. If either changed since, it is
+refused (`cloud_changed`).
+
+What keeps a profile here, and is said beside the switch:
+
+- it asks before it acts (nobody could answer in the cloud);
+- it is kept from Nova;
+- it has a list of tools or MCP servers (a cloud cannot be held to one);
+- no folder, no Git repository, a subfolder or a linked worktree;
+- no subscription sign-in, or a settings file that sets another provider;
+- another account than the one it was allowed for. Its work then stays here
+  until the person allows it for this account. Other profiles allowed for the
+  old account are asked about again.
+
+Hidden skills do not keep a profile here once the person said yes: the terms
+say that they are a choice for this computer. In a record written by hand,
+`"skills_stay_here": true` on the profile says the same. Without it, a
+profile with hidden skills stays local.
+
+New work spills from three local turns on, and a cloud runs two turns at a
+time. Change `local_slots` and `cloud_slots` in the record for other limits.
+The switch keeps them.
+
+Limits: the switch needs a Unix host. A second Claude account
+(`claude-cli-2`) has no cloud lane. Reading a result opens the session's
+branch in the clone, which Claude Code trusts as it trusts the repository,
+so project hooks of that branch can run there.
+
+## Setup by hand
+
+The switch writes these records. Writing them yourself does the same, for a
+headless host or for other limits. A mapping is permission for one planet to
+send work from a specific Git folder to a specific cloud destination. No
+other planet or folder inherits it, and a Git remote alone grants none.
+
+Each cloud has its own machine record, read again whenever it changes. One
+that other users can write is not used. The owner, profile ID and absolute
+repository root must match. A profile whose repository is gone is off the
+lane, and the others stay on it. The hosted agent has its provider's own
+permissions. Turn off provider overages and paid credits first if you do not
+want them. The subscription checks exclude API keys but cannot see every
+billing setting of an account.
 
 ### Codex Cloud
 
@@ -73,7 +121,7 @@ must allow unattended tool execution through its effective Full Access
 setting. Keep Ask First for work requiring approval. The hosted environment
 has its own permissions and cannot use ZLO's approval bridge.
 
-The CLI provider reads `~/.ironclaw/codex-cloud/config.json` at registration.
+The record is `~/.ironclaw/codex-cloud/config.json`.
 Use the owning OS user's private directory and file (0700 and 0600).
 Replace the example values with the Garden owner's tenant and user IDs,
 profile slug, canonical repository root, and the ID of the provider's saved
@@ -116,8 +164,7 @@ to `claude-cli` or `antigravity`. Create the corresponding folder with mode
 0700 and its config with mode 0600. Pin the account using the value of
 `account` printed by `zlo hosted worker claude --check` or
 `zlo hosted worker antigravity --check`. These checks submit no work.
-Restart the ZLO backend after configuration. No model or profile may
-authorize uploads. The machine owner's file authorizes automatic launches.
+No model or profile may authorize uploads. The machine owner's file authorizes automatic launches.
 
 For **Claude**, use `~/.ironclaw/claude-cloud/config.json`.
 
@@ -136,13 +183,10 @@ For **Claude**, use `~/.ironclaw/claude-cloud/config.json`.
 ```
 
 Claude may upload history, unpushed commits and tracked changes. Only map
-a repository whose contents are approved for this. Provide a separate,
-disposable checkout of the same repository under
-`~/.ironclaw/claude-cloud/readers/work`. Use a normal clone with its own
-`.git` directory. Claude can fetch and switch branches there. Keep personal
-work out of it. Use the operator CLI to complete any first-use trust and
-upload prompts in the source folder and test `claude --teleport <session-id>`
-in the reader. ZLO never accepts these prompts. It launches with `--cloud`,
+a repository whose contents are approved for this. ZLO clones it to
+`~/.ironclaw/claude-cloud/readers/work` when that is missing. Claude can
+fetch and switch branches there, so keep personal work out of it. Trust both
+folders in Claude Code once. ZLO presses no key at a prompt. It launches with `--cloud`,
 shows the session URL, and periodically uses `--teleport` to read a local
 snapshot without sending further prompts. Resume the original session at
 the URL, since new work typed into the local copy stays local.
@@ -199,8 +243,8 @@ No raw terminal screen or interactive shell is exposed over the gateway.
   compares its own spill threshold with one shared count of local work.
   A full lane never switches providers. Linked computers keep their
   independent selection and transfer rules.
-- To disable new hosted runs, let active work finish, move the config out
-  of the provider directory and restart. Keep the session records and the
+- To disable new hosted runs, turn the switches off, or move the record out
+  of the provider directory. Keep the session records and the
   orchestrator database. Existing hosted threads need the same mapping
   and account to resume. There is no database schema change. Older clients
   can omit the new fields and older servers may ignore placement hints.

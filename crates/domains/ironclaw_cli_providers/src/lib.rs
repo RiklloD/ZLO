@@ -18,6 +18,8 @@ pub mod bridge;
 pub mod bridge_tools;
 pub mod claude;
 pub mod cli_updates;
+#[cfg(unix)]
+mod cloud_setup;
 mod context_meter;
 mod desktop_cli;
 
@@ -298,6 +300,13 @@ pub async fn register_cli_runtimes(
     // Keeping the CLIs current goes with finding them.
     if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
         engine.set_cli_maintenance(Arc::new(cli_updates::CliUpdates::for_host(&home)));
+        #[cfg(unix)]
+        match std::env::current_exe() {
+            Ok(zlo) => {
+                engine.set_cloud_access(Arc::new(cloud_setup::CloudSetup::new(&home, zlo)));
+            }
+            Err(error) => tracing::debug!(%error, "no clouds: this program is not found"),
+        }
     }
     registered
 }
@@ -496,8 +505,8 @@ impl ironclaw_orchestrator::engine::RuntimeDiscovery for CliRuntimeDiscovery {
 /// `bridge`, it writes in its workspace sandbox and every approval it asks
 /// for is an IronClaw approval; without, the sandbox is read-only. Returns
 /// how many were registered (0 or 1). The same binary's Cloud lane is
-/// registered with it where the host set it up (`codex_cloud`); it is no
-/// agent to pick, so it is not counted.
+/// registered with it (`codex_cloud`); it is no agent to pick, so it is not
+/// counted, and it takes nothing until the person allows it.
 pub fn register_codex_runtime(
     engine: &Arc<Engine>,
     bridge: Option<Arc<bridge::CliBridge>>,
@@ -524,8 +533,8 @@ pub fn register_codex_runtime(
     }
 }
 
-/// Register the Codex Cloud lane when the host's own config turns it on.
-/// Without a config, or with a doubtful one, there is no such runtime.
+/// Register the Codex Cloud lane beside the local one. It takes nothing
+/// until the host's own record allows it.
 #[cfg(unix)]
 fn register_codex_cloud_runtime(
     engine: &Arc<Engine>,
@@ -533,20 +542,12 @@ fn register_codex_cloud_runtime(
     binary: &std::path::Path,
     bridge: Option<Arc<bridge::CliBridge>>,
 ) {
-    let settings = match codex_cloud::load_settings(&codex_cloud::config_file(home)) {
-        Ok(Some(settings)) => settings,
-        Ok(None) => return,
-        Err(error) => {
-            tracing::debug!(%error, "codex cloud not registered");
-            return;
-        }
-    };
     let sink: Weak<dyn TurnEventSink> = Arc::downgrade(engine) as Weak<dyn TurnEventSink>;
     let config = codex_cloud::default_config(home, binary);
-    match codex_cloud::CodexCloudRuntime::new(config, settings, sink, bridge) {
+    match codex_cloud::CodexCloudRuntime::new(config, sink, bridge) {
         Ok(runtime) => {
             let added = engine.register_runtime_if_absent(Arc::new(runtime));
-            tracing::debug!(added, "codex cloud lane configured");
+            tracing::debug!(added, "codex cloud lane registered");
         }
         Err(error) => tracing::debug!(%error, "codex cloud runtime id rejected"),
     }

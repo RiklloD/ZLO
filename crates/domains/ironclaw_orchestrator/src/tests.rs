@@ -19,6 +19,8 @@ pub(crate) struct FakeRuntime {
     /// The local CLI `garden` is paired with; `local` when not said.
     pub(crate) pair: Option<&'static str>,
     pub(crate) garden_model: crate::placement::CloudModel,
+    /// On a subscription, and not the one the cloud was allowed for.
+    pub(crate) other_account: bool,
     pub(crate) started: Mutex<Vec<(ThreadId, String)>>,
     pub(crate) cancelled: Mutex<Vec<ThreadId>>,
     pub(crate) history: Mutex<HashMap<ThreadId, Vec<HistoryMessage>>>,
@@ -112,11 +114,11 @@ pub(crate) fn msg(role: HistoryRole, text: &str) -> HistoryMessage {
 
 #[async_trait]
 impl TurnRuntime for FakeRuntime {
-    fn garden_policy(&self) -> Option<&crate::placement::GardenPolicy> {
-        self.garden.as_ref()
+    fn garden_policy(&self) -> Option<Arc<crate::placement::GardenPolicy>> {
+        self.garden.clone().map(Arc::new)
     }
-    async fn garden_subscription(&self) -> Result<(), RuntimeError> {
-        Ok(())
+    async fn garden_subscription(&self) -> Result<bool, RuntimeError> {
+        Ok(!self.other_account)
     }
     fn garden_local_provider(&self) -> Option<&str> {
         self.garden.as_ref().map(|_| self.pair.unwrap_or("local"))

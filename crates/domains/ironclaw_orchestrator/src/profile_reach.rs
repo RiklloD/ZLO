@@ -4,6 +4,7 @@
 //! route and starts nothing.
 
 use ironclaw_host_api::ids::ThreadId;
+use ironclaw_product_contracts::profiles::ProfileSettings;
 use serde::{Deserialize, Serialize};
 
 use crate::engine::{Engine, Result};
@@ -28,6 +29,9 @@ pub struct GardenModels {
 pub struct ProfileReach {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub garden: Option<GardenModels>,
+    /// Its provider has a cloud the person has not allowed it yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloud_offer: Option<String>,
     /// Its tool calls that would ask the person run without asking.
     #[serde(default)]
     pub full_access: bool,
@@ -56,6 +60,21 @@ pub struct ProfileReach {
 }
 
 impl Engine {
+    /// Whether a profile's gated tool calls run without asking.
+    pub(crate) async fn runs_unasked(
+        &self,
+        settings: &ProfileSettings,
+        scope: &ThreadScope,
+    ) -> bool {
+        match settings.approval_mode {
+            Some(_) => settings.auto_approve(false),
+            None => match self.store.global_auto_approve.get() {
+                Some(global) => global.enabled(&ProfileOwner::from(scope)).await,
+                None => false,
+            },
+        }
+    }
+
     /// [`ProfileReach`] of `profile` for `scope`'s person.
     pub async fn profile_reach(
         &self,
@@ -106,19 +125,17 @@ impl Engine {
             }
         };
         let runtime = self.runtime(&runtime_id).ok(); // silent-ok: without it neither ability is claimed
-        let full_access = match settings.approval_mode {
-            Some(_) => settings.auto_approve(false),
-            None => match self.store.global_auto_approve.get() {
-                Some(global) => global.enabled(&ProfileOwner::from(scope)).await,
-                None => false,
-            },
+        let full_access = self.runs_unasked(settings, scope).await;
+        let garden = full_access
+            .then(|| self.garden_models(scope, profile))
+            .flatten();
+        let cloud_offer = match garden {
+            Some(_) => None,
+            None => self.cloud_offer(profile, scope).await,
         };
         Ok(ProfileReach {
-            garden: if full_access {
-                self.garden_models(scope, profile)
-            } else {
-                None
-            },
+            garden,
+            cloud_offer,
             full_access,
             provider,
             model,

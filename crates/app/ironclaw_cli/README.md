@@ -93,7 +93,10 @@ check above applies here too.
   covers the address and, for Claude Code, the organization. It is not a
   secret, but not anonymous either: whoever knows those can compute it.
 - **Every launch** needs `--acknowledge-upload`, which stands for consent the
-  operator gave the runtime, and `--account <hash>`. Another account signed in
+  operator gave the runtime, and `--account <hash>`. `claude --start` passes
+  that consent on (`CLAUDE_CODE_ASK_BEFORE_CLOUD_UPLOAD=0`), so Claude Code
+  does not ask about the upload again. The operator's own `claude start` still
+  lets it ask. Another account signed in
   since then stops it. The sign-in is read just before the launch, not held.
 - **Ids:** `--session` and `--teleport` take `session_…` or `cse_…` only, no
   URL.

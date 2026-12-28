@@ -607,6 +607,9 @@ impl OrchestratedProductSurface {
                     .await,
                 )
             }
+            v if v == PROFILES_CLOUD_VIEW.id => {
+                answer(async { to_json(profiles::clouds(engine, scope).await?) }.await)
+            }
             v if v == PROFILE_ICON_VIEW.id => answer(
                 async {
                     let req: ProfileRequest = serde_json::from_value(input)?;
@@ -732,6 +735,10 @@ impl OrchestratedProductSurface {
                         .await
                         .map(|()| serde_json::json!({"ok": true})),
                 )
+            }
+            PROFILE_CLOUD_SET_COMMAND_ID => {
+                let req: ProfileCloudSetRequest = decode(input)?;
+                answer(async { to_json(profiles::set_cloud(engine, scope, req).await?) }.await)
             }
             PROFILE_IMPORT_HERMES_COMMAND_ID => {
                 let _: EmptyProductCommandInput = decode(input)?;

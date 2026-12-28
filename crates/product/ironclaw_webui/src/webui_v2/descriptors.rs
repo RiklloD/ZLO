@@ -277,10 +277,15 @@ pub const WEBUI_V2_ROUTE_PROFILE_THREAD_CREATE: &str = "webui.v2.profiles.thread
 pub const WEBUI_V2_ROUTE_PROFILES_IMPORT_HERMES: &str = "webui.v2.profiles.import_hermes";
 pub const WEBUI_V2_ROUTE_PROFILE_CREATE_FRESH: &str = "webui.v2.profiles.create_fresh";
 pub const WEBUI_V2_ROUTE_PROFILE_ICON: &str = "webui.v2.profiles.icon";
+pub const WEBUI_V2_ROUTE_PROFILES_CLOUD: &str = "webui.v2.profiles.cloud";
+pub const WEBUI_V2_ROUTE_PROFILE_CLOUD_SET: &str = "webui.v2.profiles.cloud_set";
 pub const WEBUI_V2_PATTERN_PROFILES: &str = "/api/webchat/v2/profiles";
 pub const WEBUI_V2_PATTERN_PROFILE: &str = "/api/webchat/v2/profiles/{profile_id}";
 pub const WEBUI_V2_PATTERN_PROFILE_THREADS: &str = "/api/webchat/v2/profiles/{profile_id}/threads";
 pub const WEBUI_V2_PATTERN_PROFILE_ICON: &str = "/api/webchat/v2/profiles/{profile_id}/icon";
+/// Two segments, as `create/fresh`: an older gateway answers 404.
+pub const WEBUI_V2_PATTERN_PROFILES_CLOUD: &str = "/api/webchat/v2/profiles/cloud/status";
+pub const WEBUI_V2_PATTERN_PROFILE_CLOUD_SET: &str = "/api/webchat/v2/profiles/{profile_id}/cloud";
 pub const WEBUI_V2_PATTERN_PROFILES_IMPORT_HERMES: &str = "/api/webchat/v2/profiles/import/hermes";
 /// Two segments, so a gateway from before it answers 404 instead of
 /// taking it for `/profiles/{profile_id}` (an update of "create").
@@ -894,6 +899,16 @@ pub fn webui_v2_routes_with_artifact_flags(
             WEBUI_V2_ROUTE_PROFILE_ICON,
             NetworkMethod::Get,
             WEBUI_V2_PATTERN_PROFILE_ICON,
+        ),
+        profile_route_descriptor(
+            WEBUI_V2_ROUTE_PROFILES_CLOUD,
+            NetworkMethod::Get,
+            WEBUI_V2_PATTERN_PROFILES_CLOUD,
+        ),
+        profile_route_descriptor(
+            WEBUI_V2_ROUTE_PROFILE_CLOUD_SET,
+            NetworkMethod::Post,
+            WEBUI_V2_PATTERN_PROFILE_CLOUD_SET,
         ),
         read_route(
             WEBUI_V2_ROUTE_USAGE_REPORT,
@@ -1801,6 +1816,10 @@ pub fn is_webui_v2_operator_webui_config_route_id(route_id: &str) -> bool {
             // Looks for coding-agent CLIs on the backend's host and registers
             // them on the shared engine: operator only.
             | WEBUI_V2_ROUTE_ORCHESTRATOR_PROVIDERS_RESCAN
+            // Which profiles may use this host's subscriptions and folders
+            // in a cloud: operator only.
+            | WEBUI_V2_ROUTE_PROFILES_CLOUD
+            | WEBUI_V2_ROUTE_PROFILE_CLOUD_SET
             // Reads and updates the coding-agent CLIs installed on the
             // backend's host: operator only.
             | WEBUI_V2_ROUTE_CLI_UPDATES_STATUS

@@ -8339,6 +8339,38 @@ async fn history_search_route_forwards_typed_params_and_bounds_the_query() {
     assert_eq!(services.view_queries.lock().expect("lock").len(), 1);
 }
 
+/// Which profiles may run in a cloud is about this machine's subscriptions
+/// and folders: an operator's own answer, carried whole and nothing more.
+#[tokio::test]
+async fn profile_cloud_routes_are_operator_only_and_carry_the_whole_answer() {
+    use ironclaw_product_contracts::profiles::PROFILE_CLOUD_SET_COMMAND_ID;
+    let services = Arc::new(StubServices::default());
+    let outsider = router_with_capabilities(services.clone(), WebUiV2Capabilities::default());
+    let set = "/api/webchat/v2/profiles/builder/cloud";
+    let body = r#"{"allow":true,"cloud":"claude-cloud","folder":"/work"}"#;
+    let refused = send_json(&outsider, Method::POST, set, body).await;
+    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+    let refused = send_get(&outsider, "/api/webchat/v2/profiles/cloud/status").await;
+    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+
+    let operator = router_with_capabilities(services.clone(), web_ui_v2_capabilities(true));
+    let more = r#"{"allow":true,"account":"another"}"#;
+    let refused = send_json(&operator, Method::POST, set, more).await;
+    assert!(refused.status().is_client_error(), "{}", refused.status());
+    assert!(services.invoke_calls.lock().expect("lock").is_empty());
+
+    services.enqueue_invoke_response(Ok(successful_resolution(ActivityId::new())));
+    let answered = send_json(&operator, Method::POST, set, body).await;
+    assert_eq!(answered.status(), StatusCode::OK);
+    let calls = services.invoke_calls.lock().expect("lock");
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0.as_str(), PROFILE_CLOUD_SET_COMMAND_ID);
+    assert_eq!(
+        calls[0].1,
+        serde_json::json!({"profile_id": "builder", "allow": true, "cloud": "claude-cloud", "folder": "/work"})
+    );
+}
+
 /// The backend host's coding-agent CLIs: only an operator reads or updates
 /// them, and an update names a CLI and nothing else. A non-operator reaches
 /// no command; an operator's start carries exactly `{agent}` to

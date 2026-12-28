@@ -106,9 +106,6 @@ fn config_doc(dir: &Path) -> Value {
 }
 
 fn runtime(dir: &Path, recorder: &Arc<Recorder>) -> CodexCloudRuntime {
-    let settings = load_settings(&dir.join("state/config.json"))
-        .unwrap()
-        .expect("configured");
     let sink: Weak<dyn TurnEventSink> = Arc::downgrade(recorder) as Weak<dyn TurnEventSink>;
     CodexCloudRuntime::new(
         CodexCloudConfig {
@@ -117,7 +114,6 @@ fn runtime(dir: &Path, recorder: &Arc<Recorder>) -> CodexCloudRuntime {
             codex_home: dir.join("codex-home"),
             stop_grace: Duration::from_secs(3),
         },
-        settings,
         sink,
         None,
     )
@@ -426,7 +422,7 @@ async fn only_a_chatgpt_subscription_runs_and_a_session_stays_with_its_account()
     assert!(b.runs().is_empty());
 
     sign_in(b.path(), "acct", "user", "plus");
-    b.rt.garden_subscription().await.unwrap();
+    assert!(b.rt.garden_subscription().await.unwrap());
     b.send(&thread, TurnOrigin::UserPrompt).await;
     // The same workspace under another person is another account too.
     for (account, user) in [("acct2", "user"), ("acct", "user2")] {
@@ -662,10 +658,8 @@ fn only_a_private_complete_config_registers_the_lane() {
         write_config(path, &doc);
         assert!(load_settings(&file).is_err(), "{doc}");
     };
-    broken(&|d| d["repositories"] = json!([]));
     broken(&|d| d["repositories"][0]["environment_id"] = json!("--oops x"));
     broken(&|d| d["repositories"][0]["root"] = json!("relative"));
-    broken(&|d| d["repositories"][0]["root"] = json!(state));
     broken(&|d| d["extra"] = json!(true));
     broken(&|d| {
         d.as_object_mut().unwrap().remove("garden");
@@ -674,8 +668,19 @@ fn only_a_private_complete_config_registers_the_lane() {
         let twice = d["repositories"][0].clone();
         d["repositories"].as_array_mut().unwrap().push(twice);
     });
-    // A garden profile whose repository has no environment.
-    broken(&|d| d["garden"]["profiles"][0]["root"] = json!(state));
+    // A profile without its repository or environment is off the lane, and
+    // leaves the lane to the others.
+    for change in [
+        (|d, _| d["repositories"] = json!([])) as fn(&mut Value, &Path),
+        |d, state| d["repositories"][0]["root"] = json!(state),
+        |d, state| d["garden"]["profiles"][0]["root"] = json!(state),
+    ] {
+        let mut doc = good.clone();
+        change(&mut doc, &state);
+        write_config(path, &doc);
+        let policy = runtime(path, &Arc::new(Recorder::default())).garden_policy();
+        assert_eq!(policy.expect("readable").roots().count(), 0, "{doc}");
+    }
 
     std::fs::remove_file(&file).unwrap();
     std::fs::write(path.join("real.json"), good.to_string()).unwrap();

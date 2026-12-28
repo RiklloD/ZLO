@@ -1,0 +1,181 @@
+/// The switch that lets a profile's work run in its provider's cloud when this computer is short of
+/// room. What it means is said in full before the person agrees, once; the engine then sets up
+/// everything it takes. It is the person's permission on this computer and no edit of the profile:
+/// it is saved at once, and the bar for unsaved edits does not know it.
+namespace zlo.profiles
+
+/// Whose permission is being asked for.
+@derive(Eq, Show)
+pub enum Asking {
+    One { id: str }
+    /// Every profile that could be allowed, on the list.
+    All
+}
+
+pub struct Clouds {
+    pub items: Vec<zlo.client.profile.ProfileCloud> = []
+    pub asking: Option<Asking> = .None
+    /// The remote project or environment, being written.
+    pub to: str = ""
+    /// The profiles whose answer is on its way.
+    pub busy: Vec<str> = []
+    pub error: str = ""
+}
+
+pub enum CloudSay {
+    Read(Result<zlo.client.profile.ProfileCloudList, zlo.client.Failure>)
+    /// The switch: off at once, on after the person agreed.
+    Flip { id: str }
+    AskAll
+    To { text: str }
+    Agree
+    NotNow
+    Set { id: str, got: Result<zlo.client.profile.ProfileCloud, zlo.client.Failure> }
+}
+
+pub fn Part.cloud(p: Part, id: str) -> Option<zlo.client.profile.ProfileCloud> {
+    for x in p.clouds.items { if x.profile_id == id { return .Some(x.clone()) } }
+    .None
+}
+
+/// Whether nothing but the person's yes is missing.
+fn open_to(x: zlo.client.profile.ProfileCloud) -> bool { x.cloud.is_some() && !x.allowed && x.blocked.is_none() }
+
+/// The profiles one yes on the list allows: those that need nothing written first.
+pub fn offers(p: Part) -> Vec<zlo.client.profile.ProfileCloud> { [x.clone() for x in p.clouds.items if open_to(x) && x.destination.is_none()] }
+
+pub fn read_clouds(mut s: zlo.State) { s.run("profiles-clouds", .Profiles(.Clouds)) }
+
+fn answer(mut s: zlo.State, x: zlo.client.profile.ProfileCloud, allow: bool, to: str) {
+    if s.profiles.clouds.busy.contains(x.profile_id) { return }
+    s.profiles.clouds.busy.push(x.profile_id.clone())
+    s.profiles.clouds.error = ""
+    let said = if allow {
+        zlo.client.profile.ProfileCloudAnswer {
+            allow: true, cloud: if x.cloud is .Some(c) { .Some(c.id.clone()) } else { .None }, folder: x.folder.clone()
+            destination: if to.is_empty() { .None } else { .Some(to.clone()) }
+        }
+    } else { zlo.client.profile.ProfileCloudAnswer { allow: false } }
+    s.run("", .Profiles(.SetCloud { id: x.profile_id.clone(), answer: said }))
+}
+
+pub fn on_cloud(mut s: zlo.State, move say: CloudSay) {
+    match move say {
+        .Read(got) => match move got {
+            .Ok(list) => { s.profiles.clouds.items = list.profiles.clone(); s.profiles.clouds.error = "" }
+            // An engine without the route, or one this person does not run, has no switch to show.
+            .Err(f) => if f.status == 404 || f.status == 403 || f.status == 405 { s.profiles.clouds.items = [] } else { s.profiles.clouds.error = "Cloud: ${f.message}" }
+        }
+        .Flip { id } => {
+            let .Some(x) = s.profiles.cloud(id) else { return }
+            if x.allowed { answer(mut s, x, false, ""); return }
+            if !open_to(x) { return }
+            s.profiles.clouds.to = if x.destination is .Some(d) { d.value.clone() } else { "" }
+            s.profiles.clouds.asking = if s.profiles.clouds.asking == .Some(.One { id: id.clone() }) { .None } else { .Some(.One { id }) }
+        }
+        .AskAll => s.profiles.clouds.asking = if s.profiles.clouds.asking == .Some(.All) { .None } else { .Some(.All) }
+        .To { text } => s.profiles.clouds.to = text
+        .Agree => {
+            let asking = std.mem.replace(mut s.profiles.clouds.asking, .None)
+            match asking {
+                .Some(.One { id }) => if s.profiles.cloud(id) is .Some(x) { let to = s.profiles.clouds.to.trim().clone(); answer(mut s, x, true, to) }
+                .Some(.All) => for x in offers(s.profiles) { answer(mut s, x, true, "") }
+                .None => {}
+            }
+        }
+        .NotNow => s.profiles.clouds.asking = .None
+        .Set { id, got } => {
+            s.profiles.clouds.busy.retain { x => x != id }
+            match move got {
+                .Ok(now) => for i in 0..s.profiles.clouds.items.len() { if s.profiles.clouds.items[i].profile_id == id { s.profiles.clouds.items[i] = now.clone() } }
+                // What stands in the way may be new: read how it stands.
+                .Err(f) => { s.profiles.clouds.error = f.message.clone(); let why = f.message.clone(); read_clouds(mut s); s.profiles.clouds.error = why }
+            }
+        }
+    }
+}
+
+/// What the switch says of `x` under its name.
+pub fn cloud_words(x: zlo.client.profile.ProfileCloud) -> str {
+    if x.blocked is .Some(why) { return if x.allowed { "Paused. $why" } else { why.clone() } }
+    if x.allowed { "On. New coding and review work goes there when this computer is short of room." } else { "Off. Turn it on, and new coding and review work can go there when this computer is short of room." }
+}
+
+/// What a yes means, each sentence once however many profiles it is for, those of a kind together.
+pub fn cloud_terms(all: [zlo.client.profile.ProfileCloud]) -> Vec<str> {
+    let out: Vec<str> = []
+    let most: u64 = 0
+    for x in all { most = std.num.max<u64>(most, x.terms.len()) }
+    for i in 0..most { for x in all { if i < x.terms.len() && !out.contains(x.terms[i]) { out.push(x.terms[i].clone()) } } }
+    out
+}
+
+/// The terms and the two answers, under what they are about.
+fn consent(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, p: Part, terms: Vec<str>, to: Option<zlo.client.profile.ProfileCloudDestination>, yes: str) {
+    let under = zlo.pages.block_fill(l.p)
+    v.col("consent", ui.Box { w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets { left: 16.0, right: 16.0, top: 4.0, bottom: 14.0 }, style: v.style(l.wipe(ui.Style {})) }) { mut v =>
+        for i in 0..terms.len() {
+            v.row("term-$i", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Start }) { mut v =>
+                v.col("dot", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { top: 3.0 } }) { mut v => zlo.kit.icon(mut v, "g", zlo.kit.glyphs.CHECK, 11.0, l.p.faint) }
+                v.col("words", ui.Box { w: .Fill, h: .Hug }) { mut v => zlo.kit.para(mut v, l, "t", terms[i], l.xs().loose()) }
+            }
+        }
+        if to is .Some(d) {
+            v.col("to", ui.Box { w: .Fill, h: .Hug, gap: 4.0, pad: ui.Insets { top: 4.0 } }) { mut v =>
+                zlo.kit.line_fill(mut v, l, "label", d.label, l.sm().medium())
+                zlo.kit.plain.input(mut v, l, "in", zlo.kit.plain.Input { hint: d.hint.clone(), name: d.label.clone(), on: .Some(under) }, p.clouds.to, .Some(.Profiles(.Cloud(.Agree))), { move text => .Profiles(.Cloud(.To { text })) })
+                zlo.kit.para(mut v, l, "hint", d.hint, l.xs().tint(l.p.faint))
+            }
+        }
+        v.row("answers", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, pad: ui.Insets { top: 4.0 } }) { mut v =>
+            zlo.pages.button(mut v, l, "yes", zlo.pages.Press { label: yes.clone(), look: .Primary, disabled: to.is_some() && p.clouds.to.trim().is_empty() }, .Profiles(.Cloud(.Agree)))
+            zlo.pages.button(mut v, l, "no", zlo.pages.Press { label: "Not now", look: .Ghost }, .Profiles(.Cloud(.NotNow)))
+        }
+    }
+}
+
+/// The editor's Cloud group. Nothing where the engine has no such switch, or for a new profile.
+fn cloud_group(s: zlo.State, mut v: ui.View<zlo.Msg>) {
+    let l = s.l
+    let p = s.profiles
+    let .Some(id) = p.selected else { return }
+    let .Some(x) = p.cloud(id) else { return }
+    let busy = p.clouds.busy.contains(id)
+    let asks = p.clouds.asking == .Some(.One { id: id.clone() }) && open_to(x)
+    let name = if x.cloud is .Some(c) { "Run in ${c.name}" } else { "Run in the cloud" }
+    heading(mut v, l, "Cloud", "Nova decides what goes. Work that needs this computer stays here.", 32.0)
+    zlo.pages.rows(mut v, l, "cloud") { mut v =>
+        let words = if busy { "Setting it up…" } else { cloud_words(x) }
+        zlo.pages.setting(mut v, l, name, words) { mut v => zlo.pages.toggle(mut v, l, "allow", name, x.allowed, .Profiles(.Cloud(.Flip { id: id.clone() })), busy || !(x.allowed || open_to(x))) }
+        if asks { consent(mut v, l, p, cloud_terms([x.clone()]), x.destination.clone(), "Allow") }
+    }
+    if !p.clouds.error.is_empty() { zlo.kit.gap_h(mut v, "over-cloud-error", 8.0); zlo.kit.para(mut v, l, "cloud-error", p.clouds.error, l.sm().tint(l.p.danger)) }
+}
+
+/// "Verpin, Builder and Mobile".
+pub fn named(names: [str]) -> str {
+    if names.len() < 2 { return if names.is_empty() { "" } else { names[0].clone() } }
+    "${std.text.join([names[i].clone() for i in 0..names.len() - 1], ", ")} and ${names[names.len() - 1]}"
+}
+
+/// On the list: one yes for every profile that only waits for it.
+fn cloud_offer(s: zlo.State, mut v: ui.View<zlo.Msg>) {
+    let l = s.l
+    let p = s.profiles
+    zlo.pages.error(mut v, l, p.clouds.error)
+    let all = offers(p)
+    if all.is_empty() { return }
+    let names: Vec<str> = []
+    for x in p.items { if all.any({ o => o.profile_id == x.profile_id }) { names.push(x.settings.display_name.clone()) } }
+    if names.is_empty() { return }
+    let asks = p.clouds.asking == .Some(.All)
+    let does = if names.len() == 1 { "can also run in the cloud" } else { "can also run in the cloud, on the plans you have" }
+    v.col("cloud-offer", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { top: 12.0 } }) { mut v =>
+        zlo.pages.rows(mut v, l, "card") { mut v =>
+            zlo.pages.setting(mut v, l, "When this computer is short of room", "${named(names)} $does.") { mut v =>
+                if !asks { zlo.pages.button(mut v, l, "ask", zlo.pages.Press { label: if names.len() == 1 { "Allow…" } else { "Allow all…" }, look: .Outline }, .Profiles(.Cloud(.AskAll))) }
+            }
+            if asks { consent(mut v, l, p, cloud_terms(all), .None, if names.len() == 1 { "Allow" } else { "Allow all ${names.len()}" }) }
+        }
+    }
+}

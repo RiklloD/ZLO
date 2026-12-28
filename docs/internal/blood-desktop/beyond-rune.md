@@ -201,6 +201,15 @@ link or id for it.
 Use the scenes `mission-cloud-planet`, `mission-cloud-sheet`,
 `mission-cloud-stopped` and `mission-cloud-agents` to check the views.
 
+### The Cloud switch
+
+A profile's settings have a Cloud group: one switch, what stands in its way,
+and, before the first yes, what it means in full. The Profiles page offers
+one yes for all that only wait for it. The switch is saved at once and is no
+edit of the profile (`app/profiles/cloud.blood`). An engine without the
+routes shows nothing. What it sets up: `garden-placement.md`. Scenes:
+`profile-cloud` and `profiles-cloud`.
+
 ## On the way
 
 An agent that ran several turns while nobody looked said several things, and its sheet showed the last. What came out before that

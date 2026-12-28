@@ -31,10 +31,8 @@ async fn run(
 ) -> TurnOutcome {
     let (tx, mut rx) = mpsc::channel(1);
     let sink: Arc<dyn TurnEventSink> = Arc::new(Sink(tx));
-    let runtime = Hosted::load(provider, state.into(), worker, Arc::downgrade(&sink), None)
-        .unwrap()
-        .unwrap();
-    runtime.garden_subscription().await.unwrap();
+    let runtime = Hosted::new(provider, state.into(), worker, Arc::downgrade(&sink), None).unwrap();
+    assert!(runtime.garden_subscription().await.unwrap());
     let scope = ThreadScope {
         tenant_id: TenantId::new("t").unwrap(),
         user_id: UserId::new("u").unwrap(),
@@ -233,4 +231,37 @@ if read -r input; then touch ../leaked; fi"#).await;
 async fn hosted_limit_is_reported_for_scheduler_cooldown() {
     let result = simulate(Provider::Claude, "echo 'Usage limit reached'").await;
     assert!(result.error.unwrap().starts_with("usage_limit:"));
+}
+
+/// The switch in the app works without a restart, both ways.
+#[tokio::test]
+async fn a_lane_follows_its_record() {
+    let temp = tempfile::tempdir().unwrap();
+    let state = temp.path().canonicalize().unwrap();
+    let repo = state.join("repo");
+    std::fs::create_dir_all(repo.join(".git")).unwrap();
+    let (tx, _rx) = mpsc::channel(1);
+    let sink: Arc<dyn TurnEventSink> = Arc::new(Sink(tx));
+    let sink = Arc::downgrade(&sink);
+    let lane = Hosted::new(
+        Provider::Claude,
+        state.clone(),
+        state.join("worker"),
+        sink,
+        None,
+    )
+    .unwrap();
+    assert!(lane.is_hosted() && lane.garden_policy().is_none());
+    assert!(!lane.garden_subscription().await.unwrap());
+    let write = |profiles: serde_json::Value| {
+        let doc = json!({"account": ACCOUNT, "repositories": [{"root": repo, "allow_repository_upload": true, "reader": "probe"}],
+            "garden": {"tenant_id": "t", "user_id": "u", "local_slots": 1, "cloud_slots": 1, "profiles": profiles}});
+        std::fs::write(state.join("config.json"), doc.to_string()).unwrap();
+    };
+    write(json!([{"profile_id": "probe", "root": repo}]));
+    assert!(lane.garden_policy().unwrap().allows("probe", &repo));
+    write(json!([]));
+    assert!(!lane.garden_policy().unwrap().allows("probe", &repo));
+    std::fs::remove_file(state.join("config.json")).unwrap();
+    assert!(lane.garden_policy().is_none() && lane.is_hosted());
 }

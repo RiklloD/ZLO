@@ -33,8 +33,9 @@ pub use computer_use::{
     computer_use_readiness, computer_use_session, computer_use_state,
 };
 pub use profiles::{
-    profile_create, profile_create_fresh, profile_delete, profile_get, profile_icon,
-    profile_thread_create, profile_update, profiles_import_hermes, profiles_list,
+    profile_cloud_set, profile_create, profile_create_fresh, profile_delete, profile_get,
+    profile_icon, profile_thread_create, profile_update, profiles_cloud, profiles_import_hermes,
+    profiles_list,
 };
 mod thread_repo;
 pub use thread_repo::{thread_console, thread_console_control, thread_git, thread_git_change};

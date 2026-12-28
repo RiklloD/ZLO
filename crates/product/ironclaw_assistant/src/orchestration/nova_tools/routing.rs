@@ -674,6 +674,12 @@ fn reach_text(reach: &Reach) -> String {
                     line(g.review.as_deref().unwrap_or("profile default"), 60)
                 ));
             }
+            if let Some(cloud) = &start.cloud_offer {
+                said.push(format!(
+                    "{} is open to it once the person allows it in this profile's settings",
+                    line(cloud, 40)
+                ));
+            }
             if start.worktrees {
                 said.push("it can keep code in a worktree of its own".to_string());
             }

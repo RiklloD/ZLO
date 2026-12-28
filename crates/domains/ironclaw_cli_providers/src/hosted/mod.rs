@@ -1,10 +1,12 @@
 //! Subscription CLIs whose cloud paths require a terminal. One autonomous
 //! submission per thread. A provider receipt is never a completed turn.
-mod config;
-mod driver;
+pub(crate) mod config;
+pub(crate) mod driver;
+pub(crate) mod reader;
 mod terminal;
 #[cfg(test)]
 mod tests;
+pub(crate) mod trust;
 
 use async_trait::async_trait;
 use ironclaw_host_api::ids::ThreadId;
@@ -19,20 +21,20 @@ use tokio::sync::watch;
 use uuid::Uuid;
 
 use crate::bridge::CliBridge;
-use crate::codex_cloud::CloudConfigError;
+use crate::codex_cloud::config::Live;
 use crate::journal;
 use crate::session_import::files::private_dir;
 use crate::slot::{ReportGuard, Slots};
 use config::Settings;
 use driver::Job;
 
-#[derive(Clone, Copy)]
-pub(super) enum Provider {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum Provider {
     Claude,
     Antigravity,
 }
 impl Provider {
-    fn id(self) -> &'static str {
+    pub(crate) fn id(self) -> &'static str {
         match self {
             Self::Claude => "claude-cloud",
             Self::Antigravity => "antigravity-cloud",
@@ -60,17 +62,11 @@ pub(super) fn register(
             return;
         }
     };
-    match Hosted::load(
-        provider,
-        state,
-        worker,
-        Arc::downgrade(engine) as Weak<dyn TurnEventSink>,
-        bridge,
-    ) {
-        Ok(Some(runtime)) => {
+    let sink = Arc::downgrade(engine) as Weak<dyn TurnEventSink>;
+    match Hosted::new(provider, state, worker, sink, bridge) {
+        Ok(runtime) => {
             engine.register_runtime_if_absent(Arc::new(runtime));
         }
-        Ok(None) => {}
         Err(error) => tracing::warn!(provider=provider.id(),%error,"hosted runtime disabled"),
     }
 }
@@ -85,7 +81,8 @@ struct Hosted {
     provider: Provider,
     state: PathBuf,
     worker: PathBuf,
-    settings: Settings,
+    /// Nothing runs until the person allows it, and then at once.
+    settings: Live<Settings>,
     sink: Weak<dyn TurnEventSink>,
     // arch-exempt: optional_arc, headless engines have no gateway, plan #25
     bridge: Option<Arc<CliBridge>>,
@@ -107,28 +104,26 @@ fn session(thread: &ThreadRecord) -> Result<Uuid, RuntimeError> {
 }
 
 impl Hosted {
-    fn load(
+    fn new(
         provider: Provider,
         state: PathBuf,
         worker: PathBuf,
         sink: Weak<dyn TurnEventSink>,
         bridge: Option<Arc<CliBridge>>,
-    ) -> Result<Option<Self>, CloudConfigError> {
-        let Some(settings) = Settings::read(provider, &state)? else {
-            return Ok(None);
-        };
-        let id = RuntimeId::new(provider.id())
-            .map_err(|_| CloudConfigError::Invalid("invalid hosted runtime"))?;
-        Ok(Some(Self {
-            id,
+    ) -> Result<Self, ironclaw_orchestrator::error::OrchestratorError> {
+        let at = state.clone();
+        Ok(Self {
+            id: RuntimeId::new(provider.id())?,
             provider,
+            settings: Live::new(state.join("config.json"), move || {
+                Settings::read(provider, &at)
+            }),
             state,
             worker,
-            settings,
             sink,
             bridge,
             active: Slots::default(),
-        }))
+        })
     }
 
     fn transcript(&self, key: Uuid) -> PathBuf {
@@ -164,7 +159,11 @@ impl Hosted {
         if input.model.is_some() || input.effort.is_some() || thread.model.is_some() {
             return Err(reject("this cloud provider selects the model and effort"));
         }
-        let policy = &self.settings.garden;
+        let settings = self
+            .settings
+            .get()
+            .ok_or_else(|| reject("cloud runs are not allowed on this computer"))?;
+        let policy = &settings.garden;
         let root = input
             .profile
             .as_ref()
@@ -179,8 +178,7 @@ impl Hosted {
             .ok_or_else(|| {
                 reject("this owner, profile and folder are not configured for cloud execution")
             })?;
-        let target = self
-            .settings
+        let target = settings
             .target(self.provider, &self.state, root)
             .ok_or_else(|| reject("cloud destination unavailable"))?;
         let dir = self.state.join("sessions");
@@ -195,12 +193,12 @@ impl Hosted {
             ));
         }
         let remote_plans =
-            driver::check(&self.worker, self.provider, root, &self.settings.account).await?;
+            driver::check(&self.worker, self.provider, root, &settings.account).await?;
         Ok(Job {
             worker: self.worker.clone(),
             provider: self.provider,
             root: root.into(),
-            account: self.settings.account.clone(),
+            account: settings.account.clone(),
             remote_plans,
             target,
             ticket,
@@ -222,8 +220,11 @@ impl TurnRuntime for Hosted {
             host_files: false,
         }
     }
-    fn garden_policy(&self) -> Option<&GardenPolicy> {
-        Some(&self.settings.garden)
+    fn is_hosted(&self) -> bool {
+        true
+    }
+    fn garden_policy(&self) -> Option<Arc<GardenPolicy>> {
+        Some(Arc::clone(&self.settings.get()?.garden))
     }
     fn garden_local_provider(&self) -> Option<&str> {
         Some(match self.provider {
@@ -234,15 +235,14 @@ impl TurnRuntime for Hosted {
     fn garden_model(&self) -> CloudModel {
         CloudModel::Provider { configured: None }
     }
-    async fn garden_subscription(&self) -> Result<(), RuntimeError> {
-        driver::check(
-            &self.worker,
-            self.provider,
-            &self.state,
-            &self.settings.account,
-        )
-        .await
-        .map(drop)
+    async fn garden_subscription(&self) -> Result<bool, RuntimeError> {
+        let Some(settings) = self.settings.get() else {
+            return Ok(false);
+        };
+        let now = driver::signed_in(&self.worker, self.provider, &self.state)
+            .await
+            .map_err(RuntimeError::Rejected)?;
+        Ok(now.account == settings.account)
     }
     async fn create_thread(&self, _: CreateThread) -> Result<CreatedThread, RuntimeError> {
         Ok(CreatedThread {

@@ -209,8 +209,8 @@ struct Program(bool, Option<GardenPolicy>);
 
 #[async_trait]
 impl TurnRuntime for Program {
-    fn garden_policy(&self) -> Option<&GardenPolicy> {
-        self.1.as_ref()
+    fn garden_policy(&self) -> Option<std::sync::Arc<GardenPolicy>> {
+        self.1.clone().map(std::sync::Arc::new)
     }
     fn garden_local_provider(&self) -> Option<&str> {
         self.1.as_ref().map(|_| "acme")

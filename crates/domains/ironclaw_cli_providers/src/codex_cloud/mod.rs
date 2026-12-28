@@ -1,6 +1,6 @@
 //! Codex Cloud (`codex exec --cloud`, on the user's own ChatGPT plan) as
 //! an orchestrator runtime: the hosted lane the orchestrator may choose for
-//! new work of a garden profile. Off unless the host's own config maps
+//! new work of a garden profile. Idle unless the host's own config maps
 //! repositories to saved Cloud environments (`config.rs`); hidden from every
 //! picker (no catalog).
 //!
@@ -18,7 +18,7 @@
 //! Limits: a Stop is confirmed by Codex or reported as not confirmed; there
 //! is no steering; a restart loses sight of the run without ending it.
 
-mod account;
+pub(crate) mod account;
 pub(crate) mod config;
 mod record;
 mod run;
@@ -122,7 +122,7 @@ struct Prepared {
 pub struct CodexCloudRuntime {
     id: RuntimeId,
     config: Arc<CodexCloudConfig>,
-    settings: CodexCloudSettings,
+    settings: config::Live<CodexCloudSettings>,
     sink: Weak<dyn TurnEventSink>,
     // arch-exempt: optional_arc, a host without the gateway has no live view, plan #25
     bridge: Option<Arc<CliBridge>>,
@@ -150,10 +150,11 @@ impl CodexCloudRuntime {
     /// or approval from it.
     pub fn new(
         config: CodexCloudConfig,
-        settings: CodexCloudSettings,
         sink: Weak<dyn TurnEventSink>,
         bridge: Option<Arc<CliBridge>>,
     ) -> Result<Self, ironclaw_orchestrator::error::OrchestratorError> {
+        let file = config.state_dir.join("config.json");
+        let settings = config::Live::new(file.clone(), move || load_settings(&file));
         Ok(Self {
             id: RuntimeId::new(RUNTIME_ID)?,
             config: Arc::new(config),
@@ -195,7 +196,11 @@ impl CodexCloudRuntime {
             ));
         }
         let folder = input.profile.as_ref().and_then(|p| p.folder.as_deref());
-        let policy = self.settings.policy();
+        let settings = self
+            .settings
+            .get()
+            .ok_or_else(|| rejected("Codex Cloud is not allowed on this computer"))?;
+        let policy = settings.policy();
         let allowed = match (&thread.profile_id, folder) {
             (Some(profile), Some(folder)) => {
                 policy.owns(&thread.scope) && policy.allows(profile.as_str(), folder)
@@ -204,7 +209,7 @@ impl CodexCloudRuntime {
         };
         let mapped = folder
             .filter(|_| allowed)
-            .and_then(|folder| self.settings.environment_for(folder));
+            .and_then(|folder| settings.environment_for(folder));
         let Some((root, environment)) = mapped else {
             return Err(rejected(
                 "this profile and folder are not set up for Codex Cloud on this computer",
@@ -480,8 +485,12 @@ impl TurnRuntime for CodexCloudRuntime {
         }
     }
 
-    fn garden_policy(&self) -> Option<&GardenPolicy> {
-        Some(self.settings.policy())
+    fn is_hosted(&self) -> bool {
+        true
+    }
+
+    fn garden_policy(&self) -> Option<Arc<GardenPolicy>> {
+        Some(Arc::clone(self.settings.get()?.policy()))
     }
 
     fn garden_local_provider(&self) -> Option<&str> {
@@ -490,10 +499,10 @@ impl TurnRuntime for CodexCloudRuntime {
 
     /// The sign-in is a ChatGPT subscription, so the garden's work, here or
     /// on Cloud, is never billed as API use.
-    async fn garden_subscription(&self) -> Result<(), RuntimeError> {
+    async fn garden_subscription(&self) -> Result<bool, RuntimeError> {
         account::signed_in(&self.config.login_file())
             .await
-            .map(drop)
+            .map(|_| true)
     }
 
     async fn create_thread(&self, request: CreateThread) -> Result<CreatedThread, RuntimeError> {

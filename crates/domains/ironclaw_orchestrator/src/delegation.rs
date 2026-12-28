@@ -187,7 +187,7 @@ impl Engine {
         let read = self
             .all_runtimes()
             .into_iter()
-            .filter(|runtime| runtime.garden_policy().is_none())
+            .filter(|runtime| !runtime.is_hosted())
             .map(|runtime| async move {
                 let list = runtime.catalog(scope).await;
                 (runtime, list)
@@ -890,7 +890,7 @@ impl Engine {
                 unattended: false,
             })
             .await?;
-        let brief = if runtime.garden_policy().is_some() {
+        let brief = if runtime.is_hosted() {
             task.prompt.clone()
         } else {
             self.brief(

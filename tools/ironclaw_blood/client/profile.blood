@@ -140,6 +140,47 @@ pub struct HermesImportResponse {
     pub skipped: Vec<ProfileImportSkipped>
 }
 
+/// The cloud of a profile's own provider.
+@derive(std.Json, std.Eq, std.Show)
+pub struct ProfileCloudRoute { pub id: str, pub name: str }
+
+/// Where in that cloud, when only the person can say.
+@derive(std.Json, std.Eq, std.Show)
+pub struct ProfileCloudDestination {
+    pub label: str
+    /// The one in use, or a guess to start from.
+    pub value: str = ""
+    pub hint: str = ""
+}
+
+/// Whether a profile's work may run in its provider's cloud when the computer is short of room.
+/// The person's permission, kept on that computer; no setting of the profile.
+@derive(std.Json, std.Eq, std.Show)
+pub struct ProfileCloud {
+    pub profile_id: str
+    /// Nothing: its provider has no cloud.
+    pub cloud: Option<ProfileCloudRoute> = .None
+    pub folder: Option<str> = .None
+    pub allowed: bool = false
+    /// Why nothing goes there now. With `allowed` it is paused.
+    pub blocked: Option<str> = .None
+    /// What allowing it means, a sentence each.
+    pub terms: Vec<str> = []
+    pub destination: Option<ProfileCloudDestination> = .None
+}
+
+@derive(std.Json, std.Eq)
+pub struct ProfileCloudList { pub profiles: Vec<ProfileCloud> = [] }
+
+/// The person's answer. Allowing names the cloud and folder they were shown.
+@derive(std.Json, std.Eq, std.Show)
+pub struct ProfileCloudAnswer {
+    pub allow: bool
+    @std.Json(omit_empty: true) pub cloud: Option<str> = .None
+    @std.Json(omit_empty: true) pub folder: Option<str> = .None
+    @std.Json(omit_empty: true) pub destination: Option<str> = .None
+}
+
 // --- the calls ---
 
 priv fn path_of(profile_id: str) -> str { "${zlo.client.V2}/profiles/${zlo.client.seg(profile_id)}" }
@@ -187,6 +228,17 @@ pub fn create_new(c: zlo.client.Client, profile_id: str, settings: ProfileSettin
 pub fn update(c: zlo.client.Client, profile_id: str, settings: ProfileSettings) -> ProfileInfo
     needs { zlo.client.Wire } fails { zlo.client.Failure } {
     zlo.client.post_document(c, path_of(profile_id), settings)?
+}
+
+/// How every profile stands with its provider's cloud. An engine from before it answers 404, and
+/// one that is not the person's own to run answers 403.
+pub fn clouds(c: zlo.client.Client) -> ProfileCloudList needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    zlo.client.get_document(c, "${zlo.client.V2}/profiles/cloud/status")?
+}
+
+pub fn set_cloud(c: zlo.client.Client, profile_id: str, answer: ProfileCloudAnswer) -> ProfileCloud
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    zlo.client.post_document(c, "${path_of(profile_id)}/cloud", answer)?
 }
 
 /// Archives the profile; its threads keep it.

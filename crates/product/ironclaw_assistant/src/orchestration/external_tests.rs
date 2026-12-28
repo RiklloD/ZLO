@@ -1415,14 +1415,14 @@ async fn garden_admits_a_cloud_review_once_and_protects_local_mentions() {
         fn id(&self) -> RuntimeId {
             RuntimeId::new("hosted").unwrap()
         }
-        fn garden_policy(&self) -> Option<&GardenPolicy> {
-            Some(&self.policy)
+        fn garden_policy(&self) -> Option<Arc<GardenPolicy>> {
+            Some(Arc::new(self.policy.clone()))
         }
         fn garden_local_provider(&self) -> Option<&str> {
             Some("claude-cli")
         }
-        async fn garden_subscription(&self) -> Result<(), RuntimeError> {
-            Ok(())
+        async fn garden_subscription(&self) -> Result<bool, RuntimeError> {
+            Ok(true)
         }
         fn capabilities(&self) -> RuntimeCapabilities {
             RuntimeCapabilities::default()
