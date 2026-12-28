@@ -6,12 +6,14 @@
 //!   `claude` is found in a folder (`claude.exe`, `claude.cmd` on Windows).
 //! - [`shell`]: the POSIX shell that runs a script line.
 //! - [`stop`]: asking a ZLO process to stop in an orderly way.
+//! - [`battery`]: whether the computer has one.
 //! - [`file`]: which file a path names now, and opening files only the
 //!   current user can read.
 //!
 //! It holds mechanism only. What to start, which folders to search and when
 //! to end a group belong to the callers.
 
+pub mod battery;
 pub mod file;
 #[cfg(windows)]
 pub mod machine;

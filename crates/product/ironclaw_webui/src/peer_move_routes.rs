@@ -132,7 +132,7 @@ pub(crate) fn routes() -> (Router<Arc<PeerRouteConfig>>, Vec<IngressRouteDescrip
 }
 
 /// The environment the device `grant` was paired from, as it said then.
-async fn paired_environment(
+pub(crate) async fn paired_environment(
     state: &PeerRouteConfig,
     grant: &DeviceGrant,
 ) -> Result<Option<String>, Response> {
@@ -140,7 +140,7 @@ async fn paired_environment(
         return Ok(None);
     };
     let devices = access.list_devices(None).await.map_err(|e| {
-        tracing::debug!(error = %e, "thread arrival: device list unavailable");
+        tracing::debug!(error = %e, "peer route: device list unavailable");
         error(
             StatusCode::SERVICE_UNAVAILABLE,
             "unavailable",

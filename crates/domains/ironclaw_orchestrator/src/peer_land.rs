@@ -162,6 +162,7 @@ impl Engine {
             caller_key: crate::peer::caller_key(&task.parent_thread),
             origin_label: String::new(),
             unattended: Some(record.unattended),
+            devices: None,
         };
         // A link set to ask first: the work waits for the person's word.
         if work["apply"] == "ask" {
@@ -200,6 +201,7 @@ impl Engine {
             caller_key: crate::peer::caller_key(&task.parent_thread),
             origin_label: String::new(),
             unattended: Some(record.unattended),
+            devices: None,
         };
         let landed = self.land(&peers, &record, request, &json!({})).await;
         let applied = matches!(landed, Landed::Applied { .. });

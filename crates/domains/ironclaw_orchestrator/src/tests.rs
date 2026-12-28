@@ -382,6 +382,7 @@ async fn task_status(engine: &Engine, id: &str) -> TaskStatus {
 mod delegation_and_queue;
 mod games;
 mod garden_lanes;
+pub(crate) mod nova_elsewhere;
 mod nova_turns;
 mod profile_reach;
 mod providers_and_worktrees;

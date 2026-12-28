@@ -27,6 +27,7 @@ use ironclaw_orchestrator::model::{
     Author, QueueItemId, TaskId, ThreadRecord, ThreadScope, TransferDelivery,
 };
 use ironclaw_product_contracts::descriptors::EmptyProductCommandInput;
+use ironclaw_product_contracts::device_roles::DEVICE_ROLES_VIEW_ID;
 use ironclaw_product_contracts::inbound_requests::{
     AnchoredPart, ProductCancelRunRequest, ProductCreateThreadRequest, ProductGateResolution,
     ProductResolveGateRequest, ProductSubmitTurnRequest, anchored_parts,
@@ -71,6 +72,8 @@ mod offload;
 mod outgoing;
 mod timeline;
 mod uploads;
+
+pub(in crate::orchestration) use moves::refusal;
 
 use outgoing::Outgoing;
 
@@ -1024,7 +1027,9 @@ impl OrchestratedProductSurface {
             }
             v if v == MISSION_MAP_VIEW_ID
                 || v == MISSION_ATTENTION_VIEW_ID
-                || v == MISSION_LEDGER_VIEW_ID =>
+                || v == MISSION_LEDGER_VIEW_ID
+                || v == DEVICE_ROLES_VIEW_ID
+                || v == super::devices::NAMED_VIEW_ID =>
             {
                 let out = super::mission::dispatch_query(
                     engine,
@@ -1215,6 +1220,7 @@ impl ProductSurface for OrchestratedProductSurface {
                         .refuse_moved(&id)
                         .await
                         .map_err(moves::refusal)?;
+                    soft("Nova's one chat", self.engine.person_spoke_on(&id).await);
                     let uploaded = self.resolve_uploads(&scope, &id, &mut body).await?;
                     soft(
                         "register thread",

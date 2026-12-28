@@ -10,13 +10,16 @@ use std::time::Duration;
 
 use ironclaw_host_api::ids::ThreadId;
 use ironclaw_orchestrator::engine::Engine;
+use ironclaw_orchestrator::error::OrchestratorError;
 use ironclaw_orchestrator::model::{Millis, now_ms};
+use ironclaw_orchestrator::rules::RuleRecord;
 use ironclaw_product_contracts::environment_access::PeerLinkAccess;
 use serde::de::DeserializeOwned;
+use serde_json::Value;
 use tokio::sync::OnceCell;
 
-use super::desk::{Found, NovaState, ProjectView, holds, projects};
-use super::garden::read_state;
+use super::desk::{Found, NovaOp, NovaState, ProjectView, holds, projects};
+use super::garden::{Refusal, ask_there, read_state};
 use super::words::names_thread;
 
 /// Where the maps are kept over a restart (`Store::meta`): written when one
@@ -146,8 +149,39 @@ fn settled(mut state: Box<NovaState>) -> Box<NovaState> {
     state
 }
 
-/// Look at every linked computer that lets Nova see its work, and keep it.
+/// Give a linked computer what was said here and it does not have. It cannot
+/// read it here itself: only the computer Nova runs on looks at others.
+async fn hand_rules(engine: &Engine, environment_id: &str, theirs: &[RuleRecord]) {
+    let handed = async {
+        let mut ours = Vec::new();
+        for owner in engine.store().profile_owners().await? {
+            ours.extend(engine.store().all_rules(&owner).await?);
+        }
+        ours.retain(|rule| !theirs.contains(rule));
+        if ours.is_empty() {
+            return Ok(());
+        }
+        let thread = ThreadId::new("mission-control").map_err(OrchestratorError::from)?;
+        let op = NovaOp::Rules { rules: ours };
+        ask_there::<Value>(engine, &thread, environment_id, op).await?;
+        Ok::<_, Refusal>(())
+    };
+    if let Err(refusal) = handed.await {
+        tracing::debug!(why = %refusal.message, "words that hold were not handed over");
+    }
+}
+
+/// Look at every linked computer that lets Nova see its work, and keep it:
+/// where she runs, and nowhere else.
 pub(super) async fn look_around(engine: &Arc<Engine>, memory: &Memory) {
+    match engine.devices().await {
+        Ok(devices) if devices.as_ref().is_none_or(|d| d.nova_lives_here()) => {}
+        Ok(_) => return,
+        Err(error) => {
+            tracing::debug!(%error, "whether Nova runs here is not known");
+            return;
+        }
+    }
     let links = match engine.usable_links().await {
         Ok(links) => links,
         Err(error) => {
@@ -169,8 +203,13 @@ pub(super) async fn look_around(engine: &Arc<Engine>, memory: &Memory) {
             match tokio::time::timeout(LOOK_WAIT, read).await {
                 Ok(Ok(mut state)) => {
                     let rules = std::mem::take(&mut state.rules);
-                    if let Err(error) = engine.store().merge_rules(rules).await {
+                    let keeps_roles = state.map.devices.is_some();
+                    if let Err(error) = engine.store().merge_rules(rules.clone()).await {
                         tracing::debug!(%error, "words of a linked computer not taken in");
+                    }
+                    // An older ZLO comes and reads them itself.
+                    if keeps_roles {
+                        hand_rules(engine, id, &rules).await;
                     }
                     memory.keep(id, settled(state));
                     true

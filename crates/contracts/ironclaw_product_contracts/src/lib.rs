@@ -48,6 +48,7 @@ pub mod config_sync;
 pub mod config_sync_engine;
 pub mod delivery;
 pub mod descriptors;
+pub mod device_roles;
 pub mod environment_access;
 pub mod error;
 pub mod extension_settings;

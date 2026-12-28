@@ -70,6 +70,7 @@ async fn leg(from: &Host, to: &Host, parts: bool, lost: &[usize]) -> Vec<ConfigS
                 domains: Vec::new(),
                 merge_back: false,
                 primary: None,
+                roles: None,
             };
             reports.push(to.service.apply(caller(), request).await.expect("apply"));
         }

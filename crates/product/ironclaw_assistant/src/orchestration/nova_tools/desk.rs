@@ -93,6 +93,12 @@ pub(super) enum NovaOp {
     Routines,
     /// One change to a routine (`super::routines`).
     Routine(super::routines::RoutineChange),
+    /// [`super::care::Decided`]: a computer she does not run on asks her
+    /// about a project there that she looks after. The one request that goes
+    /// to her instead of coming from her.
+    Decide { prompt: String },
+    /// What the person said holds, from the computer she runs on.
+    Rules { rules: Vec<RuleRecord> },
     /// Show something on the person's screen from this computer's map.
     Present { directive: MissionPresentDirective },
 }
@@ -119,6 +125,8 @@ impl NovaOp {
             | Self::Search(_)
             | Self::Reach { .. }
             | Self::Routines
+            | Self::Decide { .. }
+            | Self::Rules { .. }
             | Self::Start { .. } => true,
             // Words kept for later are words sent, and a start is a start. A
             // document or a change opens when the person asks to see it, and a
@@ -593,6 +601,11 @@ impl<'a> Call<'a> {
             NovaOp::Tidy(tidy) => encode(self.tidy(tidy).await?),
             NovaOp::Routines => self.routines().await,
             NovaOp::Routine(change) => self.change_routine(change).await,
+            NovaOp::Decide { prompt } => encode(self.decide(prompt).await?),
+            NovaOp::Rules { rules } => {
+                self.engine.store().merge_rules(rules).await?;
+                encode(json!({}))
+            }
             NovaOp::Present { directive } => {
                 self.invoke("Showing it", MISSION_PRESENT_COMMAND_ID, directive)
                     .await

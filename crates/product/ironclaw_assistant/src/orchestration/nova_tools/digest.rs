@@ -359,6 +359,8 @@ impl Page<'_> {
 
     fn write_computers(&self, out: &mut String) {
         out.push_str("\nCOMPUTERS\n");
+        let here = self.computers.iter().find(|c| c.is_here());
+        let shell = here.and_then(|c| c.devices()?.roles.shell.as_ref());
         for computer in self.computers {
             let mut said: Vec<String> = Vec::new();
             match &computer.view {
@@ -388,7 +390,10 @@ impl Page<'_> {
                 }
                 View::Unseen(why) => said.push((*why).to_string()),
             }
-            let here = if computer.is_here() { ", this one" } else { "" };
+            let mut here = String::from(if computer.is_here() { ", this one" } else { "" });
+            if shell.is_some_and(|shell| computer.is(shell.as_str())) {
+                here.push_str(", the one the person works from");
+            }
             out.push_str(&format!(
                 "- {}{here}: {}\n",
                 line(&computer.label, 40),
@@ -447,7 +452,7 @@ impl Page<'_> {
             }
             Some(text)
         };
-        self.computers.iter().find_map(known)
+        super::routing::where_they_were(self.computers, place).find_map(known)
     }
 
     /// The work of a computer that is away, apart from what is so now.

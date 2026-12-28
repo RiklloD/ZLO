@@ -188,6 +188,21 @@ async fn peer_tool(
     if !tool.starts_with("t3_") || tool.len() > 64 {
         return not_found();
     }
+    // Whose request it is decides whether it is answered: a link speaks for
+    // the computer it was paired from, not for another one.
+    if let Some(sender) = &request.devices {
+        match crate::peer_move_routes::paired_environment(&state, &device).await {
+            Err(response) => return response,
+            Ok(Some(paired)) if paired != sender.here.as_str() => {
+                return error(
+                    StatusCode::FORBIDDEN,
+                    "peer_refused",
+                    "The request names a different computer than this link.",
+                );
+            }
+            Ok(_) => {}
+        }
+    }
     let caller = PeerCaller {
         device_id: device.device_id.clone(),
         label: device.label.clone(),
@@ -198,6 +213,7 @@ async fn peer_tool(
         // did, or when the sender did not say (a peer that predates the
         // mark): fail closed.
         unattended: request.reads_unattended(),
+        devices: request.devices,
     };
     let answer = Json(tools.call_peer_tool(caller, &tool, request.input).await).into_response();
     with_expiry(answer, &device)
@@ -350,6 +366,7 @@ async fn link_task_call(
         caller_key: "operator".to_string(),
         origin_label,
         unattended: Some(false),
+        devices: None,
     };
     let answer = links
         .call_tool(environment_id, "t3_task", request)

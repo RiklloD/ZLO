@@ -199,7 +199,8 @@ fn push_bounded<T>(list: &mut VecDeque<T>, one: T, most: usize) {
 
 #[derive(Debug, Clone)]
 struct RawMissionHint {
-    tenant_id: TenantId,
+    /// `None`: whoever listens on this computer.
+    tenant_id: Option<TenantId>,
     user_id: Option<UserId>,
     revision: u64,
     kind: MissionHintKind,
@@ -211,7 +212,8 @@ struct RawMissionHint {
 
 impl RawMissionHint {
     fn matches(&self, caller: &ProductSurfaceCaller) -> bool {
-        if self.tenant_id != caller.tenant_id {
+        let tenant = self.tenant_id.as_ref();
+        if tenant.is_some_and(|tenant| *tenant != caller.tenant_id) {
             return false;
         }
         self.user_id
@@ -270,7 +272,7 @@ impl MissionHintBus {
         let who = (caller.tenant_id.clone(), caller.user_id.clone());
         let mut places = self.places.lock().unwrap_or_else(PoisonError::into_inner);
         let named = place.profile_id.is_some() || place.thread_id.is_some();
-        let ids = [&place.profile_id, &place.thread_id];
+        let ids = [&place.profile_id, &place.thread_id, &place.computer];
         let fits = ids.into_iter().flatten().all(|id| id.len() <= MAX_ID_BYTES);
         if !named || !fits {
             places.remove(&who);
@@ -349,11 +351,28 @@ impl MissionHintBus {
     ) -> u64 {
         let revision = self.next_revision();
         self.send_raw(RawMissionHint {
-            tenant_id,
+            tenant_id: Some(tenant_id),
             user_id,
             revision,
             kind,
             thread_id,
+            live_verb: None,
+            present: None,
+            app_settings: None,
+        });
+        revision
+    }
+
+    /// Something of the whole computer changed: what `kind` names is read
+    /// anew by every app on it. Says nothing of anybody's work.
+    pub fn notify_everybody(&self, kind: MissionHintKind) -> u64 {
+        let revision = self.next_revision();
+        self.send_raw(RawMissionHint {
+            tenant_id: None,
+            user_id: None,
+            revision,
+            kind,
+            thread_id: None,
             live_verb: None,
             present: None,
             app_settings: None,
@@ -553,7 +572,7 @@ impl MissionHintBus {
         };
         let revision = self.next_revision();
         self.send_raw(RawMissionHint {
-            tenant_id,
+            tenant_id: Some(tenant_id),
             user_id,
             revision,
             kind: MissionHintKind::Activity,
@@ -572,7 +591,7 @@ impl MissionHintBus {
     /// activity without a thread it is nothing to an app that cannot answer.
     pub(crate) fn notify_app_settings(&self, caller: &ProductSurfaceCaller, ask: AppSettingsAsk) {
         self.send_raw(RawMissionHint {
-            tenant_id: caller.tenant_id.clone(),
+            tenant_id: Some(caller.tenant_id.clone()),
             user_id: Some(caller.user_id.clone()),
             revision: self.next_revision(),
             kind: MissionHintKind::Activity,
@@ -591,7 +610,7 @@ impl MissionHintBus {
     ) -> u64 {
         let revision = self.next_revision();
         self.send_raw(RawMissionHint {
-            tenant_id: caller.tenant_id.clone(),
+            tenant_id: Some(caller.tenant_id.clone()),
             user_id: Some(caller.user_id.clone()),
             revision,
             kind: MissionHintKind::Present,
@@ -1089,6 +1108,7 @@ mod tests {
             ProductSurfaceCaller::new(tenant, user, None, None)
         };
         let at = |id: &str| GardenPlace {
+            computer: None,
             profile_id: None,
             thread_id: Some(id.into()),
         };

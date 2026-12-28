@@ -14,11 +14,13 @@ use ironclaw_assistant::config_sync::ConfigSyncService;
 use ironclaw_assistant::config_sync::config::ConfigDomainHandler;
 use ironclaw_assistant::config_sync::notes::{SettingsNotes, SyncNotes};
 use ironclaw_assistant::config_sync::prompts::PromptsDomainHandler;
+use ironclaw_assistant::device_roles::DeviceRolesStore;
 use ironclaw_host_api::ids::{TenantId, UserId};
 use ironclaw_product_contracts::config_sync::{
     ConfigSyncApplyRequest, ConfigSyncDomain, ConfigSyncDomainPayload, ConfigSyncExportRequest,
     DomainApplyStatus,
 };
+use ironclaw_product_contracts::device_roles::{DeviceRoles, DeviceRolesService};
 use ironclaw_product_contracts::environment_access::{
     DeviceGrant, DeviceId, DeviceList, EnvironmentAccessError, EnvironmentAccessService,
     EnvironmentId, EnvironmentIdentity, PairClient, PairedDevice, PairingCodeIssued,
@@ -186,6 +188,7 @@ async fn a_snapshot_from_one_host_lands_on_the_other_and_keeps_its_local_section
                 domains: Vec::new(),
                 merge_back: false,
                 primary: None,
+                roles: None,
             },
         )
         .await
@@ -234,6 +237,7 @@ async fn a_snapshot_from_one_host_lands_on_the_other_and_keeps_its_local_section
                 domains: Vec::new(),
                 merge_back: false,
                 primary: None,
+                roles: None,
             },
         )
         .await
@@ -327,6 +331,7 @@ async fn the_default_model_and_formerly_portable_sections_stay_on_each_computer(
                 domains: Vec::new(),
                 merge_back: false,
                 primary: None,
+                roles: None,
             },
         )
         .await
@@ -396,6 +401,7 @@ async fn only_the_asked_domains_are_applied() {
                 domains: vec![ConfigSyncDomain::Prompts],
                 merge_back: false,
                 primary: None,
+                roles: None,
             },
         )
         .await
@@ -573,6 +579,7 @@ async fn profiles_and_settings_take_the_later_edit_and_keep_what_only_one_side_h
                 domains: Vec::new(),
                 merge_back: false,
                 primary: None,
+                roles: None,
             },
         )
         .await
@@ -610,6 +617,7 @@ async fn profiles_and_settings_take_the_later_edit_and_keep_what_only_one_side_h
                 domains: Vec::new(),
                 merge_back: false,
                 primary: None,
+                roles: None,
             },
         )
         .await
@@ -892,4 +900,83 @@ async fn a_clone_arrives_whole() {
     assert_eq!(read(&there.join("main.rs")), "fn main() {}");
     assert!(there.join(".git/HEAD").exists());
     assert!(!there.join("scratch.txt").exists(), "cloned, not copied");
+}
+
+/// The roles of the computers travel beside the settings: the later term is
+/// kept, and with it, in the same record, whether Nova's one chat is here.
+#[tokio::test]
+async fn roles_are_kept_by_term_and_carried_with_the_manifest() {
+    let id = |raw: &str| EnvironmentId::new(raw).expect("id");
+    let with_roles = |raw: &'static str| {
+        let mut host = host(raw, "", "");
+        let roles = Arc::new(DeviceRolesStore::new(
+            host.notes.clone(),
+            Arc::new(Identity(raw)),
+        ));
+        host.service = ConfigSyncService::new(Arc::new(Identity(raw)), "", "", host.notes.clone())
+            .with_device_roles(roles.clone());
+        (host, roles)
+    };
+    let held = async |host: &Host| {
+        let manifest = host.service.manifest(caller(), false).await;
+        manifest.expect("manifest").roles
+    };
+    let ((mac, on_mac), (boxed, on_box)) = (with_roles(MAC), with_roles(BOX));
+    assert_eq!(held(&mac).await, Some(DeviceRoles::default()));
+    assert_eq!(held(&host(MAC, "", "")).await, None, "a host without them");
+    let mut heard = on_box.changes();
+
+    // The first choice: Nova goes on where she was, on the Mac.
+    let first = DeviceRoles::default().next(Some(id(MAC)), None, 900);
+    assert!(on_mac.offer(&first).await.expect("offer").taken);
+    assert!(
+        on_mac.offer(&first).await.expect("again").taken,
+        "it is the one held"
+    );
+    let apply = async |host: &Host, roles: &DeviceRoles| {
+        let request = ConfigSyncApplyRequest {
+            snapshot: mac
+                .service
+                .export(caller(), ConfigSyncExportRequest::default())
+                .await
+                .expect("export"),
+            domains: Vec::new(),
+            merge_back: false,
+            primary: None,
+            roles: Some(roles.clone()),
+        };
+        host.service.apply(caller(), request).await.map(|_| ())
+    };
+    apply(&boxed, &first).await.expect("apply");
+    assert_eq!(held(&boxed).await, Some(first.clone()));
+    assert!(
+        heard.has_changed().expect("open"),
+        "whoever follows it is told"
+    );
+    assert_eq!(heard.borrow_and_update().term, 1);
+    assert!(on_mac.has_novas_chat().await.expect("chat"));
+    assert!(!on_box.has_novas_chat().await.expect("chat"));
+
+    // She moves to the box, whose clock is behind: her chat is still here.
+    let moved = first.next(Some(id(BOX)), Some(id(MAC)), 100);
+    assert!(on_box.offer(&moved).await.expect("offer").taken);
+    apply(&boxed, &first)
+        .await
+        .expect("an older one is no error");
+    assert_eq!(held(&boxed).await, Some(moved.clone()));
+    let refused = on_box.offer(&first).await.expect("offer");
+    assert!(!refused.taken);
+    assert_eq!(refused.devices.roles, moved);
+    assert!(refused.devices.nova_lives_here());
+    apply(&mac, &moved).await.expect("apply");
+    assert!(
+        on_mac.has_novas_chat().await.expect("chat"),
+        "until it is carried"
+    );
+    assert!(
+        !on_box.has_novas_chat().await.expect("chat"),
+        "until it arrives"
+    );
+    let nonsense = DeviceRoles::default();
+    assert!(apply(&mac, &nonsense).await.is_err());
 }

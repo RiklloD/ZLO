@@ -153,6 +153,9 @@ impl RuntimeModule for ConfigSyncModule {
                 )))
                 .with_handler(Arc::new(ProfilesDomainHandler::new(Arc::clone(engine))))
                 .with_handler(Arc::new(ProfileFilesDomainHandler::new(Arc::clone(engine))));
+            if let Some(roles) = engine.device_roles() {
+                service = service.with_device_roles(roles);
+            }
         }
         if let Some((storage_root, prompt_path)) = runtime.system_prompt_paths.clone() {
             service = service.with_handler(Arc::new(PromptsDomainHandler::new(

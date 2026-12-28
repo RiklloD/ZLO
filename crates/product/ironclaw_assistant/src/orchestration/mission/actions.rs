@@ -11,6 +11,9 @@ use ironclaw_orchestrator::profiles::ProfileOwner;
 use ironclaw_product_contracts::app_settings::{
     APP_SETTINGS_ANSWER_COMMAND_ID, APP_SETTINGS_ASK_COMMAND_ID, AppSettingsRequest,
 };
+use ironclaw_product_contracts::device_roles::{
+    DEVICE_ROLES_OFFER_COMMAND_ID, DEVICE_ROLES_VIEW_ID, DeviceRoles,
+};
 use ironclaw_product_contracts::inbound_requests::ProductSubmitTurnRequest;
 use ironclaw_product_contracts::inbox::InboxAction;
 use ironclaw_product_contracts::mission::*;
@@ -25,6 +28,7 @@ use ironclaw_product_contracts::surface::{
 
 use super::super::ahead;
 use super::super::cli_attachments::take_local;
+use super::super::devices;
 use super::super::outcomes::{in_words, read_ask_and_final_answer};
 use super::super::profiles::ProfileHome;
 use super::super::surface::scope_of;
@@ -451,6 +455,10 @@ pub(in crate::orchestration) async fn ensure_nova_thread(
     engine: &Engine,
     caller: &ProductSurfaceCaller,
 ) -> Result<MissionNovaThreadResponse, ProductSurfaceError> {
+    engine
+        .refuse_nova_elsewhere()
+        .await
+        .map_err(map_orch_error)?;
     let owner = ProfileOwner::from(&scope_of(caller));
     engine
         .store()
@@ -645,6 +653,10 @@ pub(in crate::orchestration) async fn dispatch_query(
             let req: MissionLedgerRequest = decode_mission_input(input)?;
             encode_mission_output(super::mission_ledger(engine, caller, req).await?)?
         }
+        DEVICE_ROLES_VIEW_ID => encode_mission_output(devices::read(engine).await?)?,
+        devices::NAMED_VIEW_ID => {
+            encode_mission_output(devices::named(engine).await.map_err(map_orch_error)?)?
+        }
         _ => return Ok(None),
     }))
 }
@@ -695,6 +707,13 @@ pub(in crate::orchestration) async fn dispatch_command(
                 mission_hints.notify_kind(tenant, Some(user), MissionHintKind::Structure, None);
             }
             encode_mission_output(MissionAck::default())?
+        }
+        DEVICE_ROLES_OFFER_COMMAND_ID => {
+            let offered: DeviceRoles = decode_mission_input(input)?;
+            encode_mission_output(devices::offer(engine, caller, &offered).await?)?
+        }
+        devices::ASSIGN_COMMAND_ID => {
+            devices::assign(engine, caller, &decode_mission_input(input)?).await?
         }
         MISSION_NOVA_THREAD_COMMAND_ID => {
             let req: MissionNovaThreadRequest = decode_mission_input(input)?;

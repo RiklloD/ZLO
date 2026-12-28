@@ -114,6 +114,8 @@ pub const WEBUI_V2_ROUTE_OPERATOR_LIST_CONFIG: &str = "webui.v2.operator.list_co
 pub const WEBUI_V2_ROUTE_OPERATOR_GET_CONFIG_KEY: &str = "webui.v2.operator.get_config_key";
 pub const WEBUI_V2_ROUTE_OPERATOR_SET_CONFIG_KEY: &str = "webui.v2.operator.set_config_key";
 pub const WEBUI_V2_ROUTE_OPERATOR_VALIDATE_CONFIG: &str = "webui.v2.operator.validate_config";
+pub const WEBUI_V2_ROUTE_OPERATOR_DEVICE_ROLES: &str = "webui.v2.operator.device_roles";
+pub const WEBUI_V2_ROUTE_OPERATOR_DEVICE_ROLES_OFFER: &str = "webui.v2.operator.device_roles_offer";
 pub const WEBUI_V2_ROUTE_OPERATOR_CONFIG_SYNC_MANIFEST: &str =
     "webui.v2.operator.config_sync_manifest";
 pub const WEBUI_V2_ROUTE_OPERATOR_CONFIG_SYNC_EXPORT: &str = "webui.v2.operator.config_sync_export";
@@ -527,6 +529,7 @@ pub const WEBUI_V2_PATTERN_START_CODEX_LOGIN: &str = "/api/webchat/v2/llm/codex/
 pub const WEBUI_V2_PATTERN_OPERATOR_SETUP: &str = "/api/webchat/v2/operator/setup";
 pub const WEBUI_V2_PATTERN_OPERATOR_CONFIG: &str = "/api/webchat/v2/operator/config";
 pub const WEBUI_V2_PATTERN_OPERATOR_CONFIG_KEY: &str = "/api/webchat/v2/operator/config/{key}";
+pub const WEBUI_V2_PATTERN_OPERATOR_DEVICE_ROLES: &str = "/api/webchat/v2/operator/devices/roles";
 pub const WEBUI_V2_PATTERN_OPERATOR_CONFIG_SYNC_MANIFEST: &str =
     "/api/webchat/v2/operator/config-sync/manifest";
 pub const WEBUI_V2_PATTERN_OPERATOR_CONFIG_SYNC_EXPORT: &str =
@@ -1531,6 +1534,17 @@ pub fn webui_v2_routes_with_artifact_flags(
             16,
         ),
         projection_read_route(
+            WEBUI_V2_ROUTE_OPERATOR_DEVICE_ROLES,
+            NetworkMethod::Get,
+            WEBUI_V2_PATTERN_OPERATOR_DEVICE_ROLES,
+        ),
+        mutation_route(
+            WEBUI_V2_ROUTE_OPERATOR_DEVICE_ROLES_OFFER,
+            NetworkMethod::Post,
+            WEBUI_V2_PATTERN_OPERATOR_DEVICE_ROLES,
+            16,
+        ),
+        projection_read_route(
             WEBUI_V2_ROUTE_OPERATOR_CONFIG_SYNC_MANIFEST,
             NetworkMethod::Get,
             WEBUI_V2_PATTERN_OPERATOR_CONFIG_SYNC_MANIFEST,
@@ -1788,6 +1802,8 @@ pub fn is_webui_v2_operator_webui_config_route_id(route_id: &str) -> bool {
             | WEBUI_V2_ROUTE_SERVICE_KEY_SET
             | WEBUI_V2_ROUTE_SERVICE_KEY_IMPORT
             | WEBUI_V2_ROUTE_SERVICE_KEY_REMOVE
+            | WEBUI_V2_ROUTE_OPERATOR_DEVICE_ROLES
+            | WEBUI_V2_ROUTE_OPERATOR_DEVICE_ROLES_OFFER
             | WEBUI_V2_ROUTE_OPERATOR_CONFIG_SYNC_MANIFEST
             | WEBUI_V2_ROUTE_OPERATOR_CONFIG_SYNC_EXPORT
             | WEBUI_V2_ROUTE_OPERATOR_CONFIG_SYNC_APPLY

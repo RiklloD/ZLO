@@ -97,6 +97,7 @@ impl PeerLinkService for Loopback {
             access: PeerLinkAccess::Full.min(wire.mode_limit),
             caller_key: wire.caller_key.clone(),
             unattended: wire.reads_unattended(),
+            devices: None,
         };
         Ok(self.receiver.call_peer_tool(caller, tool, wire.input).await)
     }

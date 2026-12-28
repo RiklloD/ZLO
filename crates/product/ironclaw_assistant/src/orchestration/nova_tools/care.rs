@@ -13,6 +13,9 @@
 //! - Her words go into the thread's queue as an agent's, under her name. They
 //!   never lift a Stop, and never count as the person's own.
 //! - What she decided is dropped when the person wrote meanwhile.
+//! - She decides on the computer she runs on alone. Elsewhere the question is
+//!   built here, where the project is, put to that one ([`her_word`]), and
+//!   her answer carried out here. While it is away nothing is decided.
 //! - A profile kept from Nova, or managed by hand, is never looked after.
 
 use std::sync::{Arc, Mutex as StdMutex, PoisonError, Weak};
@@ -38,11 +41,11 @@ use ironclaw_product_contracts::task_models::{
     BackgroundTask, TASK_COMPLETE_COMMAND_ID, TaskCompletionRequest, TaskCompletionResult,
     TaskModelChoice, TaskRoute,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::sync::Notify;
 
-use super::desk::{Call, Result, projects};
+use super::desk::{Call, NovaOp, Result, projects};
 use super::words::{changed_code, line, quote};
 use crate::mission_hints::MissionHintBus;
 use crate::orchestration::runtime::IRONCLAW_RUNTIME_ID;
@@ -71,6 +74,10 @@ const UNHEARD: Millis = 10 * 60_000;
 /// Between tries when no model answered, and how many there are.
 const RETRY: Millis = 60_000;
 const TRIES: usize = 4;
+/// While the computer she runs on does not answer, unless it is heard from.
+const AWAY: Millis = 5 * 60_000;
+/// The longest question another computer may put to her.
+const PROMPT_MAX: usize = 128 * 1024;
 /// Things she tells or answers before the person has to look at it.
 const STEPS_MAX: usize = 30;
 /// A plan of the person's is no longer than this; an answer's end says most.
@@ -93,6 +100,8 @@ pub(in crate::orchestration) struct Keeper {
     wake: Arc<Notify>,
     /// Tries that found no model, by thread and what it stopped at.
     failed: StdMutex<Vec<(ThreadId, String, usize)>>,
+    /// Until when the computer she runs on is not asked again.
+    away: Arc<StdMutex<Option<Millis>>>,
     /// [`QUIET`], for the tests to leave out.
     pub(super) quiet: Millis,
 }
@@ -168,7 +177,7 @@ impl Keeper {
         hints: Option<Arc<MissionHintBus>>,
     ) {
         let keeper = Arc::new(Self::new(engine, surface, hints));
-        engine.add_turn_listener(Arc::new(Ended(Arc::clone(&keeper.wake))));
+        engine.add_turn_listener(Arc::new(keeper.ended()));
         tokio::spawn(async move {
             loop {
                 let next = keeper.pass().await;
@@ -197,8 +206,22 @@ impl Keeper {
             hints,
             wake: Arc::default(),
             failed: StdMutex::default(),
+            away: Arc::default(),
             quiet: QUIET,
         }
+    }
+
+    /// What wakes her: a turn that ended, or word from the computer she runs
+    /// on.
+    pub(super) fn ended(&self) -> Ended {
+        Ended {
+            wake: Arc::clone(&self.wake),
+            away: Arc::clone(&self.away),
+        }
+    }
+
+    fn away_until(&self) -> Option<Millis> {
+        *self.away.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Look at everything once. When to look next, without a turn ending
@@ -276,6 +299,10 @@ impl Keeper {
                 None => return Ok(now + WAIT),
             }
         }
+        // Nothing is asked for in vain, however often this is looked at.
+        if let Some(until) = self.away_until().filter(|until| *until > now) {
+            return Ok(until);
+        }
         // The person is there: theirs is the first word.
         let ended = thread.turn_ended_at.unwrap_or(0) + self.quiet;
         let read = record.and_then(|r| r.visited_at).unwrap_or(0) + READING;
@@ -319,13 +346,18 @@ impl Keeper {
                 .prompt(call, thread, project, &moment, landing.as_ref(), &steps)
                 .await;
             let key = (&thread.thread_id, moment.key.as_str());
-            match ask(call, prompt).await {
-                Some(verdict) => {
+            let word = her_word(call, &thread.thread_id, prompt).await?;
+            let away = matches!(word, HerWord::Away).then(|| now_ms() + AWAY);
+            *self.away.lock().unwrap_or_else(PoisonError::into_inner) = away;
+            match word {
+                HerWord::Said(verdict) => {
                     self.tries(key, true);
                     verdict
                 }
-                None if self.tries(key, false) < TRIES => return Ok(now_ms() + RETRY),
-                None => {
+                // No try of hers failed: she was not asked.
+                HerWord::Away => return Ok(away.unwrap_or_else(now_ms)),
+                HerWord::NoModel if self.tries(key, false) < TRIES => return Ok(now_ms() + RETRY),
+                HerWord::NoModel => {
                     self.tries(key, true);
                     Verdict::Person(
                         "Nova could not decide what comes next here: her model did not answer. \
@@ -701,6 +733,56 @@ async fn talk(call: &Call<'_>, id: &ThreadId) -> Talk {
     }
 }
 
+/// What came of asking her.
+enum HerWord {
+    Said(Verdict),
+    /// No model of hers answered.
+    NoModel,
+    /// The computer she runs on did not.
+    Away,
+}
+
+/// Her answer to a question put by another computer ([`NovaOp::Decide`]).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(super) struct Decided {
+    /// `None`: no model of hers answered.
+    pub verdict: Option<Verdict>,
+}
+
+/// Put `prompt` to her, wherever she runs. Never to a model of this computer
+/// in her place: two of her could decide on the same projects.
+async fn her_word(call: &Call<'_>, thread: &ThreadId, prompt: String) -> Result<HerWord> {
+    let elsewhere = call.engine.devices().await?;
+    let elsewhere = elsewhere.filter(|devices| !devices.nova_lives_here());
+    let Some(coo) = elsewhere.and_then(|devices| devices.roles.coo) else {
+        return Ok(ask(call, prompt)
+            .await
+            .map_or(HerWord::NoModel, HerWord::Said));
+    };
+    let op = NovaOp::Decide { prompt };
+    let said: std::result::Result<Decided, _> =
+        super::garden::ask_there(call.engine, thread, coo.as_str(), op).await;
+    Ok(match said {
+        Ok(Decided { verdict }) => verdict.map_or(HerWord::NoModel, HerWord::Said),
+        Err(refusal) => {
+            tracing::debug!(why = %refusal.message, "Nova's computer did not decide");
+            HerWord::Away
+        }
+    })
+}
+
+impl Call<'_> {
+    /// A question of another computer's, which she decides here.
+    pub(super) async fn decide(&self, prompt: String) -> Result<Decided> {
+        if prompt.len() > PROMPT_MAX {
+            return Err(OrchestratorError::invalid("The question is too long."));
+        }
+        Ok(Decided {
+            verdict: ask(self, prompt).await,
+        })
+    }
+}
+
 /// Her decision, on the model she speaks with, else on the one that puts
 /// results in words.
 async fn ask(call: &Call<'_>, prompt: String) -> Option<Verdict> {
@@ -761,15 +843,29 @@ async fn her_model(call: &Call<'_>) -> TaskRoute {
 }
 
 /// A turn ended somewhere: look whether it is one of hers.
-struct Ended(Arc<Notify>);
+pub(super) struct Ended {
+    wake: Arc<Notify>,
+    away: Arc<StdMutex<Option<Millis>>>,
+}
 
 impl TurnCompletedListener for Ended {
     fn turn_completed(&self, _thread: &ThreadRecord) {
-        self.0.notify_one();
+        self.wake.notify_one();
     }
 
     fn turn_stopped(&self, _thread: &ThreadRecord) {
-        self.0.notify_one();
+        self.wake.notify_one();
+    }
+
+    fn nova_answers(&self) {
+        let waited = self
+            .away
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if waited.is_some() {
+            self.wake.notify_one();
+        }
     }
 
     fn busy(&self, _thread: &ThreadId) -> bool {

@@ -39,14 +39,17 @@ nothing.
 - **Order.** `term` counts up by one with every change; the higher term wins
   everywhere, then the later `set_at`, then the larger ids. Clocks of two
   computers may disagree, so time alone never decides.
-- **Kept** per installation beside the sync notes (`/system/settings/config-sync/roles`).
-  No table, no schema version.
+- **Kept** per installation beside the sync notes (`/system/settings/config-sync/roles`),
+  with one word more: whether Nova's one chat is on this computer. No table, no
+  schema version. Which of her threads is that chat is a key of `orch_meta`.
 - **Written** by an operator of any computer: the app, or the settings tool
   after the person approved that very change. A write that does not supersede
-  the held record is refused with the held one.
+  the held record is refused with the held one (`409`). Offering the record
+  that is held already is no refusal: it may have been spread there first.
 - **Spread** three ways, all taking only a superseding record: the app writes
-  it to every computer it reaches; the engine that took it pushes it over its
-  `Full` links at once; configuration sync carries it like the main computer
+  it to every computer it reaches; the engine that took it, from whomever,
+  tells it over its `Full` links at once (`t3_mission` with `op: roles`, which
+  an older engine refuses unread); configuration sync carries it like the main computer
   (manifest and apply), which reaches a computer that was off.
 - **Seen** in every mission map (`MissionMap.devices`), so an app learns of it
   on the read it makes anyway. A change is a structure hint.
@@ -71,7 +74,7 @@ An engine that knows nothing of roles has no `devices` in its map and no
 
 | | COO | Others |
 | --- | --- | --- |
-| `mission.nova.thread` | her thread, made on first use | refused: `nova_elsewhere`, naming the COO |
+| `mission.nova.thread` | her thread, made on first use | refused: `409` with `field: nova_elsewhere`; the client names the COO from `MissionMap.devices` |
 | A turn in a thread of the `nova` profile | runs | refused: `nova_elsewhere`. The old chat stays readable in the history |
 | `MissionMap.nova_thread_id` | hers | absent |
 | Deciding about a project Nova looks after | decides | builds the question where the project is, asks the COO (`NovaOp::Decide`), carries the answer out here |
@@ -79,13 +82,17 @@ An engine that knows nothing of roles has no `devices` in its map and no
 So there is one mind and many hands: git, the transcript and the answer to a
 question stay on the computer with the project; the judgement and the model
 sign-in are the COO's alone. While the COO is away nothing is decided in its
-place. The project waits, and is looked at again when it answers.
+place. The project waits, and is looked at again after five minutes, or as soon
+as the COO is heard from. What the person said holds (rules) reaches the other
+computers from the COO's look at them (`NovaOp::Rules`), as only she looks.
 
 **The fence.** A request of Nova's (`NovaOp`) from another computer is taken
 only when the sender is the COO this computer knows, or none is stored. A
-refusal (`not_the_coo`) carries the record held. Whichever side has the older
-record takes the newer one, and the sender tries once more if it still is the
-COO. So a former COO that was cut off stops at the first computer it reaches.
+refusal (`not_the_coo`) carries the record held. Who sends it and
+what it holds go beside the request (`PeerToolRequest.devices`); a link that was
+paired from a named computer speaks only for that one. Whichever side has the
+older record takes the newer one, and the sender tries once more if it still is
+the COO. So a former COO that was cut off stops at the first computer it reaches.
 
 ## When the COO does not answer
 
@@ -105,8 +112,10 @@ would be two Novas deciding on the same projects. Instead:
 
 When the role goes from A to B, A carries her chat to B with the thread move
 that projects use (`t3_thread move`): it is closed on A, whole on B. This runs
-from A, on hearing the new record and again on every background tick until it is
-done; a turn under way is let finish first.
+from A, on hearing the new record and again, after one minute and then up to ten,
+until it is done; a turn under way is let finish first. A tells B the record
+before the first part. Words that waited in A's queue go along in what the chat
+takes with it, and are not run on A.
 
 - B's live chat is the one that arrived, unless the person has already written
   to Nova on B under the new term. Then B's goes on and the arrived one is in
@@ -115,6 +124,8 @@ done; a turn under way is let finish first.
   history.
 - The first assignment (from `term` 0) moves nothing: the COO's own chat goes
   on, every other computer's stays in its history.
+- "Has already written" is the word kept beside the record, set when the person
+  writes to her on the COO or her chat lands there: no two clocks are compared.
 - What is Nova's besides the chat needs no move: her memory is synced, days and
   words kept for the person are with the profiles, and projects she looks after
   are asked about by the computer they are on.
@@ -125,6 +136,8 @@ done; a turn under way is let finish first.
   roles add no new secret and no new door. The COO needs a `Full` link to every
   computer it is to manage, and every computer one to the COO. Choosing a COO in
   the app makes the links that are missing (it is signed in to both ends).
+- The link to the COO cannot be removed on another computer until she runs
+  elsewhere.
 - A role never widens what a link allows. A computer linked `read_only` or
   `operate` is shown to Nova as not in view, as before.
 - Stream slots are counted per paired device, not per person: several apps of

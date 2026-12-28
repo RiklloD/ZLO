@@ -26,6 +26,15 @@ pub trait SyncNotes: Send + Sync {
     /// Write only where nothing is. `Ok(false)`: a record is there already
     /// and was left as it is.
     async fn create(&self, path: &[&str], bytes: &[u8]) -> Result<bool, ConfigSyncError>;
+
+    /// Write only where still `was` is (`None`: nothing). `Ok(false)`:
+    /// somebody else wrote since it was read.
+    async fn replace(
+        &self,
+        path: &[&str],
+        was: Option<&[u8]>,
+        bytes: &[u8],
+    ) -> Result<bool, ConfigSyncError>;
 }
 
 pub struct SettingsNotes<F> {
@@ -89,6 +98,29 @@ impl<F: RootFilesystem> SyncNotes for SettingsNotes<F> {
             )
             .await
         {
+            Ok(_) => Ok(true),
+            Err(FilesystemError::VersionMismatch { .. }) => Ok(false),
+            Err(error) => Err(unavailable(error)),
+        }
+    }
+
+    async fn replace(
+        &self,
+        path: &[&str],
+        was: Option<&[u8]>,
+        bytes: &[u8],
+    ) -> Result<bool, ConfigSyncError> {
+        let Some(was) = was else {
+            return self.create(path, bytes).await;
+        };
+        let at = record_path(path)?;
+        let held = match self.filesystem.get(&at).await.map_err(unavailable)? {
+            Some(held) if held.entry.body == was => held,
+            _ => return Ok(false),
+        };
+        let next = Entry::bytes(bytes.to_vec());
+        let still = CasExpectation::Version(held.version);
+        match self.filesystem.put(&at, next, still).await {
             Ok(_) => Ok(true),
             Err(FilesystemError::VersionMismatch { .. }) => Ok(false),
             Err(error) => Err(unavailable(error)),

@@ -162,6 +162,7 @@ impl OutsideAgentHost {
                 access: caller.access,
                 caller_key: FENCED_CALLER_KEY.into(),
                 unattended: false,
+                devices: None,
             };
             self.fenced.call_peer_tool(peer, name, arguments).await
         } else {

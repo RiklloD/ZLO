@@ -150,6 +150,10 @@ pub struct Engine {
     pub(crate) games: std::sync::OnceLock<Arc<dyn ironclaw_product_contracts::games::GameBridge>>,
     /// Linked environments (`crate::peer`), plugged in by the host.
     pub(crate) peer_links: OnceLock<Arc<dyn ironclaw_product_contracts::peer::PeerLinkService>>,
+    /// Which computer does what (`crate::device_roles`), plugged in by the
+    /// host.
+    pub(crate) device_roles:
+        OnceLock<Arc<dyn ironclaw_product_contracts::device_roles::DeviceRolesService>>,
     /// Mission Control (`crate::mission_desk`), plugged in by the host.
     pub(crate) mission_desk: OnceLock<Arc<dyn crate::mission_desk::MissionDesk>>,
     /// Which efforts the agent programs' models take (`crate::efforts`).
@@ -206,6 +210,8 @@ pub trait TurnCompletedListener: Send + Sync {
     fn turn_stopped(&self, _thread: &ThreadRecord) {}
     /// What is known of one of `owner`'s profiles changed without a turn.
     fn profile_changed(&self, _owner: &ProfileOwner, _profile: &ProfileId) {}
+    /// The computer Nova runs on, another one, was heard from.
+    fn nova_answers(&self) {}
     /// Work for `thread` is still running (a client keeps watching it).
     fn busy(&self, thread: &ThreadId) -> bool;
 }
@@ -246,6 +252,7 @@ impl Engine {
             booted: AtomicBool::new(false),
             shutting_down: AtomicBool::new(false),
             mission_desk: OnceLock::new(),
+            device_roles: OnceLock::new(),
             looked_around: Default::default(),
             schedule_planner: OnceLock::new(),
             declared_read_check: OnceLock::new(),
@@ -361,7 +368,7 @@ impl Engine {
     }
 
     /// Everybody who hears how a turn ended, in the order they were added.
-    fn turn_listeners(&self) -> Vec<Arc<dyn TurnCompletedListener>> {
+    pub(crate) fn turn_listeners(&self) -> Vec<Arc<dyn TurnCompletedListener>> {
         let extra = self
             .extra_turn_listeners
             .lock()

@@ -33,6 +33,7 @@ use super::{
     StreamEventsQuery, invoke_product_command, query_product_view, require_operator_webui_config,
     sse_capacity_rejected, sse_error_event, stream_connection_id,
 };
+use crate::device_scopes::{CallerGrant, device_of};
 use crate::webui_v2::error::WebUiV2HttpError;
 use crate::webui_v2::router::{WebUiV2Capabilities, WebUiV2State};
 use crate::webui_v2::sse_capacity::{SSE_MAX_LIFETIME, SseAcquireResult, SseSlot};
@@ -102,12 +103,14 @@ pub(super) fn json_with_etag(
 pub async fn inbox_events(
     State(state): State<WebUiV2State>,
     Extension(caller): Extension<ProductSurfaceCaller>,
+    grant: Option<Extension<CallerGrant>>,
     Query(query): Query<StreamEventsQuery>,
 ) -> Result<Response, WebUiV2HttpError> {
     let connection_id = stream_connection_id(query.connection_id.as_deref());
     let slot = match state.inbox_sse_capacity().try_acquire_ordered(
         &caller.tenant_id,
         &caller.user_id,
+        device_of(&grant),
         connection_id,
         connection_id.and(query.connection_generation),
     ) {

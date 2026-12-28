@@ -11,10 +11,10 @@ use super::*;
 
 /// The surface with a model that decides as written down, one after the
 /// other; nothing written down is no answer.
-struct Deciding {
+pub(super) struct Deciding {
     inner: Arc<dyn ProductSurface>,
     says: Mutex<VecDeque<&'static str>>,
-    asked: Mutex<Vec<TaskCompletionRequest>>,
+    pub(super) asked: Mutex<Vec<TaskCompletionRequest>>,
 }
 
 #[async_trait]
@@ -52,7 +52,7 @@ impl ironclaw_product_contracts::surface::ProductSurfaceDouble for Deciding {
     }
 }
 
-fn keeper(here: &House, says: &[&'static str]) -> (Keeper, Arc<Deciding>) {
+pub(super) fn keeper(here: &House, says: &[&'static str]) -> (Keeper, Arc<Deciding>) {
     let model = Arc::new(Deciding {
         inner: Arc::clone(&here.surface),
         says: Mutex::new(says.iter().copied().collect()),

@@ -4,6 +4,7 @@
 use std::fmt;
 
 use ironclaw_config::{SettableField, SettableValue};
+use ironclaw_orchestrator::device_roles::DevicePart;
 use ironclaw_product_contracts::app_settings::AppSettingChange;
 use ironclaw_product_contracts::extension_settings::ExtensionSettingSetRequest;
 use ironclaw_product_contracts::operator_llm::{SetActiveLlmRequest, SetUserModelPolicyRequest};
@@ -75,6 +76,8 @@ pub(super) enum Key {
     ModelPreference,
     TaskModel(BackgroundTask),
     OwnWorktrees,
+    /// Which linked computer has this part.
+    Device(DevicePart),
     SkillsLearned,
     SkillAutoActivate(String),
     SkillListing(String),
@@ -106,6 +109,8 @@ impl fmt::Display for Key {
             Self::TaskModel(BackgroundTask::ThreadTitles) => f.write_str("llm.task.thread_titles"),
             Self::TaskModel(BackgroundTask::Outcomes) => f.write_str("llm.task.outcomes"),
             Self::OwnWorktrees => f.write_str("threads.own_worktrees"),
+            Self::Device(DevicePart::Coo) => f.write_str("devices.nova_runs_on"),
+            Self::Device(DevicePart::Shell) => f.write_str("devices.shell"),
             Self::SkillsLearned => f.write_str("skills.auto_activate_learned"),
             Self::SkillAutoActivate(name) => write!(f, "skill.{name}.auto_activate"),
             Self::SkillListing(name) => write!(f, "skill.{name}.listing"),
@@ -149,6 +154,8 @@ impl Key {
             "llm.task.thread_titles" => Self::TaskModel(BackgroundTask::ThreadTitles),
             "llm.task.outcomes" => Self::TaskModel(BackgroundTask::Outcomes),
             "threads.own_worktrees" => Self::OwnWorktrees,
+            "devices.nova_runs_on" => Self::Device(DevicePart::Coo),
+            "devices.shell" => Self::Device(DevicePart::Shell),
             "skills.auto_activate_learned" => Self::SkillsLearned,
             "notifications.channels" => Self::NotificationChannels,
             _ => {
@@ -200,6 +207,7 @@ impl Key {
                 | Self::TaskModel(_)
                 // One switch for every person's work.
                 | Self::OwnWorktrees
+                | Self::Device(_)
                 | Self::SkillsLearned
                 | Self::Config(_)
         )
@@ -209,7 +217,11 @@ impl Key {
     /// the person allows each change themselves, on Full access too.
     pub(super) fn always_asks(&self) -> bool {
         match self {
-            Self::AutoApprove | Self::Tool(_) | Self::Provider(_) | Self::OwnWorktrees => true,
+            Self::AutoApprove
+            | Self::Tool(_)
+            | Self::Provider(_)
+            | Self::OwnWorktrees
+            | Self::Device(_) => true,
             Self::Profile { field, .. } => !field.ordinary,
             Self::DefaultModel
             | Self::ModelPolicy
@@ -273,6 +285,8 @@ pub(super) enum Edit {
     ModelPreference(Option<String>),
     TaskModel(BackgroundTask, TaskPick),
     OwnWorktrees(bool),
+    /// `None`: no computer, which only the shell can be.
+    Device(DevicePart, Option<String>),
     SkillsLearned(bool),
     SkillAutoActivate(String, bool),
     SkillListing(RebornSkillListingPinRequest),
@@ -356,6 +370,13 @@ impl Change {
             Edit::OwnWorktrees(false) => {
                 Some("New projects then work in the profile's folder itself, side by side.")
             }
+            Edit::Device(DevicePart::Coo, _) => Some(
+                "Nova then runs on that computer alone, for all of them. Your chat with her moves there.",
+            ),
+            Edit::Device(DevicePart::Shell, Some(_)) => {
+                Some("That is the computer you work from: new work goes to the others first.")
+            }
+            Edit::Device(DevicePart::Shell, None) => Some("No computer is then spared."),
             Edit::RemoveProvider(_) => Some("The key kept for this provider is deleted too."),
             Edit::Config(..) => Some("Takes effect when ZLO is started again."),
             _ => None,
@@ -447,6 +468,19 @@ fn edit(key: &Key, value: &Value) -> Result<Edit, Refusal> {
             Edit::TaskModel(*task, pick)
         }
         Key::OwnWorktrees => Edit::OwnWorktrees(shaped(key, value, SWITCH)?),
+        Key::Device(part) => {
+            let wants = match part {
+                DevicePart::Coo => "a computer's name or id",
+                DevicePart::Shell => "a computer's name or id, or \"none\"",
+            };
+            let name: String = shaped(key, value, wants)?;
+            let name = name.trim();
+            let none = name.eq_ignore_ascii_case("none");
+            if name.is_empty() || (none && *part == DevicePart::Coo) {
+                return Err(refuse("invalid_value", format!("`{key}` takes {wants}.")));
+            }
+            Edit::Device(*part, (!none).then(|| name.to_string()))
+        }
         Key::SkillsLearned => Edit::SkillsLearned(shaped(key, value, SWITCH)?),
         Key::SkillAutoActivate(name) => {
             Edit::SkillAutoActivate(name.clone(), shaped(key, value, SWITCH)?)

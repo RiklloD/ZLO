@@ -308,6 +308,19 @@ pub(crate) fn build_product_surface_with_channel_connection(
         api = api.with_active_model_reader(active_model_reader);
     }
 
+    // Which linked computer does what is known before the engine starts a
+    // turn: Nova's run on one of them only.
+    if let Some(engine) = runtime.orchestrator.as_ref() {
+        engine.set_device_roles(Arc::new(
+            ironclaw_assistant::device_roles::DeviceRolesStore::new(
+                Arc::new(ironclaw_assistant::config_sync::notes::SettingsNotes::new(
+                    Arc::clone(&runtime.extension_filesystem),
+                )),
+                Arc::new(runtime.environment_access_store()),
+            ),
+        ));
+    }
+
     // Threads route through the orchestrator when the deployment has one.
     let surface = match runtime.orchestrator.as_ref() {
         Some(engine) => ironclaw_assistant::orchestration::orchestrate(

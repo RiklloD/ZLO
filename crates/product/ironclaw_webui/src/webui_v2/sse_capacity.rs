@@ -1,4 +1,5 @@
-//! Per-caller concurrency cap on long-lived SSE streams.
+//! Per-caller concurrency cap on long-lived SSE streams. A caller is a person
+//! on one paired device, or signed in without one.
 //!
 //! The route descriptor's [`RateLimitPolicy`] bounds the rate at which
 //! a caller can *open new* SSE connections, but it does not bound the
@@ -19,9 +20,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use ironclaw_host_api::ids::{TenantId, UserId};
+use ironclaw_product_contracts::environment_access::DeviceId;
 use tokio::sync::watch;
 
-/// Default concurrent SSE streams per (tenant, user). Sized to cover a
+/// Default concurrent SSE streams per (tenant, user, paired device). Sized to cover a
 /// normal browser tab plus brief reconnect overlap; sustained abuse hits
 /// the cap and gets 429.
 pub const DEFAULT_SSE_MAX_CONCURRENT_PER_CALLER: usize = 3;
@@ -56,6 +58,9 @@ pub(crate) const SSE_MAX_LIFETIME: std::time::Duration = std::time::Duration::fr
 struct CallerKey {
     tenant_id: TenantId,
     user_id: UserId,
+    /// The paired device it calls from: each app of one person has the slots
+    /// of its own. `None`: a sign-in that is no device's.
+    device_id: Option<DeviceId>,
 }
 
 #[derive(Debug)]
@@ -124,6 +129,7 @@ impl SseCapacity {
         self: &Arc<Self>,
         tenant_id: &TenantId,
         user_id: &UserId,
+        device_id: Option<&DeviceId>,
         connection_id: Option<&str>,
         client_generation: Option<u64>,
     ) -> SseAcquireResult {
@@ -146,6 +152,7 @@ impl SseCapacity {
         let key = CallerKey {
             tenant_id: tenant_id.clone(),
             user_id: user_id.clone(),
+            device_id: device_id.cloned(),
         };
         let mut state = lock_state(&self.state);
         let generation = self.next_generation.fetch_add(1, Ordering::Relaxed);
@@ -249,6 +256,7 @@ impl SseCapacity {
         let key = CallerKey {
             tenant_id: tenant_id.clone(),
             user_id: user_id.clone(),
+            device_id: None,
         };
         let state = lock_state(&self.state);
         state
@@ -362,15 +370,15 @@ mod tests {
         let cap = Arc::new(SseCapacity::new(2));
         let alice = user("alice");
         let s1 = cap
-            .try_acquire_ordered(&tenant(), &alice, None, None)
+            .try_acquire_ordered(&tenant(), &alice, None, None, None)
             .acquired()
             .expect("first slot");
         let s2 = cap
-            .try_acquire_ordered(&tenant(), &alice, None, None)
+            .try_acquire_ordered(&tenant(), &alice, None, None, None)
             .acquired()
             .expect("second slot");
         assert!(
-            cap.try_acquire_ordered(&tenant(), &alice, None, None)
+            cap.try_acquire_ordered(&tenant(), &alice, None, None, None)
                 .acquired()
                 .is_none(),
             "third slot must be refused"
@@ -379,12 +387,35 @@ mod tests {
         drop(s1);
         // After release, a new slot is available again.
         let s3 = cap
-            .try_acquire_ordered(&tenant(), &alice, None, None)
+            .try_acquire_ordered(&tenant(), &alice, None, None, None)
             .acquired()
             .expect("slot after release");
         drop(s2);
         drop(s3);
         assert_eq!(cap.open_count(&tenant(), &alice), 0);
+    }
+
+    #[test]
+    fn two_devices_of_one_person_have_their_own_slots() {
+        let cap = Arc::new(SseCapacity::new(1));
+        let alice = user("alice");
+        let device = |digit: &str| DeviceId::new(digit.repeat(32)).expect("device");
+        let (mac, desktop) = (device("a"), device("b"));
+        let open = |device: Option<&DeviceId>| {
+            cap.try_acquire_ordered(&tenant(), &alice, device, Some("map"), Some(1))
+                .acquired()
+        };
+        let mut on_mac = open(Some(&mac)).expect("the Mac's");
+        let _on_desktop = open(Some(&desktop)).expect("the desktop's");
+        let _signed_in = open(None).expect("the browser's");
+        assert!(
+            !on_mac.is_cancelled(),
+            "the same name elsewhere is another stream"
+        );
+        let more = cap.try_acquire_ordered(&tenant(), &alice, Some(&mac), Some("inbox"), None);
+        assert!(more.acquired().is_none(), "each device keeps to the cap");
+        on_mac = open(Some(&mac)).expect("it may open its own again");
+        drop(on_mac);
     }
 
     #[test]
@@ -398,7 +429,7 @@ mod tests {
         let cap = Arc::new(SseCapacity::new(0));
         let alice = user("alice");
         for attempt in 1..=REJECTION_REFUND_LIMIT {
-            let outcome = cap.try_acquire_ordered(&tenant(), &alice, None, None);
+            let outcome = cap.try_acquire_ordered(&tenant(), &alice, None, None, None);
             assert!(
                 matches!(outcome, SseAcquireResult::AtCapacity { .. }),
                 "cap 0 never acquires"
@@ -410,7 +441,7 @@ mod tests {
             );
         }
         assert_eq!(
-            cap.try_acquire_ordered(&tenant(), &alice, None, None)
+            cap.try_acquire_ordered(&tenant(), &alice, None, None, None)
                 .rejected_refundable(),
             Some(false),
             "past the streak limit, rejections drain the request-volume budget"
@@ -431,19 +462,19 @@ mod tests {
         let cap = Arc::new(SseCapacity::new(1));
         let alice = user("alice");
         let _held = cap
-            .try_acquire_ordered(&tenant(), &alice, None, None)
+            .try_acquire_ordered(&tenant(), &alice, None, None, None)
             .acquired()
             .expect("first slot");
         for attempt in 1..=REJECTION_REFUND_LIMIT {
             assert_eq!(
-                cap.try_acquire_ordered(&tenant(), &alice, None, None)
+                cap.try_acquire_ordered(&tenant(), &alice, None, None, None)
                     .rejected_refundable(),
                 Some(true),
                 "attempt {attempt} is within the refundable streak"
             );
         }
         assert_eq!(
-            cap.try_acquire_ordered(&tenant(), &alice, None, None)
+            cap.try_acquire_ordered(&tenant(), &alice, None, None, None)
                 .rejected_refundable(),
             Some(false),
             "past the streak limit the rejection is charged like any request"
@@ -455,11 +486,11 @@ mod tests {
         let cap = Arc::new(SseCapacity::new(1));
         let alice = user("alice");
         let held = cap
-            .try_acquire_ordered(&tenant(), &alice, None, None)
+            .try_acquire_ordered(&tenant(), &alice, None, None, None)
             .acquired()
             .expect("first slot");
         for _ in 0..=REJECTION_REFUND_LIMIT {
-            let _ = cap.try_acquire_ordered(&tenant(), &alice, None, None);
+            let _ = cap.try_acquire_ordered(&tenant(), &alice, None, None, None);
         }
         drop(held);
 
@@ -467,11 +498,11 @@ mod tests {
         // acquire starts from a clean streak and the burst budget is whole
         // again — a caller that recovers is not punished for the episode.
         let _reacquired = cap
-            .try_acquire_ordered(&tenant(), &alice, None, None)
+            .try_acquire_ordered(&tenant(), &alice, None, None, None)
             .acquired()
             .expect("slot after release");
         assert_eq!(
-            cap.try_acquire_ordered(&tenant(), &alice, None, None)
+            cap.try_acquire_ordered(&tenant(), &alice, None, None, None)
                 .rejected_refundable(),
             Some(true),
             "the first rejection after a successful acquire is refundable again"
@@ -490,7 +521,7 @@ mod tests {
         let cap = Arc::new(SseCapacity::new(2));
         let alice = user("alice");
         let slot = cap
-            .try_acquire_ordered(&tenant(), &alice, None, None)
+            .try_acquire_ordered(&tenant(), &alice, None, None, None)
             .acquired()
             .expect("first slot");
 
@@ -523,7 +554,7 @@ mod tests {
         // rather than panic; this is the call-site that runs on every
         // new SSE open.
         let recovered = cap
-            .try_acquire_ordered(&tenant(), &alice, None, None)
+            .try_acquire_ordered(&tenant(), &alice, None, None, None)
             .acquired()
             .expect("try_acquire_ordered must recover from a poisoned lock");
         drop(recovered);
@@ -535,20 +566,20 @@ mod tests {
         let alice = user("alice");
         let bob = user("bob");
         let _alice_slot = cap
-            .try_acquire_ordered(&tenant(), &alice, None, None)
+            .try_acquire_ordered(&tenant(), &alice, None, None, None)
             .acquired()
             .expect("alice");
         let _bob_slot = cap
-            .try_acquire_ordered(&tenant(), &bob, None, None)
+            .try_acquire_ordered(&tenant(), &bob, None, None, None)
             .acquired()
             .expect("bob");
         assert!(
-            cap.try_acquire_ordered(&tenant(), &alice, None, None)
+            cap.try_acquire_ordered(&tenant(), &alice, None, None, None)
                 .acquired()
                 .is_none()
         );
         assert!(
-            cap.try_acquire_ordered(&tenant(), &bob, None, None)
+            cap.try_acquire_ordered(&tenant(), &bob, None, None, None)
                 .acquired()
                 .is_none()
         );
@@ -559,11 +590,11 @@ mod tests {
         let cap = Arc::new(SseCapacity::new(1));
         let alice = user("alice");
         let first = cap
-            .try_acquire_ordered(&tenant(), &alice, Some("browser-tab"), None)
+            .try_acquire_ordered(&tenant(), &alice, None, Some("browser-tab"), None)
             .acquired()
             .expect("first named slot");
         let replacement = cap
-            .try_acquire_ordered(&tenant(), &alice, Some("browser-tab"), None)
+            .try_acquire_ordered(&tenant(), &alice, None, Some("browser-tab"), None)
             .acquired()
             .expect("same browser tab replaces its stale stream");
 
@@ -571,7 +602,7 @@ mod tests {
         assert!(!replacement.is_cancelled());
         assert_eq!(cap.open_count(&tenant(), &alice), 1);
         assert!(
-            cap.try_acquire_ordered(&tenant(), &alice, Some("different-tab"), None)
+            cap.try_acquire_ordered(&tenant(), &alice, None, Some("different-tab"), None)
                 .acquired()
                 .is_none(),
             "a different browser tab still respects the per-caller cap"
@@ -591,20 +622,21 @@ mod tests {
     fn ordered_named_slot_rejects_a_late_older_client_generation() {
         let cap = Arc::new(SseCapacity::new(1));
         let alice = user("alice");
-        let first = match cap.try_acquire_ordered(&tenant(), &alice, Some("browser-tab"), Some(1)) {
-            SseAcquireResult::Acquired(slot) => slot,
-            result => panic!("first generation must be admitted: {result:?}"),
-        };
-        let current = match cap.try_acquire_ordered(&tenant(), &alice, Some("browser-tab"), Some(2))
-        {
-            SseAcquireResult::Acquired(slot) => slot,
-            result => panic!("newer generation must be admitted: {result:?}"),
-        };
+        let first =
+            match cap.try_acquire_ordered(&tenant(), &alice, None, Some("browser-tab"), Some(1)) {
+                SseAcquireResult::Acquired(slot) => slot,
+                result => panic!("first generation must be admitted: {result:?}"),
+            };
+        let current =
+            match cap.try_acquire_ordered(&tenant(), &alice, None, Some("browser-tab"), Some(2)) {
+                SseAcquireResult::Acquired(slot) => slot,
+                result => panic!("newer generation must be admitted: {result:?}"),
+            };
 
         assert!(first.is_cancelled());
         assert!(!current.is_cancelled());
         assert!(matches!(
-            cap.try_acquire_ordered(&tenant(), &alice, Some("browser-tab"), Some(1)),
+            cap.try_acquire_ordered(&tenant(), &alice, None, Some("browser-tab"), Some(1)),
             SseAcquireResult::StaleGeneration
         ));
         assert!(

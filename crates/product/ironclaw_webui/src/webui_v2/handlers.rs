@@ -53,6 +53,8 @@ pub use memory::{
 };
 mod keys;
 pub use keys::{service_key_import, service_key_remove, service_key_set, service_keys_list};
+mod devices;
+pub use devices::{device_roles, offer_device_roles};
 mod extension_settings;
 pub use extension_settings::{extension_setting_set, extension_settings_list};
 mod history;
@@ -234,6 +236,7 @@ use ironclaw_product_contracts::surface::{
 };
 use uuid::Uuid;
 
+use crate::device_scopes::{CallerGrant, device_of};
 use crate::webui_rate_limit::mark_rate_limit_refundable;
 use crate::webui_v2::added_text::{SentTexts, TEXT_ADDED_EVENT, TEXT_ADDED_WISH};
 use crate::webui_v2::error::WebUiV2HttpError;
@@ -1445,6 +1448,7 @@ fn sse_poll_interval_for_idle_polls(idle_polls: u32) -> Duration {
 pub async fn stream_events(
     State(state): State<WebUiV2State>,
     Extension(caller): Extension<ProductSurfaceCaller>,
+    grant: Option<Extension<CallerGrant>>,
     Path(thread_id): Path<String>,
     headers: HeaderMap,
     Query(query): Query<StreamEventsQuery>,
@@ -1453,6 +1457,7 @@ pub async fn stream_events(
     let slot = match state.sse_capacity().try_acquire_ordered(
         &caller.tenant_id,
         &caller.user_id,
+        device_of(&grant),
         connection_id,
         connection_id.and(query.connection_generation),
     ) {

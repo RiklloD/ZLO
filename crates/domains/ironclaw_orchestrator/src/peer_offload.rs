@@ -122,6 +122,7 @@ impl Engine {
             caller_key: crate::peer::caller_key(&ctx.thread_id),
             origin_label: String::new(),
             unattended: Some(false),
+            devices: None,
         };
         let answer = self
             .peers()?

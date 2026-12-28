@@ -12,6 +12,7 @@ Keys:
 - `llm.task.thread_titles`, `llm.task.outcomes`: the small models that name threads and tell what came of a turn: {"provider_id", "model", "effort"}, "off", or null (outcomes then use the titles' model).
 - `llm.model_policy`: {"workspace_default", "allowed_models"}. `llm.model_preference`: a model id, or null.
 - `threads.own_worktrees`: true or false. Whether a new project of a profile whose folder is a git repository starts in a worktree and branch of its own.
+- `devices.nova_runs_on`: the linked computer Nova runs on, by its name or id. `devices.shell`: the one the person works from, which is spared, or "none". One choice for all linked computers.
 - `skills.auto_activate_learned`: true or false. `skill.<name>.auto_activate`: true or false. `skill.<name>.listing`: `full`, `name_only`, `off`, or null to let use decide.
 - `extension.<id>.<setting>`: a plugin's own setting; its options come with it.
 - `notifications.channels`: a list of target ids.
