@@ -81,7 +81,7 @@ priv fn failed(s: zlo.State, mut v: ui.View<zlo.Msg>, message: str, retry_in: Op
             for q in c.peers {
                 if q.conn is .Ready && q.key != zlo.peers.THIS { zlo.pages.button(mut v, l, "use-${q.key}", zlo.pages.Press { label: "Use ${q.label}", icon: zlo.kit.glyphs.MONITOR.clone(), tip: "Work on ${q.label}, which is connected", on }, .Computers(.Focus(.To { key: q.key.clone() }))) }
             }
-            // The way back to this computer, never taken by itself.
+            // The way back to this computer, which is taken by itself once its engine answers (`zlo.computers.devices`).
             if (remote || !c.registry_error.is_empty()) && !c.app_only {
                 let instead = "instead of ${zlo.computers.focus.label(s)} (it stays saved)"
                 let up = zlo.computers.peers.at(s, zlo.peers.THIS) is .Some(i) && c.peers[i].conn is .Ready

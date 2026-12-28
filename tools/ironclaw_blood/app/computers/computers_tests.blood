@@ -289,14 +289,14 @@ test "pressing the computer in use again ends the switch under way" {
     }
 }
 
-test "a thread opens once its computer is in use, and any newer move drops the wish" {
+test "a thread of a connected computer opens here, one of another once that is in use, and any newer move drops the wish" {
     provide { std.sys.Random.Fixed } {
         let s = two()
         zlo.computers.focus.go_to_thread(mut s, STUDIO, "there")
-        assert s.computers.focus.key == STUDIO && zlo.chat.find(s, "there") is .Some(_) && s.computers.open_there is .None
+        assert s.computers.focus.key == zlo.peers.THIS && zlo.mission.sheet.thread(s) == .Some("there") && zlo.mission.sheet.full(s) && s.computers.open_there is .None
         // One that has to be reached first.
         zlo.computers.focus.go_to_thread(mut s, MINI, "later")
-        assert s.computers.open_there is .Some(_) && zlo.chat.find(s, "there") is .Some(_)
+        assert s.computers.open_there is .Some(_)
         zlo.computers.on(mut s, .Focus(.To { key: zlo.peers.THIS.clone() }))
         assert s.computers.open_there is .None
         // One whose computer does not answer.
@@ -312,8 +312,8 @@ test "a linked subagent's thread opens only on a computer added here" {
         let words = zlo.computers.focus.open_linked(mut s, "env-elsewhere", "Office", "t") ?? ""
         assert words == "This subagent runs on Office, which is not added in this app. Add it under Settings → Computers to open its thread."
         assert zlo.computers.focus.open_linked(mut s, STUDIO, "Studio", "t") is .None
-        assert s.computers.focus.key == STUDIO
-        // The whole conversation shows, over the garden of that computer.
+        // The whole conversation shows where the person is.
+        assert s.computers.focus.key == zlo.peers.THIS
         assert zlo.mission.sheet.thread(s) == .Some("t") && zlo.mission.sheet.full(s)
     }
 }
@@ -578,12 +578,11 @@ test "tunnels stay while something goes through them or is about to" {
         zlo.computers.want_pair_tunnel(mut s, target, 3000, "AAAA-BBBB-CCCC")
         zlo.computers.tunnels(mut s)
         assert s.computers.tunnels.len() == 1 && s.computers.tunnels[0].key == key
-        // Paired: the switch that follows goes through the same one.
+        // Paired: the connection that follows goes through the same one, and the app stays where it is.
         let saved = env("env-ssh", "Office")
         saved.routes = [zlo.client.environments.Route.ssh(target, 3000)]
         zlo.computers.pairing.paired(mut s, .Ok(saved), .Switch)
-        assert s.computers.tunnels.len() == 1 && s.computers.trying is .Some(_)
-        zlo.computers.focus.cancel(mut s)
+        assert s.computers.tunnels.len() == 1 && s.computers.trying is .None && s.computers.focus.key == zlo.peers.THIS
         s.computers.peers.retain { p => p.key != "env-ssh" }
         zlo.computers.tunnels(mut s)
         assert s.computers.tunnels.is_empty()
@@ -619,8 +618,8 @@ test "a notice of another computer is told once, and a press on it opens its thr
         zlo.computers.on(mut s, .Peer(.Read { key: STUDIO.clone(), generation: old, got: .Ok(again) }))
         assert told(s) == 1
         zlo.alerts.on(mut s, .Clicked { computer: STUDIO.clone(), thread_id: .Some("there"), notice: .None })
-        assert s.computers.focus.key == STUDIO && zlo.chat.find(s, "there") is .Some(_)
-        // The switch ends no telling under way.
+        assert s.computers.focus.key == zlo.peers.THIS && zlo.mission.sheet.thread(s) == .Some("there")
+        // Opening it ends no telling under way.
         assert told(s) == 1
     }
 }
@@ -719,14 +718,12 @@ test "a computer that cannot be reached leaves a way on, and only the one that m
         let w = zlo.hand.window(mut s)
         zlo.hand.tap(mut s, mut w, "Use this computer (Fedora)")
         assert !zlo.computers.focus.remote(s) && s.computers.registry.active is .ThisMac && s.computers.registry.get(STUDIO) is .Some(_) && !(s.conn is .Failed { .. })
-        // Its engine is up: it is offered once, by name, and takes over at once.
+        // Its engine is up: nobody has to press anything.
         let s = two()
         zlo.computers.focus.go(mut s, STUDIO)
         s.conn = .Failed { message: "x", retry_in: .None }
         assert conn(s, zlo.peers.THIS) == "Conn.Ready"
-        let w = zlo.hand.window(mut s)
-        assert zlo.hand.shows(w, "Use this computer (Fedora)") && !zlo.hand.shows(w, "Use Fedora") && !zlo.hand.shows(w, "Use Studio")
-        zlo.hand.tap(mut s, mut w, "Use this computer (Fedora)")
+        let _ = zlo.hand.window(mut s)
         assert !zlo.computers.focus.remote(s) && s.conn is .Ready && s.computers.focus.label == "Fedora"
         // A list that cannot be read is set aside, never overwritten.
         let s = state()

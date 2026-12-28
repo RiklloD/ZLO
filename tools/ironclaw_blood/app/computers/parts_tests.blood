@@ -457,7 +457,7 @@ test "a thread is sent to a connected computer, one at a time, and opens there" 
         assert s.computers.moving.failed is .Some(f) && f.thread == "t2"
         let run = zlo.computers.tests.need(s.computers.moving.sending.clone()).run
         zlo.computers.on(mut s, .Moving(.Landed { run, got: .Ok(zlo.client.thread_move.Moved { thread_id: "s1", already_here: false, notes: [] }) }))
-        assert !zlo.computers.moving.sending(s, zlo.peers.THIS, "mine") && s.computers.focus.key == STUDIO
+        assert !zlo.computers.moving.sending(s, zlo.peers.THIS, "mine") && s.computers.focus.key == zlo.peers.THIS && zlo.mission.sheet.thread(s) == .Some("s1")
     }
 }
 
