@@ -551,6 +551,8 @@ fn keys_read_back_and_know_whether_they_always_ask() {
         ("llm.task.outcomes", false),
         ("skills.auto_activate_learned", false),
         ("threads.own_worktrees", true),
+        ("devices.nova_runs_on", true),
+        ("devices.shell", true),
         ("skill.my.skill.auto_activate", false),
         ("skill.pdf.listing", false),
         ("extension.weather.notify.on_failure", false),

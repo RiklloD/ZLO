@@ -28,6 +28,7 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ironclaw_host_api::ids::SecretHandle;
+use ironclaw_product_contracts::device_roles::{DEVICE_ROLES_VIEW_ID, MapDevices};
 use ironclaw_product_contracts::environment_access::{
     ENVIRONMENT_DESCRIPTOR_PATH, ENVIRONMENT_PROTOCOL_VERSION, EnvironmentAccessService,
     EnvironmentDescriptor, EnvironmentId, PAIR_PATH, PEER_LINK_TTL_DAYS, PairClient, PairRequest,
@@ -39,7 +40,9 @@ use ironclaw_product_contracts::peer::{
     PEER_LINK_EXPIRES_HEADER, PEER_RESOURCES_PATH, PEER_SELF_PATH, PeerLinkError, PeerLinkRecords,
     PeerLinkService, PeerLinkSummary, PeerToolRequest, peer_link_token_handle, peer_tool_path,
 };
-use ironclaw_product_contracts::surface::{ProductSurface, ProductSurfaceCaller};
+use ironclaw_product_contracts::surface::{
+    ProductSurface, ProductSurfaceCaller, ProductSurfaceQueryRequest,
+};
 use secrecy::{ExposeSecret, SecretString};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -232,6 +235,42 @@ impl HttpPeerLinkService {
         if self.local.set((surface, owner)).is_err() {
             tracing::debug!("peer client local surface already installed");
         }
+    }
+
+    /// Nova would be cut off from this computer, and nobody would decide for
+    /// the projects she looks after here: she moves first.
+    async fn refuse_unlinking_nova(&self, environment_id: &str) -> Result<(), PeerLinkError> {
+        let Some((surface, owner)) = self.local() else {
+            return Ok(());
+        };
+        let page = surface
+            .query(
+                owner.clone(),
+                ProductSurfaceQueryRequest {
+                    view_id: DEVICE_ROLES_VIEW_ID.to_string(),
+                    input: serde_json::json!({}),
+                    cursor: None,
+                    limit: None,
+                },
+            )
+            .await;
+        let devices = match page.map(|page| page.items.into_iter().next()) {
+            Ok(Some(devices)) => serde_json::from_value::<MapDevices>(devices).ok(), // silent-ok: a host that keeps no roles
+            Ok(None) => None,
+            Err(error) => {
+                tracing::debug!(?error, "no roles to look at before unlinking");
+                None
+            }
+        };
+        if !devices.is_some_and(|devices| devices.roles.is_coo(environment_id)) {
+            return Ok(());
+        }
+        let link = self.records.get(environment_id).await?;
+        let label = link.map_or_else(|| "that computer".to_string(), |link| link.label);
+        Err(PeerLinkError::Refused(format!(
+            "Nova runs on {label}. Let her run on another computer first (Settings, Computers), \
+             then remove the link."
+        )))
     }
 
     pub(crate) fn local(&self) -> Option<&(Arc<dyn ProductSurface>, ProductSurfaceCaller)> {
@@ -814,6 +853,7 @@ impl PeerLinkService for HttpPeerLinkService {
     }
 
     async fn forget(&self, environment_id: &str) -> Result<bool, PeerLinkError> {
+        self.refuse_unlinking_nova(environment_id).await?;
         let lock = self.link_lock(environment_id);
         let _serialized = lock.lock().await;
         if let Some(link) = self.records.get(environment_id).await?

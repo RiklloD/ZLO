@@ -7,8 +7,9 @@ use std::path::Path;
 use ironclaw_config::{
     SettableError, SettableField, SettableValue, read_settable_fields, update_settable_field,
 };
-use ironclaw_host_api::ids::ActivityId;
+use ironclaw_host_api::ids::{ActivityId, CapabilityId};
 use ironclaw_host_api::resolution::Resolution;
+use ironclaw_orchestrator::device_roles::DevicePart;
 use ironclaw_product_contracts::app_settings::{
     APP_SETTINGS_ASK_COMMAND, AppSettingChange, AppSettingsRequest,
 };
@@ -36,7 +37,7 @@ use ironclaw_product_contracts::profiles::{
 use ironclaw_product_contracts::skill_listing::RebornSkillListingResponse;
 use ironclaw_product_contracts::surface::{
     BoundProductSurface, ProductSurfaceError, ProductSurfaceErrorCode, ProductSurfaceErrorKind,
-    ProductSurfaceQueryRequest,
+    ProductSurfaceInvokeRequest, ProductSurfaceQueryRequest,
 };
 use ironclaw_product_contracts::task_models::{
     BackgroundTask, TASK_MODELS_GET_COMMAND, TASK_MODELS_SET_COMMAND, TaskModels,
@@ -47,6 +48,7 @@ use serde_json::{Value, json};
 
 use super::keys::{Edit, Key, PROFILE_FIELDS, ProviderEdit, TaskPick};
 use super::{Desk, refuse};
+use crate::orchestration::devices::{ASSIGN_COMMAND_ID, Assign, NAMED_VIEW_ID, Named};
 use crate::orchestration::nova_tools::Refusal;
 use crate::reborn_services::{
     EXTENSIONS_VIEW, LLM_ACTIVE_SET_CAPABILITY, LLM_CONFIG_VIEW, LLM_PROVIDER_DELETE_CAPABILITY,
@@ -371,6 +373,27 @@ async fn threads(surface: &BoundProductSurface) -> Entries {
     )])
 }
 
+/// Which computer Nova runs on, and which the person works from.
+async fn computers(surface: &BoundProductSurface) -> Entries {
+    let named: Named = view(surface, NAMED_VIEW_ID, json!({})).await?;
+    let mut or_none = named.computers.clone();
+    or_none.push("none".into());
+    Ok(vec![
+        Entry::new(Key::Device(DevicePart::Coo), json!(named.coo))
+            .about(
+                "The computer Nova runs on, for all linked ones; null: nobody chose, and each has \
+                 a Nova of its own",
+            )
+            .options(json!(named.computers)),
+        Entry::new(
+            Key::Device(DevicePart::Shell),
+            json!(named.shell.unwrap_or_else(|| "none".into())),
+        )
+        .about("The computer the person works from: new work goes to the others first")
+        .options(json!(or_none)),
+    ])
+}
+
 async fn preference(surface: &BoundProductSurface) -> Entries {
     let chosen: UserModelPreference =
         view(surface, USER_MODEL_PREFERENCE_VIEW.id, json!({})).await?;
@@ -564,17 +587,18 @@ pub(super) async fn every(desk: &Desk) -> (Vec<Entry>, Vec<&'static str>) {
                 models(surface),
                 tasks(surface),
                 config(desk),
-                threads(surface)
+                threads(surface),
+                computers(surface)
             )
         } else {
             let none = || Ok(Vec::new());
-            (none(), none(), none(), none())
+            (none(), none(), none(), none(), none())
         }
     };
     let (
         permissions,
         profiles,
-        (models, tasks, config, threads),
+        (models, tasks, config, threads, computers),
         preference,
         skills,
         listings,
@@ -600,6 +624,7 @@ pub(super) async fn every(desk: &Desk) -> (Vec<Entry>, Vec<&'static str>) {
         ("llm", models),
         ("llm.task", tasks),
         ("threads", threads),
+        ("devices", computers),
         ("llm.model_preference", preference),
         ("skill", skills),
         ("skill listing", listings),
@@ -628,6 +653,7 @@ pub(super) async fn one(desk: &Desk, key: &Key) -> Result<Option<Entry>, Refusal
         Key::DefaultModel | Key::ModelPolicy | Key::Provider(_) => models(surface).await?,
         Key::TaskModel(_) => tasks(surface).await?,
         Key::OwnWorktrees => threads(surface).await?,
+        Key::Device(_) => computers(surface).await?,
         Key::ModelPreference => preference(surface).await?,
         Key::SkillsLearned | Key::SkillAutoActivate(_) => skills(surface, desk.operator).await?,
         Key::SkillListing(_) => listings(surface).await?,
@@ -709,6 +735,15 @@ pub(super) async fn apply(desk: &Desk, edit: Edit) -> Result<(), Refusal> {
                 .await
                 .map_err(told)?;
             checked(answer).map(|_| ())
+        }
+        Edit::Device(part, computer) => {
+            let request = ProductSurfaceInvokeRequest {
+                operation_id: CapabilityId::new(ASSIGN_COMMAND_ID).map_err(unreadable)?,
+                input: json!(Assign { part, computer }),
+                activity_id: ActivityId::new(),
+            };
+            let answer = surface.invoke(request).await.map_err(told)?;
+            checked(answer.output).map(|_| ())
         }
         Edit::SkillsLearned(enabled) => {
             let input = json!({"enabled": enabled});
