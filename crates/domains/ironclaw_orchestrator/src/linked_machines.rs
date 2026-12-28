@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use std::sync::Mutex as StdMutex;
 
 use ironclaw_host_api::ids::ThreadId;
+use ironclaw_product_contracts::device_roles::DeviceRoles;
 use ironclaw_product_contracts::environment_access::PeerLinkAccess;
 use ironclaw_product_contracts::peer::{
     DeviceFacts, PeerLinkError, PeerLinkSummary, PeerToolRequest,
@@ -110,6 +111,7 @@ impl Engine {
             caller_key: caller_key(&ctx.thread_id),
             origin_label,
             unattended: Some(self.caller_unattended(ctx)),
+            devices: None,
         })
     }
 
@@ -152,13 +154,21 @@ impl Engine {
         if links.is_empty() {
             return None;
         }
-        let here = match peers.local_environment().await {
-            Ok((_, label)) => label,
-            Err(_) => "this computer".to_string(), // silent-ok: a label only
+        let roles = match self.devices().await {
+            Ok(devices) => devices.map(|devices| devices.roles).unwrap_or_default(),
+            Err(error) => {
+                tracing::debug!(%error, "roles unreadable; the roster marks none");
+                DeviceRoles::default()
+            }
+        };
+        let (here_id, here) = match peers.local_environment().await {
+            Ok((id, label)) => (id.into_inner(), label),
+            Err(_) => (String::new(), "this computer".to_string()), // silent-ok: a label only
         };
         let mut roster = format!(
-            "This computer: {here}{}.\nLinked:",
-            device_text(&peers.local_device())
+            "This computer: {here}{}{}.\nLinked:",
+            device_text(&peers.local_device()),
+            part_text(&roles, &here_id)
         );
         for link in &links {
             let seen = match self.peer_liveness.known(&link.environment_id) {
@@ -167,9 +177,10 @@ impl Engine {
                 None => "",
             };
             roster.push_str(&format!(
-                "\n- {}{}: {} access{seen}",
+                "\n- {}{}{}: {} access{seen}",
                 link.label,
                 device_text(&link.device),
+                part_text(&roles, &link.environment_id),
                 link.access.as_str()
             ));
         }
@@ -179,6 +190,16 @@ impl Engine {
 
 /// How agents see the network of linked computers (only when one is linked).
 const LINKED_MACHINES_PROMPT: &str = include_str!("../prompts/linked_machines.md");
+
+/// `, where Nova runs`, or nothing for a computer without a part.
+fn part_text(roles: &DeviceRoles, environment_id: &str) -> &'static str {
+    match (roles.is_coo(environment_id), roles.is_shell(environment_id)) {
+        (true, true) => ", where Nova runs and the person works from",
+        (true, false) => ", where Nova runs",
+        (false, true) => ", the one the person works from",
+        (false, false) => "",
+    }
+}
 
 /// ` (macos aarch64, host mbp)`, or nothing when the facts are unknown.
 fn device_text(device: &DeviceFacts) -> String {

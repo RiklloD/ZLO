@@ -895,6 +895,7 @@ impl Engine {
                 caller_key: caller_key(&caller),
                 origin_label: origin_label.clone(),
                 unattended: Some(self.remote_unattended(record).await),
+                devices: None,
             };
             let answer = peers
                 .call_tool(&record.environment_id, "t3_delegate", request)
@@ -1166,6 +1167,7 @@ impl Engine {
                 caller_key: caller_key(&caller),
                 origin_label: String::new(),
                 unattended: Some(unattended),
+                devices: None,
             }
         };
         if record.cancel_pending {
@@ -1307,16 +1309,24 @@ impl Engine {
     }
 
     /// `environment: "auto"`: the machine with the most headroom, weighted
-    /// by each link's preference. `None` picks this machine.
+    /// by each link's preference. The computer the person works from is
+    /// spared: taken only when no other has room. `None` picks this machine.
     pub(crate) async fn pick_environment(
         &self,
         ctx: &CallContext,
     ) -> Result<Option<PeerLinkSummary>> {
         let peers = self.peers()?;
-        let mut best: Option<(f64, Option<PeerLinkSummary>)> = None;
+        let devices = self.devices().await?;
+        let spared = |environment_id: &str| {
+            let roles = devices.as_ref().map(|devices| &devices.roles);
+            roles.is_some_and(|roles| roles.is_shell(environment_id))
+        };
+        // The smallest wins: any other before the shell, then the headroom.
+        let mut best: Option<((bool, f64), Option<PeerLinkSummary>)> = None;
         let local = self.local_resources().await;
         if !local.is_full() {
-            best = Some((local.pressure(), None));
+            let here = devices.as_ref().is_some_and(|devices| devices.is_shell());
+            best = Some(((here, local.pressure()), None));
         }
         let mode = self.caller_mode(&ctx.thread_id).await;
         for link in peers.links().await.map_err(peer_error)? {
@@ -1341,7 +1351,8 @@ impl Engine {
             if resources.is_full() {
                 continue;
             }
-            let score = resources.pressure() * weight;
+            let shell = spared(&link.environment_id);
+            let score = (shell, resources.pressure() * weight);
             if best.as_ref().is_none_or(|(s, _)| score < *s) {
                 best = Some((score, Some(link)));
             }
