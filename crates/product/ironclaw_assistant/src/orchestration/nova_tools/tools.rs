@@ -5,7 +5,9 @@
 use std::collections::BTreeMap;
 
 use ironclaw_host_api::agent_plan::PlanEntryStatus;
+use ironclaw_host_api::ids::ThreadId;
 use ironclaw_orchestrator::efforts::NOVA_EFFORTS;
+use ironclaw_orchestrator::error::OrchestratorError;
 use ironclaw_orchestrator::model::{Millis, now_ms};
 use ironclaw_product_contracts::mission::*;
 use ironclaw_product_contracts::profiles::ApprovalMode;
@@ -1483,6 +1485,7 @@ enum Show {
     Computers,
     File,
     Change,
+    SideChat,
 }
 
 #[derive(Deserialize)]
@@ -1565,6 +1568,10 @@ impl Garden<'_> {
                 self.show_file(&computers, here, &reference, given(args.file))
                     .await
             }
+            Show::SideChat => {
+                let reference = given(args.project).ok_or_else(|| missing("a project"))?;
+                self.ask_aside(&computers, here, &reference).await
+            }
             Show::Change => {
                 let reference = given(args.project).ok_or_else(|| missing("a project"))?;
                 let (computer, project) = self.find(&computers, &reference)?;
@@ -1608,6 +1615,55 @@ impl Garden<'_> {
                 .to_string())
             }
         }
+    }
+
+    /// Put the person's question to a project's side chat, in the words they
+    /// wrote. The app asks it there; the project itself hears nothing.
+    async fn ask_aside(&self, computers: &[Computer], here: &Computer, reference: &str) -> Said {
+        let not_there = |why: String| {
+            Refusal::new(
+                "no_side_chat",
+                format!("{why} Answer the question yourself, from the state or mission_read."),
+            )
+        };
+        let (computer, project) = self.find(computers, reference)?;
+        if !computer.is_here() {
+            let label = line(&computer.label, 40);
+            return Err(not_there(format!(
+                "That project is on {label}, and a side chat opens only for work on this computer."
+            )));
+        }
+        let found: Found = self.ask(computer, NovaOp::Locate { project }).await?;
+        if found.put_away {
+            return Err(not_there("That project is put away.".to_string()));
+        }
+        // A cloud's conversation cannot be branched.
+        let id = ThreadId::new(found.thread_id.as_str()).map_err(OrchestratorError::from)?;
+        let hosted = match self.engine.store().thread(&id).await? {
+            Some(thread) => self.engine.is_hosted(&thread)?,
+            None => false,
+        };
+        if hosted {
+            return Err(not_there("That project runs in a cloud.".to_string()));
+        }
+        let question = self.question().await?;
+        let shown = MissionPresentDirective {
+            profile_id: Some(found.profile_id),
+            thread_id: Some(found.thread_id),
+            message: Some(question),
+            ..directive(MissionPresentAction::OpenSideChat)
+        };
+        self.ask::<MissionAck>(here, NovaOp::Present { directive: shown })
+            .await
+            .map_err(|refusal| {
+                tracing::debug!(why = %refusal.message, "a question found no app to go on in");
+                not_there("ZLO's window is not open to answer it in.".to_string())
+            })?;
+        Ok(
+            "Their question is in the project's side chat, open on their screen, and is answered \
+            there in full."
+                .to_string(),
+        )
     }
 
     /// Open a document a project made, by its name: which file that is, the

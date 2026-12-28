@@ -583,6 +583,9 @@ pub enum MissionPresentAction {
     OpenFile,
     /// Open what the last result of `thread_id` changed in the code.
     OpenChange,
+    /// Put `message`, the person's own question, to the side chat of
+    /// `thread_id` and open it there.
+    OpenSideChat,
     /// An action this build does not know (a newer gateway's): ignored.
     #[serde(other)]
     Unknown,

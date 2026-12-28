@@ -573,13 +573,14 @@ pub(in crate::orchestration) async fn present(
     mut directive: MissionPresentDirective,
     mission_hints: &MissionHintBus,
 ) -> Result<MissionAck, ProductSurfaceError> {
-    // Only an open app can keep something for later, or open what was made.
+    // Only an open app can keep something for later, open what was made, or take a question on.
     if matches!(
         directive.action,
         MissionPresentAction::HoldWords
             | MissionPresentAction::HoldStart
             | MissionPresentAction::OpenFile
             | MissionPresentAction::OpenChange
+            | MissionPresentAction::OpenSideChat
     ) && !mission_hints.is_watched()
     {
         return Err(ProductSurfaceError::validation(

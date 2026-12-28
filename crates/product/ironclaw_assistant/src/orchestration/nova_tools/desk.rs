@@ -121,13 +121,15 @@ impl NovaOp {
             | Self::Routines
             | Self::Start { .. } => true,
             // Words kept for later are words sent, and a start is a start. A
-            // document or a change opens when the person asks to see it.
+            // document or a change opens when the person asks to see it, and a
+            // side chat when they ask something.
             Self::Present { directive } => !matches!(
                 directive.action,
                 MissionPresentAction::HoldWords
                     | MissionPresentAction::HoldStart
                     | MissionPresentAction::OpenFile
                     | MissionPresentAction::OpenChange
+                    | MissionPresentAction::OpenSideChat
             ),
             Self::Open(_)
             | Self::Close { .. }
