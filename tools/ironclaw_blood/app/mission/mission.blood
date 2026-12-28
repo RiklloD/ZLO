@@ -80,6 +80,7 @@ pub fn show_section(mut s: zlo.State, section: Option<str>) {
     s.mission.section = section.clone()
     close_panels(mut s)
     s.mission.focus = .None
+    zlo.mission.bar.follow(mut s)
 }
 
 /// Places everything again and stores any seat, slot or glaze just taken.
@@ -177,6 +178,7 @@ pub fn set_map(mut s: zlo.State, move map: zlo.client.mission.MissionMap) {
         if s.mission.store.attention_at(gone) is .None && zlo.mission.bar.let_go(mut s, gone) { notice(mut s, "That was answered elsewhere. Your words are kept.") }
     }
     zlo.mission.round.tidy(mut s)
+    zlo.mission.bar.follow(mut s)
 }
 
 /// The app works on another computer now; `was` is the one it left. The garden and the camera stay as they
@@ -206,6 +208,7 @@ pub fn switched(mut s: zlo.State, was: str, now: str) {
     s.mission.loaded = loaded
     s.mission.bar = move bar
     s.mission.bar.place = ""
+    s.mission.bar.awaited = .None
     s.mission.afar = move afar
     s.mission.desk = zlo.mission.desk.Part.carried(move desk)
     s.mission.live = zlo.mission.live.carried(live, was, now)
@@ -266,6 +269,7 @@ fn stand_at(mut s: zlo.State, profile_id: str) {
     let index: Option<u64> = if s.mission.sky.planet(profile_id) is .Some(p) { .Some(p.index) } else { .None }
     if index is .Some(ix) { if !in_section(s, ix) { s.mission.section = .None } }
     s.mission.focus = .Some(profile_id.clone())
+    zlo.mission.bar.follow(mut s)
 }
 
 /// Goes to a planet: the camera dives in and its moons come out.
@@ -280,6 +284,7 @@ pub fn focus_profile(mut s: zlo.State, profile_id: str) {
     s.mission.hover = .None
     zlo.mission.rest.moved(mut s, false)
     s.mission.bar.picked = .None
+    zlo.mission.bar.follow(mut s)
     clear_way(mut s)
     zlo.mission.ledger.follow(mut s, .Some(profile_id.clone()))
     s.mission.cursor = .Some(.Profile(profile_id.clone()))
@@ -306,6 +311,7 @@ pub fn overview(mut s: zlo.State) {
     close_panels(mut s)
     let _ = zlo.mission.talk.close(mut s)
     s.mission.focus = .None
+    zlo.mission.bar.follow(mut s)
     s.mission.hover = .None
     zlo.mission.ledger.follow(mut s, .None)
     zlo.mission.talk.unfold(mut s)
@@ -447,6 +453,7 @@ pub fn returned(mut s: zlo.State) {
 /// something must be drawn again.
 pub fn poll(mut s: zlo.State) -> bool {
     mind_sleep(mut s)
+    zlo.mission.bar.keep(mut s)
     let changed = zlo.mission.live.sync(mut s)
     zlo.mission.quiet.poll(mut s)
     zlo.mission.herald.poll(mut s)

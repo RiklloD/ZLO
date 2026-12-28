@@ -1,0 +1,77 @@
+/// What is written on the garden's line belongs to whom it was written for.
+namespace zlo.mission.drafts_tests
+
+fn on_line(s: zlo.State) -> str { s.mission.bar.input.text.clone() }
+fn garden() -> zlo.State needs { std.sys.Random } { zlo.mission.driving.garden(zlo.mission.driving.calm()) }
+
+test "nova and every planet have a draft of their own" {
+    provide { std.sys.Random.Fixed } {
+        let s = garden()
+        zlo.mission.bar.focus(mut s, "for nova")
+        // A press on a planet goes there, also in the middle of a sentence.
+        zlo.mission.names.press(mut s, .Profile("zlo"))
+        assert s.mission.focus == .Some("zlo") && on_line(s) == ""
+        zlo.mission.bar.focus(mut s, "for zlo")
+        zlo.mission.names.press(mut s, .Profile("thesis"))
+        assert s.mission.focus == .Some("thesis") && on_line(s) == ""
+        // Undo does not bring the other's words here.
+        let _ = s.mission.bar.input.apply(.Undo)
+        assert on_line(s) == ""
+        zlo.mission.focus_profile(mut s, "zlo")
+        assert on_line(s) == "for zlo" && s.mission.bar.commanding()
+        zlo.mission.overview(mut s)
+        assert on_line(s) == "for nova"
+        // Sent is gone, and the others keep theirs.
+        zlo.mission.focus_profile(mut s, "zlo")
+        zlo.mission.bar.submit(mut s)
+        assert on_line(s) == "for nova"
+        zlo.mission.focus_profile(mut s, "zlo")
+        assert on_line(s) == ""
+    }
+}
+
+test "words go along only to who is picked for them" {
+    provide { std.sys.Random.Fixed } {
+        let s = garden()
+        zlo.mission.focus_profile(mut s, "zlo")
+        zlo.mission.bar.focus(mut s, "look at this")
+        zlo.mission.bar.pick(mut s, "thesis")
+        assert on_line(s) == "look at this"
+        zlo.mission.focus_profile(mut s, "zlo")
+        assert on_line(s) == ""
+        zlo.mission.focus_profile(mut s, "thesis")
+        assert on_line(s) == "look at this"
+    }
+}
+
+test "an answer stays on the line, and the draft under it stays at its planet" {
+    provide { std.sys.Random.Fixed } {
+        let s = garden()
+        zlo.mission.focus_profile(mut s, "zlo")
+        zlo.mission.bar.focus(mut s, "for zlo")
+        zlo.mission.asking.write(mut s, "q")
+        zlo.mission.bar.focus(mut s, "Friday")
+        // Stepping back keeps the answer; going somewhere puts it away.
+        zlo.mission.overview(mut s)
+        assert on_line(s) == "Friday"
+        zlo.mission.focus_profile(mut s, "thesis")
+        assert on_line(s) == ""
+        zlo.mission.focus_profile(mut s, "zlo")
+        assert on_line(s) == "for zlo"
+    }
+}
+
+test "a file read late goes where it was put" {
+    provide { std.sys.Random.Fixed } {
+        let s = garden()
+        let line = zlo.compose.files.LINE
+        zlo.mission.focus_profile(mut s, "zlo")
+        zlo.mission.bar.focus(mut s, "See ")
+        s.compose.reading.push((line.clone(), .None))
+        zlo.mission.focus_profile(mut s, "thesis")
+        zlo.compose.files.on(mut s, .Staged { thread: line.clone(), sheet: .None, all: [.File(zlo.client.attachments.StagedFile.from_bytes("a.png", "image/png", [1u8, 2u8]))] })
+        assert on_line(s) == "" && s.mission.bar.files.is_empty()
+        zlo.mission.focus_profile(mut s, "zlo")
+        assert on_line(s) == "See a.png " && s.mission.bar.files.len() == 1 && s.mission.bar.input.pills.len() == 1
+    }
+}

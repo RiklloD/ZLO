@@ -219,8 +219,6 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) {
 
 /// A press on a body or its name.
 pub fn press(mut s: zlo.State, id: zlo.mission.model.NodeId) {
-    // While the person writes, a planet is first who the words are for.
-    if zlo.mission.nova.pressed(mut s, id) { return }
     s.mission.cursor = .Some(id.clone())
     let .Profile(profile_id) = id else { zlo.mission.open_node(mut s, id); return }
     if s.mission.focus != .Some(profile_id.clone()) {

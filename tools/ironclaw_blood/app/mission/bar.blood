@@ -2,6 +2,8 @@
 ///
 /// - **The address** says where a send goes: Nova at the overview, a profile after `@` or once its planet
 ///   is entered, the open task while its sheet shows.
+/// - **Everyone has a draft of their own.** Nova and each profile keep what was written to them (`follow`); it is
+///   there again when the person is back, also after a restart. Only `pick` takes words along to someone else.
 /// - **A send always returns to the overview.** The sheet closes, the camera flies back out, and the words
 ///   fly as a light from Nova to the planet, where a new moon comes out.
 namespace zlo.mission.bar
@@ -41,7 +43,18 @@ pub struct Bar {
     pub dismissed: bool = false
     /// A draft put aside while a question is answered on the same line.
     pub aside: Option<zlo.compose.inline.Held> = .None
+    /// Whose draft is on the line: a profile or Nova; empty until the first map.
+    pub whose: str = ""
+    /// How the line was left at the others.
+    left: Map<str, Left> = Map.new()
+    /// The revision of the text that the drafts have.
+    kept: Option<u64> = .None
+    /// Whose line files still being read were put on, when the person went on before they came.
+    awaited: Option<str> = .None
 }
+
+/// What a draft does not say about a line: the computer picked, the worktree chosen, and whether it was tucked away.
+struct Left { place: str = "", own_worktree: Option<bool> = .None, dismissed: bool = false }
 
 pub enum Msg {
     Say(zlo.kit.EditorSay)
@@ -68,7 +81,7 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
             .Edit(edit) => {
                 // Backspace in the empty field lets a picked `@profile` go, back to the open sheet's task or the
                 // camera's profile.
-                if edit is .Delete { forward: false, .. } && s.mission.bar.input.text.is_empty() { s.mission.bar.picked = .None }
+                if edit is .Delete { forward: false, .. } && s.mission.bar.input.text.is_empty() && s.mission.bar.picked is .Some(_) { s.mission.bar.picked = .None; follow(mut s); s.mission.bar.input.focused = true; return }
                 match s.mission.bar.input.apply(move edit) {
                     .Changed => input_changed(mut s)
                     .Copy { text } => s.acts.push(.Copy { text })
@@ -155,14 +168,21 @@ pub fn places(s: zlo.State) -> Vec<zlo.mission.live.Place> {
 
 /// Puts `words` for `profile_id` back on the line, to start on `who`.
 pub fn take_up(mut s: zlo.State, profile_id: str, who: str, words: str) {
-    pick(mut s, profile_id)
+    turn_to(mut s, profile_id)
     s.mission.bar.place = who.clone()
     let written = s.mission.bar.input.text.trim()
-    if written.is_empty() { s.mission.bar.input.set(words) } else { back(mut s, zlo.compose.inline.words(words)) }
+    if written.is_empty() { s.mission.bar.input.set(words) } else { over(mut s, zlo.compose.inline.words(words)) }
 }
 
-/// Puts what was to be sent back on the line, over what is written there since.
+/// Puts what was to be said to Nova back in her draft, over what is written there since.
 pub fn back(mut s: zlo.State, was: zlo.compose.inline.Held) {
+    if s.mission.bar.whose.is_empty() || s.mission.bar.whose == NOVA { over(mut s, was); return }
+    let now = s.compose.store.restore(key(NOVA)) ?? zlo.compose.inline.Held {}
+    zlo.compose.drafts.keep(mut s, key(NOVA), zlo.compose.inline.join(was, now))
+}
+
+/// Puts `was` on the line, over what is written there.
+fn over(mut s: zlo.State, was: zlo.compose.inline.Held) {
     let now = held(s)
     zlo.compose.inline.fill(mut s.mission.bar.input, mut s.mission.bar.files, zlo.compose.inline.join(was, now))
 }
@@ -172,6 +192,80 @@ fn held(s: zlo.State) -> zlo.compose.inline.Held {
     let h = zlo.compose.inline.held(s.mission.bar.input, s.mission.bar.files)
     zlo.compose.inline.prune(h.pills.clone(), mut h.files)
     h
+}
+
+// ── whose draft is on the line ──
+
+/// The name a line's draft is kept by. A profile is the same one on every linked computer, and so is its draft.
+fn key(whose: str) -> str { "line:$whose" }
+
+/// Whose draft belongs on the line: who was picked, else the planet the person is at, else Nova. An open sheet has
+/// a field of its own.
+fn belongs(s: zlo.State) -> str {
+    if s.mission.bar.picked is .Some(id) { if id == NOVA || zlo.mission.profile_name(s, id) is .Some(_) { return id.clone() } }
+    if s.mission.focus is .Some(id) { if zlo.mission.profile_name(s, id) is .Some(_) { return id.clone() } }
+    NOVA.clone()
+}
+
+/// The person is somewhere else now: what they wrote stays with whom it was for, and the line has the draft of
+/// where they are. An answer being written stays on it until it is given.
+pub fn follow(mut s: zlo.State) {
+    let to = belongs(s)
+    let from = s.mission.bar.whose.clone()
+    if from == to || s.mission.queue.writing is .Some(_) { return }
+    // What is being dictated is typed out where it was said.
+    if !s.mission.bar.input.text.is_empty() || !s.mission.bar.input.composing.is_empty() { let _ = zlo.voice.leave(mut s, .Line) }
+    let written = held(s)
+    if !from.is_empty() {
+        if zlo.compose.files.pending(s, zlo.compose.files.LINE) && s.mission.bar.awaited is .None { s.mission.bar.awaited = .Some(from.clone()) }
+        let _ = s.mission.bar.left.remove(from)
+        if !written.is_empty() { s.mission.bar.left.insert(from.clone(), Left { place: s.mission.bar.place.clone(), own_worktree: s.mission.bar.own_worktree, dismissed: s.mission.bar.dismissed }) }
+        zlo.compose.drafts.keep(mut s, key(from), move written)
+        written = zlo.compose.inline.Held {}
+    }
+    let left = s.mission.bar.left.lookup(to) ?? Left {}
+    let draft = s.compose.store.restore(key(to)) ?? zlo.compose.inline.Held {}
+    zlo.compose.files.check(mut s, zlo.compose.files.LINE, draft.files)
+    zlo.compose.inline.fill(mut s.mission.bar.input, mut s.mission.bar.files, zlo.compose.inline.join(draft, written))
+    s.mission.bar.whose = to
+    s.mission.bar.kept = .None
+    s.mission.bar.place = left.place.clone()
+    s.mission.bar.own_worktree = left.own_worktree
+    s.mission.bar.dismissed = left.dismissed
+    s.mission.bar.input.focused = false
+    s.mission.bar.choosing = false
+    s.mission.bar.placing = false
+}
+
+/// After every turn: what is on the line is kept as the draft of whom it is for.
+pub fn keep(mut s: zlo.State) {
+    if s.mission.bar.whose.is_empty() || s.mission.queue.writing is .Some(_) || s.mission.bar.kept == .Some(s.mission.bar.input.rev) { return }
+    s.mission.bar.kept = .Some(s.mission.bar.input.rev)
+    zlo.compose.drafts.keep(mut s, key(s.mission.bar.whose), held(s))
+}
+
+/// Opens the line to a profile, with the draft it has.
+pub fn turn_to(mut s: zlo.State, profile_id: str) {
+    put_answer_away(mut s)
+    s.mission.bar.picked = .Some(profile_id.clone())
+    follow(mut s)
+    focus(mut s, "")
+}
+
+/// Files that left the disk are taken out of the text again.
+pub fn gone(mut s: zlo.State, keys: Vec<str>) { for k in keys { s.mission.bar.input.drop_pill(k) } }
+
+/// Files or words that were still being read as the person went on: they belong where they were put.
+fn late(mut s: zlo.State, whose: str, move all: Vec<zlo.compose.files.Staged>, text: str) {
+    let there = s.compose.store.restore(key(whose)) ?? zlo.compose.inline.Held {}
+    let (fresh, why) = zlo.compose.files.accepted(move all, there.files, zlo.compose.files.limits(s), zlo.compose.files.backend(s))
+    if !why.is_empty() { zlo.mission.notice(mut s, why) }
+    let edit = zlo.kit.Editor.of("")
+    let files: Vec<zlo.client.attachments.StagedFile> = []
+    zlo.compose.inline.fill(mut edit, mut files, move there)
+    if !text.is_empty() { let _ = edit.apply(.Insert { text: text.clone() }) }
+    zlo.compose.inline.place(mut edit, mut files, fresh)
+    zlo.compose.drafts.keep(mut s, key(whose), zlo.compose.inline.held(edit, files))
 }
 
 fn clear(mut s: zlo.State) {
@@ -184,6 +278,10 @@ pub fn takes_files(s: zlo.State) -> bool { s.page is .Mission && s.mission.loade
 
 /// What a paste or a drop gave: words, or files, each a chip where the caret stands.
 pub fn received(mut s: zlo.State, move all: Vec<zlo.compose.files.Staged>, text: str) {
+    if s.mission.bar.awaited.clone() is .Some(whose) {
+        if !zlo.compose.files.pending(s, zlo.compose.files.LINE) { s.mission.bar.awaited = .None }
+        if whose != s.mission.bar.whose { late(mut s, whose, move all, text); return }
+    }
     if !text.is_empty() { on(mut s, .Say(.Edit(.Insert { text: text.clone() }))); return }
     if all.is_empty() { return }
     if zlo.mission.queue.writing(s) is .Some(_) { zlo.mission.notice(mut s, "This question takes a text answer."); return }
@@ -196,7 +294,8 @@ pub fn received(mut s: zlo.State, move all: Vec<zlo.compose.files.Staged>, text:
     s.mission.bar.input.focused = true
 }
 
-/// Addresses the bar to a profile or Nova (from `@`, a press on its planet).
+/// Addresses the bar to a profile or Nova (from `@` or the names under the line). What is written goes along, under
+/// the draft that is there.
 pub fn pick(mut s: zlo.State, profile_id: str) {
     let text = s.mission.bar.input.text.clone()
     if text.starts_with("@") {
@@ -209,6 +308,25 @@ pub fn pick(mut s: zlo.State, profile_id: str) {
         s.mission.bar.input.anchor = end
     }
     s.mission.bar.picked = .Some(profile_id.clone())
+    if belongs(s) != s.mission.bar.whose {
+        let edit = std.mem.replace(mut s.mission.bar.input, zlo.kit.Editor.of(""))
+        let files = std.mem.replace(mut s.mission.bar.files, [])
+        let place = s.mission.bar.place.clone()
+        let own_worktree = s.mission.bar.own_worktree
+        let awaited = s.mission.bar.awaited.clone()
+        follow(mut s)
+        // Files on their way go where the words go.
+        s.mission.bar.awaited = awaited
+        if !edit.text.is_empty() {
+            s.mission.bar.place = place
+            s.mission.bar.own_worktree = own_worktree
+            if s.mission.bar.input.text.is_empty() { s.mission.bar.input = move edit; s.mission.bar.files = move files }
+            else {
+                let both = zlo.compose.inline.join(held(s), zlo.compose.inline.held(edit, files))
+                zlo.compose.inline.fill(mut s.mission.bar.input, mut s.mission.bar.files, both)
+            }
+        }
+    }
     s.mission.bar.choosing = false
     s.mission.bar.dismissed = false
     s.mission.bar.input.focused = true
@@ -255,8 +373,11 @@ pub fn rest(mut s: zlo.State) {
 fn take_back(mut s: zlo.State) {
     let draft = std.mem.replace(mut s.mission.bar.aside, .None) ?? zlo.compose.inline.Held {}
     zlo.compose.inline.fill(mut s.mission.bar.input, mut s.mission.bar.files, move draft)
+    s.mission.bar.kept = .None
     s.mission.bar.input.focused = false
     s.mission.bar.dismissed = true
+    // They may have gone somewhere else meanwhile.
+    follow(mut s)
 }
 
 /// `source_ref` was answered or withdrawn some other way while an answer to it was being written. What was
@@ -287,8 +408,8 @@ pub fn dismiss(mut s: zlo.State) {
     s.mission.bar.input.focused = false
     s.mission.bar.choosing = false
     s.mission.bar.placing = false
+    if s.mission.bar.input.text.is_empty() { s.mission.bar.picked = .None; s.mission.bar.place = ""; s.mission.bar.own_worktree = .None; follow(mut s) }
     s.mission.bar.dismissed = true
-    if s.mission.bar.input.text.is_empty() { s.mission.bar.picked = .None; s.mission.bar.place = ""; s.mission.bar.own_worktree = .None }
 }
 
 /// Why the files in `said` cannot go where the line is addressed. It keeps them, and its words.
