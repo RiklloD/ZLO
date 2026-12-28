@@ -368,8 +368,10 @@ priv fn push_note(
     touch(mut t)
 }
 
-/// When the newest stored prompt of the person's was sent.
+/// When the newest prompt of the person's was sent: one that is not stored yet, else the newest that is.
 pub fn Transcript.last_prompt_sent_ms(t: Transcript) -> Option<i64> {
+    let k = t.pending.len()
+    while k > 0 { k -= 1; if t.pending[k].steer is .None { return .Some(t.pending[k].sent_ms) } }
     let i = t.stored.len()
     while i > 0 {
         i -= 1

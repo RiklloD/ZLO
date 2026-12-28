@@ -87,6 +87,9 @@ test "reopened_chat_shows_stored_tools_around_a_steer_and_result_cards" {
     let prompts = t.prompts()
     assert prompts.len() == 1 && prompts[0].text == "review it"
     assert t.last_prompt_sent_ms() is .Some(_)
+    // One just sent counts before it is stored.
+    let _ = t.push_pending_user("and then?", [], 1_900_000_000_000)
+    assert t.last_prompt_sent_ms() == .Some(1_900_000_000_000)
 }
 
 /// A run an automation started shows what it asks, and says who sent it.
