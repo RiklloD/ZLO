@@ -243,6 +243,9 @@ priv fn failed(mut s: zlo.State, thread: str, why: str) {
     if zlo.compose.at(s, thread).is_some() { zlo.compose.set_error(mut s, thread, why) } else { zlo.pop.tell(mut s, zlo.pop.Toast { text: "Couldn't switch the model", detail: why.clone(), tone: .Bad }) }
 }
 
+/// How far a hand may slip while it clicks a tab of the rail, before it is dragging it.
+priv const CLICK_SLOP: f32 = 4.0
+
 fn on(mut s: zlo.State, move msg: Msg) {
     match move msg {
         .Read { thread, turn, route } => {
@@ -339,7 +342,9 @@ fn on(mut s: zlo.State, move msg: Msg) {
             let .Some(i) = at(s, thread) else { return }
             if !done { s.compose.pickers[i].moving = .Some((provider, dy)); return }
             s.compose.pickers[i].moving = .None
-            if !cancelled { reorder(mut s, i, provider, dy) }
+            if cancelled { return }
+            // A control that can be dragged keeps its whole press: one that went nowhere is the click on its tab.
+            if dy.abs() < CLICK_SLOP { s.compose.pickers[i].rail = .Provider { id: provider } } else { reorder(mut s, i, provider, dy) }
         }
         .Aim { thread, x, y, done, cancelled } => {
             let .Some(i) = at(s, thread) else { return }
