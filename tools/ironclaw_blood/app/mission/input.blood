@@ -187,6 +187,7 @@ pub fn typed(mut s: zlo.State, t: str) -> bool {
     // Under the conversation there is one thing to type into.
     if zlo.mission.talk.showing(s) { zlo.mission.bar.focus(mut s, t); return true }
     // Nor of what is typed: a letter there is one of the message, and never a command.
+    if zlo.mission.aside.shown(s) { return zlo.mission.sheet.write(mut s, t) }
     if whole(s) is .Some(id) { return !zlo.mission.reader.shown(s) && zlo.compose.type_in(mut s, id, t) }
     if zlo.mission.round.hears(s) {
         let took = match t {

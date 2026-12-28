@@ -401,6 +401,9 @@ pub enum MissionPresentAction {
     OpenFile
     /// Open what the last result of `thread_id` changed in the code.
     OpenChange
+    /// Put `message`, the person's own question, to the side chat of
+    /// `thread_id` and open it there.
+    OpenSideChat
 }
 
 /// A place in the app beside the garden, for `OpenPlace`.

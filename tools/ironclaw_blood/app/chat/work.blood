@@ -162,8 +162,11 @@ priv fn read(
     }
     if move lineage is .Some(.Ok(l)) {
         // A native fork already carries its parent's messages in its own timeline.
-        let prefix = l.forked_from is .Some(from) && !from.is_native_fork()
-        let merged = !l.merges_in.is_empty()
+        // What a side chat was told of the work beside it is nothing the person has to read again.
+        let own = s.chat.talks[i].aside
+        let prefix = !own && l.forked_from is .Some(from) && !from.is_native_fork()
+        let merged = !own && !l.merges_in.is_empty()
+        if own && l.forked_from is .Some(from) && from.is_native_fork() && from.created_at > 0 { s.chat.talks[i].t.set_hide_before_ms(.Some(from.created_at)); zlo.chat.refold(mut s, i) }
         // The strip names both by their titles, also those the list does not reach back to.
         let kin: Vec<str> = []
         if l.delegated_from is .Some(t) { kin.push(t.parent_thread_id.clone()) }

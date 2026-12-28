@@ -1,0 +1,84 @@
+/// Asking beside a project: the question goes to its side chat and nowhere else, the card is one step
+/// back, and each project keeps its own.
+namespace zlo.mission.aside_tests
+
+fn scene() -> zlo.State needs { std.sys.Random } {
+    let s = zlo.mission.driving.garden(zlo.mission.driving.calm())
+    assert zlo.scenes.pane.set(mut s, "mission-sheet-result")
+    s.mission.live.sent.clear()
+    s
+}
+
+fn asked(s: zlo.State) -> Vec<(str, str)> { s.mission.aside.asked.clone() }
+
+/// Nova hands the question `words` about `thread` on.
+fn hands_on(mut s: zlo.State, thread: str, words: str) {
+    zlo.mission.live.present(mut s, zlo.client.mission.MissionPresentDirective { action: .Known(.OpenSideChat), thread_id: .Some(thread.clone()), message: .Some(words.clone()) })
+}
+
+test "a question from the card goes to the side chat and the card is one step back" {
+    provide { std.sys.Random.Fixed } {
+        let s = scene()
+        zlo.mission.sheet.on(mut s, .Say(.Edit(.Insert { text: "use the new figure" })))
+        zlo.mission.sheet.on(mut s, .Aside)
+        assert zlo.mission.aside.shown(s) && s.mission.sheet.reply.text == ""
+        // Neither a number nor a letter does what it does on the card.
+        zlo.mission.driving.typed(mut s, "1")
+        zlo.mission.driving.typed(mut s, "e")
+        assert s.mission.sheet.reply.text == "1e" && s.mission.settling is .None
+        zlo.mission.sheet.on(mut s, .Send)
+        assert asked(s) == [("thesis-ch3", "1e")] && s.mission.sheet.reply.text == ""
+        assert s.mission.live.sent.is_empty()
+        // Half a question stays there, and what was to be told waits on the card.
+        zlo.mission.sheet.on(mut s, .Say(.Edit(.Insert { text: "and why" })))
+        zlo.mission.driving.key(mut s, .Escape)
+        zlo.mission.driving.key(mut s, .Escape)
+        assert !zlo.mission.aside.shown(s) && zlo.mission.sheet.thread(s) == .Some("thesis-ch3")
+        assert s.mission.sheet.reply.text == "use the new figure"
+        zlo.mission.sheet.on(mut s, .Aside)
+        assert s.mission.sheet.reply.text == "and why"
+    }
+}
+
+test "nova's question opens the side chat of a finished and of a running project" {
+    provide { std.sys.Random.Fixed } {
+        for (thread, elsewhere) in [("thesis-ch3", "zlo-build"), ("zlo-build", "thesis-ch3")] {
+            let s = zlo.mission.driving.garden(zlo.mission.driving.calm())
+            zlo.mission.talk.open(mut s)
+            s.mission.live.sent.clear()
+            hands_on(mut s, thread, "Why is it slow?")
+            assert zlo.mission.aside.shown(s) && zlo.mission.sheet.thread(s) == .Some(thread.clone())
+            assert asked(s) == [(thread.clone(), "Why is it slow?")]
+            // Nothing went to the project: at most it counts as read.
+            for r in s.mission.live.sent { assert r is .MarkRead(_) | .MarkAttention(_) | .TurnedToNova(_) }
+            // Another project shows its card, and this one its own when the person is back.
+            if zlo.mission.live.node_for(s, elsewhere) is .Some(id) { zlo.mission.open_node(mut s, id) }
+            assert !zlo.mission.aside.shown(s) && zlo.mission.sheet.thread(s) == .Some(elsewhere.clone())
+            zlo.mission.aside.on(mut s, .Made { parent: thread.clone(), child: "side" })
+            zlo.mission.aside.on(mut s, .Asked { parent: thread.clone(), got: .Ok(zlo.scenes.pane.ack()) })
+            assert zlo.mission.sheet.thread(s) == .Some(elsewhere.clone()) && zlo.chat.find(s, "side") is .None
+            zlo.mission.aside.enter(mut s)
+            assert zlo.mission.aside.reading(s) is .None
+            // Named by its own thread, it opens on the card it belongs to.
+            zlo.mission.command.open(mut s, "side")
+            assert zlo.mission.sheet.thread(s) == .Some(thread.clone()) && zlo.mission.aside.reading(s) == .Some("side")
+        }
+    }
+}
+
+test "questions go out one at a time and one that failed is in the field again" {
+    provide { std.sys.Random.Fixed } {
+        let s = scene()
+        zlo.mission.aside.enter(mut s)
+        zlo.mission.aside.ask(mut s, "thesis-ch3", "one")
+        zlo.mission.aside.ask(mut s, "thesis-ch3", "two")
+        assert asked(s) == [("thesis-ch3", "one")]
+        zlo.mission.aside.on(mut s, .Made { parent: "thesis-ch3", child: "side" })
+        assert zlo.mission.aside.reading(s) == .Some("side") && zlo.chat.find(s, "side") is .Some(_)
+        zlo.mission.aside.on(mut s, .Asked { parent: "thesis-ch3", got: .Ok(zlo.scenes.pane.ack()) })
+        assert asked(s) == [("thesis-ch3", "one"), ("thesis-ch3", "two")]
+        zlo.mission.aside.on(mut s, .Asked { parent: "thesis-ch3", got: .Err(zlo.client.Failure.of_kind(.NotThere)) })
+        assert s.mission.sheet.reply.text == "two" && !zlo.mission.aside.trouble(s, "thesis-ch3").is_empty()
+        assert s.mission.live.sent.is_empty()
+    }
+}

@@ -46,6 +46,8 @@ pub struct Talk {
     pub lane: Option<u64> = .None
     pub live: zlo.client.StreamStatus = .Connecting
     pub loaded: bool = false
+    /// It is a side chat, read beside what it was forked from: it shows only its own words.
+    pub aside: bool = false
     /// The stream has said how the runs before it stand: that is the first thing it tells, and no news.
     pub caught_up: bool = false
     pub error: str = ""

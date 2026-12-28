@@ -329,6 +329,8 @@ pub fn out(mut s: zlo.State) -> bool { step_back(mut s, zlo.mission.pane.covers(
 fn step_back(mut s: zlo.State, timeline: bool) -> bool {
     if zlo.mission.pictures.back(mut s) || zlo.mission.nova.hush(mut s) { return true }
     if zlo.mission.reader.close(mut s) { zlo.mission.round.resume(mut s); return true }
+    // The side chat gives its card back before that closes.
+    if zlo.mission.aside.leave(mut s) { return true }
     // The whole conversation gives the garden back before its sheet closes.
     if zlo.mission.sheet.narrow(mut s) { return true }
     if zlo.mission.round.going(s) {

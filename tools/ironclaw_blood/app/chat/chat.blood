@@ -137,6 +137,17 @@ pub fn open(mut s: zlo.State, thread_id: str) {
     zlo.chat.asks.refresh(mut s)
 }
 
+/// Opens a side chat, which is read beside the conversation it was forked from.
+pub fn open_aside(mut s: zlo.State, thread_id: str) {
+    let known = find(s, thread_id) is .Some(_)
+    open(mut s, thread_id)
+    if !known { if find(s, thread_id) is .Some(i) { s.chat.talks[i].aside = true } }
+}
+
+/// Whether it is known where the words of the side chat `c` begin: before that, those it was forked with
+/// would show for a moment.
+pub fn told_aside(c: Talk) -> bool { c.staged || c.loaded && c.work.lineage_loaded }
+
 /// Ends an open conversation: its stream stops and nothing of it is kept.
 pub fn close(mut s: zlo.State, thread_id: str) {
     let .Some(i) = find(s, thread_id) else { return }

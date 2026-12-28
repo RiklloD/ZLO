@@ -18,7 +18,7 @@ pub fn reach(mut s: zlo.State, host: u64) needs { zlo.host.Mac } {
 
 fn landing(s: zlo.State) -> Option<str> {
     if s.chat.stage.is_empty() && zlo.mission.sheet.shown(s) && !zlo.mission.sheet.full(s) {
-        if zlo.mission.sheet.hears(s) && zlo.mission.ask.takes_words(s) is .None { return zlo.mission.sheet.thread(s) }
+        if !zlo.mission.aside.shown(s) && zlo.mission.sheet.hears(s) && zlo.mission.ask.takes_words(s) is .None { return zlo.mission.sheet.thread(s) }
         return .None
     }
     if zlo.mac.snaps.landing(s) is .Some(thread) { return .Some(thread) }
