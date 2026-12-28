@@ -5,6 +5,7 @@
 use std::collections::BTreeMap;
 
 use ironclaw_host_api::agent_plan::PlanEntryStatus;
+use ironclaw_orchestrator::efforts::NOVA_EFFORTS;
 use ironclaw_orchestrator::model::{Millis, now_ms};
 use ironclaw_product_contracts::mission::*;
 use ironclaw_product_contracts::profiles::ApprovalMode;
@@ -87,6 +88,17 @@ fn files_told(sent: usize, taken: usize, computer: &Computer) -> String {
 }
 
 /// A given word, unless it is blank.
+/// The effort Nova named, when it is one of hers to choose.
+fn chosen(effort: Option<String>) -> Result<Option<String>, Refusal> {
+    match given(effort) {
+        Some(e) if !NOVA_EFFORTS.contains(&e.as_str()) => {
+            let error = super::desk::wrong_effort();
+            Err(Refusal::new("invalid_effort", error.to_string()))
+        }
+        effort => Ok(effort),
+    }
+}
+
 fn given(value: Option<String>) -> Option<String> {
     value
         .map(|v| v.trim().to_string())
@@ -417,6 +429,24 @@ fn project_text(computer: &Computer, view: &ProjectView, now: Millis) -> String 
             );
         }
     }
+    if let Some(branch) = &view.branch {
+        let merged = if branch.unmerged {
+            "not in main yet"
+        } else {
+            "with nothing that is not in main"
+        };
+        out.push_str(&format!(
+            "\nIts branch: {}, {merged}",
+            line(&branch.name, 120)
+        ));
+        if branch.uncommitted > 0 {
+            out.push_str(&format!(
+                "; {} changed but not committed",
+                count(branch.uncommitted as usize)
+            ));
+        }
+        out.push('.');
+    }
     if !view.made.is_empty() {
         out.push_str("\nMade:");
         for file in &view.made {
@@ -504,6 +534,8 @@ struct StartArgs {
     new_profile: Option<NewArea>,
     goal: String,
     prompt: String,
+    effort: Option<String>,
+    own_worktree: Option<bool>,
     computer: Option<String>,
     files: Option<Vec<usize>>,
 }
@@ -536,6 +568,7 @@ impl Garden<'_> {
     async fn start(&self, args: StartArgs) -> Said {
         let goal = given(Some(args.goal)).ok_or_else(|| missing("a goal"))?;
         let prompt = given(Some(args.prompt)).ok_or_else(|| missing("a prompt"))?;
+        let effort = chosen(args.effort)?;
         let computers = self.recall().await?;
         // Read before anything is made: a file that cannot go stops it all.
         let wanted = args.files.as_deref();
@@ -563,6 +596,8 @@ impl Garden<'_> {
             profile_id: profile_id.clone(),
             prompt: prompt.clone(),
             goal: goal.clone(),
+            effort: effort.clone(),
+            own_worktree: args.own_worktree,
             files,
         };
         let started = match self.ask::<MissionStartResponse>(computer, op).await {
@@ -575,6 +610,8 @@ impl Garden<'_> {
                     prompt,
                     goal: Some(goal),
                     computer: computer.environment_id.clone(),
+                    effort,
+                    own_worktree: args.own_worktree,
                 };
                 return self.hold_start(&computers, computer, start).await;
             }
@@ -593,7 +630,20 @@ impl Garden<'_> {
         match started.thread_id {
             Some(id) => {
                 let place = opened.map(|name| format!("Opened {name}, which is new. "));
-                let carried = files_told(sent, started.attached as usize, computer);
+                let mut carried = match (effort, &started.effort) {
+                    (Some(asked), Some(got)) if asked == *got => String::new(),
+                    (Some(asked), Some(got)) => {
+                        format!(" It thinks at {got}: its model has no {asked}.")
+                    }
+                    (Some(asked), None) => {
+                        format!(" {asked} was not set: what it runs on picks its own level.")
+                    }
+                    (None, _) => String::new(),
+                };
+                if let Some(branch) = &started.worktree_branch {
+                    carried.push_str(&format!(" It works on its own branch, {branch}."));
+                }
+                carried.push_str(&files_told(sent, started.attached as usize, computer));
                 if let Some(route) = started.placement {
                     let status = if route.queued {
                         "Queued, waiting for capacity"
@@ -1235,6 +1285,7 @@ struct ScheduleArgs {
     profile: Option<String>,
     title: Option<String>,
     prompt: Option<String>,
+    effort: Option<String>,
     at: Option<String>,
     #[serde(default)]
     days: Vec<Day>,
@@ -1287,6 +1338,7 @@ impl Garden<'_> {
                 let profile = given(args.profile).ok_or_else(|| missing("a profile"))?;
                 let prompt = given(args.prompt).ok_or_else(|| missing("a prompt"))?;
                 let title = given(args.title).ok_or_else(|| missing("a title"))?;
+                let effort = chosen(args.effort)?;
                 let (computer, profile_id) =
                     self.place(&computers, args.computer.as_deref(), &profile)?;
                 let made: RoutineRow = self
@@ -1298,6 +1350,7 @@ impl Garden<'_> {
                             profile_id: Some(profile_id),
                             title: Some(title),
                             prompt: Some(prompt),
+                            effort,
                             schedule: Some(schedule),
                         }),
                     )
@@ -1323,6 +1376,7 @@ impl Garden<'_> {
                     profile_id: None,
                     title: None,
                     prompt: None,
+                    effort: None,
                     schedule: None,
                 }),
             )

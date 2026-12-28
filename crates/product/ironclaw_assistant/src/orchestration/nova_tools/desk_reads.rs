@@ -11,8 +11,8 @@ use ironclaw_product_contracts::profiles::MAX_ABOUT_CHARS;
 use serde_json::json;
 
 use super::desk::{
-    Call, Found, NovaState, ProjectView, Result, Search, SearchPage, SearchRow, holds, profile_of,
-    projects, request,
+    Call, Found, NovaState, OwnBranch, ProjectView, Result, Search, SearchPage, SearchRow,
+    Unmerged, holds, profile_of, projects, request,
 };
 use super::words::{file_names, names_thread, purpose_from_soul};
 use crate::orchestration::made::handed_over;
@@ -89,6 +89,7 @@ impl Call<'_> {
             ),
         );
         let mut map = map?;
+        let unmerged = self.unmerged(&map).await;
         strip_private(&mut map);
         let rules = self.engine.store().all_rules(&self.owner()).await?;
         let purposes = profiles?
@@ -105,6 +106,7 @@ impl Call<'_> {
             })
             .collect();
         Ok(NovaState {
+            unmerged,
             map,
             purposes,
             capacity: match &resources {
@@ -117,6 +119,74 @@ impl Call<'_> {
                 .map(|share| (share * 100.0).round().clamp(0.0, 100.0) as u8),
             rules,
         })
+    }
+
+    /// The branch `id` works on in a worktree of its own.
+    async fn own_branch(&self, id: &ThreadId) -> Option<OwnBranch> {
+        let read = async {
+            let thread = self.engine.owned_thread(id, &self.scope).await?;
+            let view = self.engine.worktree_status(&thread).await?;
+            let unmerged = self.engine.unmerged_projects().await?;
+            Ok::<_, OrchestratorError>(OwnBranch {
+                name: view["branch"].as_str().unwrap_or_default().to_string(),
+                unmerged: unmerged.iter().any(|(of, _)| of == id),
+                uncommitted: view["dirtyCount"].as_u64().unwrap_or(0),
+            })
+        };
+        match read.await {
+            Ok(branch) => Some(branch),
+            Err(error) => {
+                if error.code() != "no_worktree" {
+                    tracing::debug!(%error, "a project's branch not read");
+                }
+                None
+            }
+        }
+    }
+
+    /// What is over and not in main yet, of the profiles Nova sees; also
+    /// what was put away.
+    async fn unmerged(&self, map: &MissionMap) -> Option<Vec<Unmerged>> {
+        let read = async {
+            let open = self.engine.unmerged_projects().await?;
+            if open.is_empty() {
+                return Ok(Vec::new());
+            }
+            let store = self.engine.store();
+            let threads = store.inbox_threads(&self.owner()).await?;
+            let records = store.inbox_records(&self.owner()).await?;
+            let private = private_profiles(map);
+            let mut out = Vec::new();
+            for (id, branch) in open {
+                let Some(thread) = threads.iter().find(|t| t.thread_id == id) else {
+                    continue;
+                };
+                let profile_id = profile_of(&threads, &id);
+                if private.contains(&profile_id)
+                    || thread.facts.running
+                    || thread.facts.live_children
+                {
+                    continue;
+                }
+                let named = records.get(id.as_str()).and_then(|r| r.title.clone());
+                out.push(Unmerged {
+                    thread_id: id.to_string(),
+                    profile_id,
+                    title: named.or_else(|| thread.title.clone()).unwrap_or_default(),
+                    branch: branch.to_string(),
+                });
+            }
+            Ok::<_, OrchestratorError>(out)
+        };
+        // Beside her message: git answers at once, or it is left out.
+        match tokio::time::timeout(std::time::Duration::from_secs(2), read).await {
+            Ok(Ok(open)) => Some(open),
+            Ok(Err(error)) => {
+                tracing::debug!(%error, "unmerged branches not read");
+                None
+            }
+            Err(_) => None,
+        }
     }
 
     /// The thread `given` names among the person's own, with all of them.
@@ -223,6 +293,7 @@ impl Call<'_> {
             .or_else(|| record.and_then(|r| r.title.clone()))
             .unwrap_or(answer.title);
         let latest = self.engine.store().latest_outcome(&id).await?;
+        let branch = self.own_branch(&id).await;
         Ok(ProjectView {
             thread_id: id.to_string(),
             profile_id,
@@ -237,6 +308,7 @@ impl Call<'_> {
             project,
             outcome: answer.outcome,
             changed: latest.as_ref().and_then(|o| o.changed),
+            branch,
             made: latest.and_then(|o| o.made).unwrap_or_default(),
             answer: answer.answer,
             truncated: answer.truncated,

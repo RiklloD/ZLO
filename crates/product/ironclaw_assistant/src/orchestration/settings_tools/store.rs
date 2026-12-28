@@ -22,6 +22,9 @@ use ironclaw_product_contracts::operator_llm::{
     LlmConfigSnapshot, LlmProviderView, SetUserModelPreferenceRequest, USER_MODEL_PREFERENCE_VIEW,
     UserModelPreference,
 };
+use ironclaw_product_contracts::orchestration::{
+    ORCHESTRATOR_PROVIDERS_VIEW, ORCHESTRATOR_ROUTE_COMMAND, OrchestratorRouteRequest,
+};
 use ironclaw_product_contracts::product_wire::{
     RebornNotificationChannelsResponse, RebornOperatorConfigListResponse,
     RebornOperatorConfigSetProductRequest, RebornSkillListResponse, SettingsToolPermissionState,
@@ -357,6 +360,17 @@ async fn tasks(surface: &BoundProductSurface) -> Entries {
     ])
 }
 
+async fn threads(surface: &BoundProductSurface) -> Entries {
+    let providers: Value = view(surface, ORCHESTRATOR_PROVIDERS_VIEW.id, json!({})).await?;
+    let on = providers["ownWorktrees"]
+        .as_bool()
+        .ok_or_else(|| unreadable("no ownWorktrees"))?;
+    Ok(vec![Entry::new(Key::OwnWorktrees, json!(on)).about(
+        "Whether a new project of a profile whose folder is a git repository starts in a \
+         worktree and branch of its own",
+    )])
+}
+
 async fn preference(surface: &BoundProductSurface) -> Entries {
     let chosen: UserModelPreference =
         view(surface, USER_MODEL_PREFERENCE_VIEW.id, json!({})).await?;
@@ -546,15 +560,21 @@ pub(super) async fn every(desk: &Desk) -> (Vec<Entry>, Vec<&'static str>) {
     let (surface, operator) = (&desk.surface, desk.operator);
     let shared = async {
         if operator {
-            tokio::join!(models(surface), tasks(surface), config(desk))
+            tokio::join!(
+                models(surface),
+                tasks(surface),
+                config(desk),
+                threads(surface)
+            )
         } else {
-            (Ok(Vec::new()), Ok(Vec::new()), Ok(Vec::new()))
+            let none = || Ok(Vec::new());
+            (none(), none(), none(), none())
         }
     };
     let (
         permissions,
         profiles,
-        (models, tasks, config),
+        (models, tasks, config, threads),
         preference,
         skills,
         listings,
@@ -579,6 +599,7 @@ pub(super) async fn every(desk: &Desk) -> (Vec<Entry>, Vec<&'static str>) {
         ("profile", profiles),
         ("llm", models),
         ("llm.task", tasks),
+        ("threads", threads),
         ("llm.model_preference", preference),
         ("skill", skills),
         ("skill listing", listings),
@@ -606,6 +627,7 @@ pub(super) async fn one(desk: &Desk, key: &Key) -> Result<Option<Entry>, Refusal
         Key::Profile { id, .. } => profile_entries(&profile(surface, id).await?)?,
         Key::DefaultModel | Key::ModelPolicy | Key::Provider(_) => models(surface).await?,
         Key::TaskModel(_) => tasks(surface).await?,
+        Key::OwnWorktrees => threads(surface).await?,
         Key::ModelPreference => preference(surface).await?,
         Key::SkillsLearned | Key::SkillAutoActivate(_) => skills(surface, desk.operator).await?,
         Key::SkillListing(_) => listings(surface).await?,
@@ -671,6 +693,22 @@ pub(super) async fn apply(desk: &Desk, edit: Edit) -> Result<(), Refusal> {
                 .await
                 .map(|_| ())
                 .map_err(told)
+        }
+        Edit::OwnWorktrees(enabled) => {
+            let request = OrchestratorRouteRequest {
+                thread_id: String::new(),
+                provider: None,
+                model: None,
+                effort: None,
+                picker: None,
+                idle_compact: None,
+                own_worktrees: Some(enabled),
+            };
+            let answer = ORCHESTRATOR_ROUTE_COMMAND
+                .invoke_on(surface, request, ActivityId::new())
+                .await
+                .map_err(told)?;
+            checked(answer).map(|_| ())
         }
         Edit::SkillsLearned(enabled) => {
             let input = json!({"enabled": enabled});

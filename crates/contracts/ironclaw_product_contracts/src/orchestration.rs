@@ -155,6 +155,10 @@ pub struct OrchestratorRouteRequest {
     /// like `picker`) instead of switching the thread's route.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub idle_compact: Option<bool>,
+    /// Whether new projects in a git repository start in a worktree of their
+    /// own (engine-wide; `thread_id` is not looked at).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub own_worktrees: Option<bool>,
 }
 
 /// Merge fork `thread_id` back into its source (or `target_thread_id`).

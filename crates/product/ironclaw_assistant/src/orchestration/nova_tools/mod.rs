@@ -51,6 +51,7 @@ use ironclaw_loop_host::{
     CapabilityResultWrite, DurablePersistence, SyntheticCapability, SyntheticCapabilityDescriptor,
     SyntheticCapabilityEffect, SyntheticCapabilityHandler, SyntheticCapabilityInvocation,
 };
+use ironclaw_orchestrator::efforts::NOVA_EFFORTS;
 use ironclaw_orchestrator::engine::Engine;
 use ironclaw_orchestrator::model::ThreadRecord;
 use ironclaw_product_contracts::surface::{ProductSurface, ProductSurfaceCaller};
@@ -161,6 +162,7 @@ pub(super) fn open_desk(engine: &Arc<Engine>, handle: &Arc<NovaSurfaceHandle>) {
 /// Each tool's name, description and input schema.
 pub(super) fn nova_tool_specs() -> [(&'static str, &'static str, Value); 9] {
     let reference = "Its reference, as in the state of things: 3f2a9c1e or 3f2a9c1e@mac.";
+    let effort = json!({"type": "string", "enum": NOVA_EFFORTS, "description": "How hard it thinks. Leave it out for medium, which fits most work; high or xhigh for hard work, such as a design, a stubborn bug or a decision with much at stake."});
     let files = json!({"type": "array", "items": {"type": "integer", "minimum": 1}, "description": "Which files (pictures too) of the person's message go with it, counted from 1 in the order they sent them. Leave it out and all of them go. [] sends none. With no files in this message, the numbers are of the last ones they sent."});
     [
         (
@@ -202,6 +204,8 @@ pub(super) fn nova_tool_specs() -> [(&'static str, &'static str, Value); 9] {
                     },
                     "goal": {"type": "string", "description": "The project's name: what will be true when it is done, under 60 characters."},
                     "prompt": {"type": "string", "description": "The brief. The agent sees only this, so it must stand alone."},
+                    "effort": effort,
+                    "own_worktree": {"type": "boolean", "description": "In a git repository a project gets a worktree and branch of its own. false only when the person wants it done in the folder itself."},
                     "files": files,
                     "computer": {"type": "string", "description": "Leave out unless the person named one, or what it needs is on one alone."}
                 },
@@ -260,6 +264,7 @@ pub(super) fn nova_tool_specs() -> [(&'static str, &'static str, Value); 9] {
                     "profile": {"type": "string", "description": "create: who does it (id). list: only this profile."},
                     "title": {"type": "string", "description": "create: its name, under 60 characters."},
                     "prompt": {"type": "string", "description": "create: the brief for every run, complete in itself."},
+                    "effort": effort,
                     "at": {"type": "string", "description": "create: time of day, HH:MM, 24 h, local time."},
                     "days": {"type": "array", "items": {"type": "string", "enum": ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]}, "description": "create, with at: leave out for every day."},
                     "every_minutes": {"type": "integer", "minimum": 1, "description": "create, instead of at."},

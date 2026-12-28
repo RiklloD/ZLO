@@ -3,6 +3,7 @@
 
 use ironclaw_host_api::agent_plan::{QuestionAnswer, QuestionValue};
 use ironclaw_host_api::ids::ThreadId;
+use ironclaw_orchestrator::efforts::NOVA_EFFORTS;
 use ironclaw_orchestrator::error::OrchestratorError;
 use ironclaw_orchestrator::inbox::InboxThread;
 use ironclaw_orchestrator::model::{Millis, now_ms};
@@ -80,6 +81,11 @@ impl Call<'_> {
     /// The person's own message starts it; any other run only proposes it
     /// (`ConfirmStart` on their screen).
     pub(super) async fn start(&self, start: MissionStartRequest) -> Result<Value> {
+        if let Some(effort) = start.effort.as_deref()
+            && !NOVA_EFFORTS.contains(&effort)
+        {
+            return Err(super::desk::wrong_effort());
+        }
         self.invoke(
             "Starting it",
             MISSION_START_COMMAND_ID,

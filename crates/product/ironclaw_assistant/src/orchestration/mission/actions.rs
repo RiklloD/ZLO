@@ -4,6 +4,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use ironclaw_host_api::ids::{ActivityId, ThreadId};
+use ironclaw_orchestrator::efforts::NOVA_EFFORTS;
 use ironclaw_orchestrator::engine::Engine;
 use ironclaw_orchestrator::model::{ProfileId, now_ms};
 use ironclaw_orchestrator::profiles::ProfileOwner;
@@ -202,6 +203,17 @@ pub(in crate::orchestration) async fn start_project(
         return Err(ProductSurfaceError::not_found());
     }
 
+    // The lightest and the heaviest are the person's to pick, on the thread.
+    if request.origin == MissionOrigin::Nova
+        && let Some(effort) = request.effort.as_deref()
+        && !NOVA_EFFORTS.contains(&effort)
+    {
+        return Err(ProductSurfaceError::validation(
+            "effort",
+            ProductSurfaceValidationCode::InvalidValue,
+        ));
+    }
+
     if request.origin == MissionOrigin::Nova && !request.confirmed {
         let reason = format!(
             "Nova wants to start a project in `{}` — confirm to launch.",
@@ -220,6 +232,8 @@ pub(in crate::orchestration) async fn start_project(
                     prompt: prompt.to_string(),
                     goal: request.goal.clone(),
                     computer: None,
+                    effort: request.effort.clone(),
+                    own_worktree: request.own_worktree,
                 }),
                 message: Some(reason.clone()),
                 place: None,
@@ -232,6 +246,8 @@ pub(in crate::orchestration) async fn start_project(
             profile_id: request.profile_id,
             needs_confirmation: true,
             confirmation_reason: Some(reason),
+            worktree_branch: None,
+            effort: None,
             attached: 0,
         });
     }
@@ -324,7 +340,27 @@ pub(in crate::orchestration) async fn start_project(
         .place_project(&tid, &scope_of(caller), work)
         .await
         .map_err(map_orch_error)?;
+    let mut effort = None;
+    let mut worktree = None;
+    // A provider's cloud picks the effort itself, and checks out the
+    // repository there.
     if !placement.as_ref().is_some_and(|p| p.cloud) {
+        // Read again: placing it may have changed what it runs on.
+        let thread = engine
+            .owned_thread(&tid, &scope_of(caller))
+            .await
+            .map_err(map_orch_error)?;
+        if let Some(wanted) = request.effort.as_deref() {
+            effort = engine
+                .choose_effort(&thread, wanted)
+                .await
+                .map_err(map_orch_error)?;
+        }
+        let name = request.goal.as_deref().filter(|goal| names(goal));
+        worktree = engine
+            .own_worktree(&thread, request.own_worktree, name)
+            .await
+            .map_err(map_orch_error)?;
         crate::orchestration::standing::hand_over(engine, &owner, &tid, &request.profile_id).await;
     }
 
@@ -367,12 +403,20 @@ pub(in crate::orchestration) async fn start_project(
         profile_id: request.profile_id,
         needs_confirmation: false,
         confirmation_reason: None,
+        worktree_branch: worktree.map(|branch| branch.to_string()),
+        effort: effort.map(str::to_string),
         attached,
     })
 }
 
 /// Longest goal that names its project; a longer one is a description.
 const MAX_NAME_CHARS: usize = 80;
+
+/// Whether `goal` can be a name.
+fn names(goal: &str) -> bool {
+    let goal = goal.trim();
+    !goal.is_empty() && !goal.contains('\n') && goal.chars().count() <= MAX_NAME_CHARS
+}
 
 /// Call a new project what it is for, until the title model has read enough
 /// of it to say better: without a name it reads "Untitled project" until its
@@ -384,7 +428,7 @@ pub(in crate::orchestration) async fn name_project(
     name: &str,
 ) {
     let name = name.trim();
-    if name.is_empty() || name.contains('\n') || name.chars().count() > MAX_NAME_CHARS {
+    if !names(name) {
         return;
     }
     let title = ironclaw_orchestrator::inbox::SavedTitle {

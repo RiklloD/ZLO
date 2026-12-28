@@ -2095,5 +2095,7 @@ async fn nova_cannot_act_on_her_own_conversation_or_a_gate() {
     assert!(NOVA_PROFILE_ID == "nova");
 }
 
+#[path = "own_work_tests.rs"]
+mod own_work_tests;
 #[path = "routing_tests.rs"]
 mod places;

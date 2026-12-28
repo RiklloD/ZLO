@@ -345,6 +345,10 @@ pub struct MapProfile {
     pub holds: Vec<HeldWord>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub git_branch: Option<String>,
+    /// New work here can have a git worktree of its own; whether it gets one
+    /// unasked. `None`: it always works in the folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub own_worktree: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -587,6 +591,10 @@ pub struct MissionPendingStart {
     /// Environment id of the linked computer it is for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub computer: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub own_worktree: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -782,6 +790,15 @@ pub struct MissionStartRequest {
     /// Sent again under the same id (its answer got lost), it is one start.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_action_id: Option<String>,
+    /// Reasoning effort it runs at; left out, the default. Of Nova only one
+    /// of the levels she may choose.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    /// In a git worktree and branch of its own (`true`), or in the profile's
+    /// folder itself (`false`). Left out, as the setting says. A profile
+    /// whose folder is no repository always works in the folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub own_worktree: Option<bool>,
     /// Files of its first message, as on a send
     /// ([`ProductSubmitTurnRequest::attachments`](crate::inbound_requests::ProductSubmitTurnRequest)).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -799,6 +816,12 @@ pub struct MissionStartResponse {
     pub needs_confirmation: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confirmation_reason: Option<String>,
+    /// The branch of the worktree it got.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree_branch: Option<String>,
+    /// The effort that was asked for, or the closest below it its model has.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
     /// How many files its first message took. An engine from before files
     /// went with a start says none.
     #[serde(default, skip_serializing_if = "is_zero")]
@@ -935,6 +958,7 @@ mod tests {
                 }],
                 holds: Vec::new(),
                 git_branch: Some("main".into()),
+                own_worktree: Some(true),
                 folder: Some("/home/sam/zlo".into()),
                 last_activity_at: Some(1_700_000_000_000),
                 settled_count: 14,
