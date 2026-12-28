@@ -175,7 +175,7 @@ pub fn rest(mut s: zlo.State) {
 fn choose(mut s: zlo.State, coo: Option<str>, shell: Option<str>) {
     let now = roles(s)
     if now.coo == coo && now.shell == shell { return }
-    s.computers.devices.chosen = .Some(zlo.client.device_roles.DeviceRoles { coo, shell, term: now.term + 1, set_at: s.wall_ms })
+    s.computers.devices.chosen = .Some(zlo.client.device_roles.DeviceRoles { coo: coo.clone(), shell: shell.clone(), term: now.term + 1, set_at: s.wall_ms })
     s.computers.devices.error = ""
     s.computers.devices.taken = false
     spread(mut s)

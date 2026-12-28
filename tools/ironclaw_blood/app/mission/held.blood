@@ -117,7 +117,7 @@ pub fn leave(mut s: zlo.State, revision: u64, directive: zlo.client.mission.Miss
     let .Some(thread) = directive.thread_id else { return }
     let .Some(text) = directive.message else { return }
     // It is on the computer in use, which hers does not reach.
-    if zlo.mission.live.runs_on(s, thread).is_empty() && s.mission.store.locate(thread) is .Some(_) { zlo.mission.live.send(mut s, .Message { id: same_id(revision, thread, text), thread_id: thread, text }); return }
+    if zlo.mission.live.runs_on(s, thread).is_empty() && s.mission.store.locate(thread) is .Some(_) { zlo.mission.live.send(mut s, .Message { id: same_id(revision, thread, text), thread_id: thread.clone(), text: text.clone() }); return }
     keep(mut s, same_id(revision, thread, text), thread, text)
     // It came back in the meantime.
     if zlo.mission.live.reaches(s, thread) { let who = zlo.mission.live.runs_on(s, thread); go_out(mut s, who) }

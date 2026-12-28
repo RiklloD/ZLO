@@ -390,8 +390,8 @@ pub fn on_hint(mut s: zlo.State, who: str, hint: zlo.client.mission.MissionHintE
         if !hers && zlo.computers.devices.roles(s).coo is .Some(_) { if again { schedule(mut s, who) }; return }
         let there = d.clone()
         // She names computers as her own does: what she says of none is of hers, and the one in use has no name here.
-        if there.pending_start is .Some(p) {
-            let on = if p.computer is .Some(id) { zlo.computers.devices.who_of(s, id) ?? id } else { who.clone() }
+        if d.pending_start is .Some(p) {
+            let on = if p.computer is .Some(id) { zlo.computers.devices.who_of(s, id) ?? id.clone() } else { who.clone() }
             there.pending_start = .Some(zlo.client.mission.MissionPendingStart { computer: if on.is_empty() { .None } else { .Some(on) }, ..p.clone() })
         }
         // Each app keeps what she was asked to leave, but not what another computer's says to its own.

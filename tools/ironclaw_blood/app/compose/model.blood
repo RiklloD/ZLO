@@ -332,7 +332,7 @@ fn on(mut s: zlo.State, move msg: Msg) {
             s.compose.pickers[i].prefs.set_favorite(c.provider, c.model, starred)
             s.compose.pickers[i].prefs_turn += 1
             if s.compose.pickers[i].prefs.favorites.is_empty() && s.compose.pickers[i].rail is .Favorites { s.compose.pickers[i].rail = .All }
-            zlo.compose.ask(mut s, thread, .Model(.Star { thread, prefs_turn: s.compose.pickers[i].prefs_turn, choice: c, on: starred }))
+            zlo.compose.ask(mut s, thread, .Model(.Star { thread: thread.clone(), prefs_turn: s.compose.pickers[i].prefs_turn, choice: c, on: starred }))
         }
         .Saved { thread, prefs_turn, answer } => match move answer {
             .Ok(prefs) => if at(s, thread) is .Some(i) && s.compose.pickers[i].prefs_turn == prefs_turn { s.compose.pickers[i].prefs = move prefs }

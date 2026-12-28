@@ -152,7 +152,7 @@ const HERE: str = "11111111-2222-4333-8444-555555555555"
 /// What each computer's map says of the roles: this one is a laptop, Studio stays on.
 fn roles(mut s: zlo.State, r: zlo.client.device_roles.DeviceRoles) {
     for (who, id, portable) in [("", HERE.clone(), true), (STUDIO.clone(), STUDIO.clone(), false)] {
-        zlo.mission.live.stand_in(mut s, who, if who.is_empty() { "Lorik's MacBook Pro" } else { "Studio" }, false, zlo.client.mission.MissionMap { revision: 1, devices: .Some(zlo.client.device_roles.MapDevices { here: id, coo: r.coo.clone(), shell: r.shell.clone(), term: r.term, set_at: r.set_at, portable: .Some(portable) }) })
+        zlo.mission.live.stand_in(mut s, who, if who.is_empty() { "Lorik's MacBook Pro" } else { "Studio" }, false, zlo.client.mission.MissionMap { revision: 1, devices: .Some(zlo.client.device_roles.MapDevices { here: id.clone(), coo: r.coo.clone(), shell: r.shell.clone(), term: r.term, set_at: r.set_at, portable: .Some(portable) }) })
     }
 }
 

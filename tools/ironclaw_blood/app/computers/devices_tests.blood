@@ -79,7 +79,7 @@ test "the computer that stays on becomes Nova's, and everyone is told once" {
         zlo.computers.devices.heard(mut s)
         assert s.jobs.is_empty()
         // Nobody took it: it was not chosen.
-        for key in told { zlo.computers.on(mut s, .Devices(.Wrote { key, roles: zlo.computers.devices.roles(s), got: .Err(zlo.client.Failure.of_kind(.NotThere)) })) }
+        for key in told { zlo.computers.on(mut s, .Devices(.Wrote { key: key.clone(), roles: zlo.computers.devices.roles(s), got: .Err(zlo.client.Failure.of_kind(.NotThere)) })) }
         assert zlo.computers.devices.roles(s).term == 0 && !s.computers.devices.error.is_empty()
     }
 }
