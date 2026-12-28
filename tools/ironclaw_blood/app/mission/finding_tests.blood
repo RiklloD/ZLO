@@ -165,13 +165,41 @@ fn told(name: str) -> zlo.State needs { std.sys.Random } {
 /// Whom the words on the line are for, when that is a profile.
 fn whom(s: zlo.State) -> str { if zlo.mission.bar.address(s) is .Profile { id, .. } { id.clone() } else { "" } }
 
-/// Back at a profile after days, the person reads where it stands, and gives it what could come next without
-/// thinking up the words.
-test "a planet says where it stands, and its timeline takes the next step from there" {
+/// The words over the garden are what goes on now, never the note a model wrote a while ago.
+test "a planet at work says what its agent is doing now" {
+    provide { std.sys.Random.Fixed } {
+        let map = told("mission-stands").mission.store.map.clone()
+        let i = 0u64
+        while map.profiles[i].profile_id != "thesis" { i += 1 }
+        let p = zlo.scenes.data.project("figures", "Figures of chapter 3", .Open, [])
+        p.working_since = .Some(zlo.scenes.data.NOW - 60_000)
+        p.live_verb = .Some("Drawing the second figure")
+        map.profiles[i].projects = [p.clone()]
+        let s = zlo.mission.driving.garden(map.clone())
+        zlo.mission.focus_profile(mut s, "thesis")
+        let .Some(x) = zlo.mission.rest.introduction(s) else { assert false; return }
+        assert x.lead == "Working on Figures of chapter 3."
+        assert x.under.starts_with("Drawing the second figure.")
+        assert zlo.mission.timeline.could_come(s, .Some("thesis")).is_empty()
+        // The next step shows at once, and leaves the large words alone.
+        map.profiles[i].projects[0].live_verb = .Some("Checking the labels")
+        zlo.mission.set_map(mut s, map.clone())
+        let .Some(y) = zlo.mission.rest.introduction(s) else { assert false; return }
+        assert y.lead == x.lead && y.under.starts_with("Checking the labels.")
+        // Done, it says so.
+        map.profiles[i].projects = [zlo.scenes.data.project("figures", "Figures of chapter 3", .CompleteUnread, [])]
+        zlo.mission.set_map(mut s, move map)
+        let .Some(z) = zlo.mission.rest.introduction(s) else { assert false; return }
+        assert z.lead == "Thesis finished Figures of chapter 3."
+    }
+}
+
+/// Back at a profile where nothing goes on, the person gives it what could come next without thinking up the words.
+test "a quiet planet's timeline offers the next step" {
     provide { std.sys.Random.Fixed } {
         let s = told("mission-stands")
         let .Some(x) = zlo.mission.rest.introduction(s) else { assert false; return }
-        assert x.lead.starts_with("Chapter 3 is drafted") && x.under == "Written 25 min ago."
+        assert !x.lead.contains("Chapter 3 is drafted") && !x.under.contains("Written")
         let w = zlo.hand.window(mut s)
         defer w.close()
         let step = "Draw the three figures of the method chapter"
@@ -190,9 +218,8 @@ test "a planet says where it stands, and its timeline takes the next step from t
         zlo.mission.rest.on(mut s, .Step { to: .None, words: "Ask the supervisor for a date in February" })
         assert s.mission.bar.input.text.lines().len() == 2
 
-        // Passing over a quiet planet says the same in a line.
         let .Some(line) = zlo.mission.rest.pointed(told("mission-stands-point")) else { assert false; return }
-        assert line.1.starts_with("Homelab: Backups run every night")
+        assert line.1 == "Nothing is running in Homelab."
     }
 }
 

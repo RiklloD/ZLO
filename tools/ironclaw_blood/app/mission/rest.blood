@@ -355,7 +355,7 @@ fn pointed(s: zlo.State) -> Option<(str, str)> {
         n += 1
         if n == 1 { first = p.title.clone(); far = so_far(p); doing = if zlo.mission.words.live_verb(p) is .Some(verb) { zlo.mission.words.doing(verb) } else { "" } }
     }
-    let words = if n == 0 { if f.projects.is_empty() && f.settled_count == 0 { "$name has nothing to do yet." } else if f.standing is .Some(x) { "$name: ${zlo.mission.words.told(x.text).0}" } else { "Nothing is running in $name." } }
+    let words = if n == 0 { if f.projects.is_empty() && f.settled_count == 0 { "$name has nothing to do yet." } else { "Nothing is running in $name." } }
         else if n > 1 { "$name is working on $first and ${zlo.mission.phrase.count(n - 1)} more." }
         else if doing.is_empty() { "$name is working on $first$far." } else { "$name is working on $first$far. $doing." }
     .Some((at.clone(), words))
@@ -553,23 +553,67 @@ fn timeline(s: zlo.State, mut all: Vec<Offer>) {
 
 /// What is said of the profile the person stands before.
 struct Intro {
-    /// Where it stands, else what it is for.
+    /// What goes on there now, else what it is for.
     lead: str = ""
     under: str
 }
 
-/// The profile the person stands before, in its own terms: where it stands, else what it is for, where its agents are at
-/// work, its folder and when it last did something.
+/// What goes on in `f` as it is this moment: what stopped, what is at work, what came in. Empty when nothing does. It
+/// changes only when work begins or ends, so that the garden does not move with every step (`doing_now` has those).
+fn happening(s: zlo.State, f: zlo.client.mission.MapProfile) -> str {
+    let broke = stopped(s)
+    broke.retain { id => zlo.mission.home(s, id) == .Some(f.profile_id.clone()) }
+    let fresh = unread(s)
+    fresh.retain { id => zlo.mission.home(s, id) == .Some(f.profile_id.clone()) }
+    let busy = [zlo.mission.words.clip(p.title, SAYABLE * 2) for p in f.projects if is_at_it(p)]
+    let say = Sentence {}
+    trouble(s, mut say, broke)
+    if !busy.is_empty() {
+        if !say.words.is_empty() { say.plain(" ") }
+        say.plain(match busy.len() {
+            1 => "Working on ${busy[0]}."
+            2 => "Working on ${busy[0]} and ${busy[1]}."
+            n => "Working on ${busy[0]} and ${zlo.mission.phrase.count(n - 1)} more."
+        })
+    }
+    if fresh.is_empty() { return say.words }
+    if say.words.is_empty() { news(s, mut say, fresh) }
+    else { say.plain(if fresh.len() == 1 { " One result is ready to read." } else { " ${zlo.mission.phrase.capital(zlo.mission.phrase.count(fresh.len()))} results are ready to read." }) }
+    say.words
+}
+
+/// What the agent heard from last in `f` is doing, and how far it is: "3 of 7 · Running the tests." Work that may hang
+/// comes first. Empty when nobody works.
+fn doing_now(s: zlo.State, f: zlo.client.mission.MapProfile) -> str {
+    let best: Option<u64> = .None
+    let n: u64 = 0
+    for i in 0..f.projects.len() {
+        let p = f.projects[i]
+        if !is_at_it(p) { continue }
+        n += 1
+        if zlo.mission.words.project_snag(p, s.wall_ms) is .Some(x) { return "${short(p.title, f.display_name)} ${x.told}." }
+        let later = if best is .Some(b) { p.activity_seq > f.projects[b].activity_seq } else { true }
+        if later { best = .Some(i) }
+    }
+    let .Some(at) = best else { return "" }
+    let p = f.projects[at]
+    let far = zlo.mission.sky.far_of(p)
+    let words = if zlo.mission.words.live_verb(p) is .Some(verb) { zlo.mission.words.at_it(far, zlo.mission.words.doing(verb)) } else { zlo.mission.words.how_far(far) }
+    if words.is_empty() { "" } else if n > 1 { "${short(p.title, f.display_name)}: $words." } else { "$words." }
+}
+
+/// The profile the person stands before: what goes on there now and what its agent is doing. When nothing does, what it
+/// is for, its folder and when it last did something. Never the background model's note (`standing`): written a while
+/// ago, it is wrong as soon as work goes on.
 fn introduction(s: zlo.State) -> Option<Intro> {
     let .Some(at) = s.mission.focus else { return .None }
     let .Some(f) = s.mission.store.profile(at) else { return .None }
-    let ahead = if zlo.mission.ahead.next_of(s, at) is .Some(x) { "${x.what} is ${x.told()}." } else { "" }
     let load = zlo.mission.engines.at_work(s, at) ?? ""
-    if f.standing is .Some(x) {
-        let said = [ahead, load, "Written ${zlo.mission.words.while_ago(x.written_at, s.wall_ms, s.zone)}."]
-        return .Some(Intro { lead: x.text.clone(), under: std.text.join([w.clone() for w in said if !w.is_empty()], " ") })
-    }
-    let about = (f.about ?? "").trim()
+    let now = happening(s, f)
+    let live = doing_now(s, f)
+    if !live.is_empty() { return .Some(Intro { lead: now, under: if load.is_empty() { live } else { "$live $load" } }) }
+    let ahead = if zlo.mission.ahead.next_of(s, at) is .Some(x) { "${x.what} is ${x.told()}." } else { "" }
+    let about = if now.is_empty() { (f.about ?? "").trim() } else { now }
     let under: Vec<str> = []
     if !ahead.is_empty() { under.push(ahead) }
     if !load.is_empty() { under.push(load) }

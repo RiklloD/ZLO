@@ -494,15 +494,11 @@ fn say(s: zlo.State) -> Option<Told> {
     if telling(s) is .Some(id) { told(s, id) } else { .Some(closing(s)) }
 }
 
-/// Many of one profile: where it stands now, if that was written knowing of them, else how many they are.
+/// Many of one profile: how many they are. Each is listed under it with what came of it.
 priv fn all_told(s: zlo.State, all: Gathered) -> Option<Told> {
     let .Some(f) = s.mission.store.profile(all.profile) else { return .None }
-    let last: Option<i64> = .None
-    for id in all.ids { if zlo.mission.together.one(s, id) is .Some(x) { last = .Some(std.num.max<i64>(last ?? x.at, x.at)) } }
-    let .Some(newest) = last else { return .None }
     let n = zlo.mission.phrase.count(all.ids.len())
     let who = f.display_name.clone()
-    if f.standing is .Some(x) && x.written_at >= newest { return .Some(Told { who, about: "$n results", lead: x.text.clone() }) }
     .Some(Told { who, lead: "${zlo.mission.phrase.capital(n)} things are done." })
 }
 

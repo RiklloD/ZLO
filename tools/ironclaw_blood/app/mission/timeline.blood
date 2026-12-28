@@ -58,12 +58,13 @@ fn steps(s: zlo.State, f: zlo.client.mission.MapProfile) -> Vec<str> {
     [step.clone() for step in x.next if !f.projects.any({ p => std.text.eq_ignore_ascii_case(p.title, step) }) && !s.prefs.mission_declined.contains(zlo.mission.rest.declined(f.profile_id, step))]
 }
 
-/// Of one planet all that could come next there; of the whole garden one thing in each profile where nothing goes on,
+/// Of one planet where nothing goes on all that could come next there; of the whole garden one thing in each profile where nothing goes on,
 /// the latest used first.
 pub fn could_come(s: zlo.State, whose: Option<str>) -> Vec<Could> {
     let out: Vec<Could> = []
     if whose is .Some(id) {
-        if s.mission.store.profile(id) is .Some(f) { for x in steps(s, f) { out.push(Could { at: id.clone(), name: f.display_name.clone(), step: x.clone() }) } }
+        // While work goes on there, what matters is that work.
+        if s.mission.store.profile(id) is .Some(f) && !f.projects.any({ p => zlo.mission.rest.is_at_it(p) }) { for x in steps(s, f) { out.push(Could { at: id.clone(), name: f.display_name.clone(), step: x.clone() }) } }
         return out
     }
     let idle: Vec<(i64, u64)> = []
