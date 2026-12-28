@@ -35,6 +35,8 @@ pub struct Bar {
     pub place: str = ""
     /// The person asked which other computer it could start on.
     pub placing: bool = false
+    /// The field gave the keyboard to another control of the line: a press on one must not close it, empty or not.
+    pub beside: bool = false
     /// Escape tucks away a draft until the next explicit edit.
     pub dismissed: bool = false
     /// A draft put aside while a question is answered on the same line.
@@ -56,12 +58,14 @@ pub enum Msg {
 }
 
 /// The field keeps a draft visible after it lost the keys until explicitly dismissed.
-pub fn Bar.commanding(b: Bar) -> bool { b.input.focused || (!b.input.text.is_empty() && !b.dismissed) }
+pub fn Bar.commanding(b: Bar) -> bool { b.input.focused || b.beside || (!b.input.text.is_empty() && !b.dismissed) }
 
 pub fn on(mut s: zlo.State, move msg: Msg) {
     match move msg {
         .Say(say) => match move say {
             .Edit(edit) => {
+                // Whether a control of the line took it is known after the turn (`settle`).
+                if edit is .Focus { on } { s.mission.bar.beside = !on && (s.mission.bar.input.focused || s.mission.bar.beside) }
                 // Backspace in the empty field lets a picked `@profile` go, back to the open sheet's task or the
                 // camera's profile.
                 if edit is .Delete { forward: false, .. } && s.mission.bar.input.text.is_empty() { s.mission.bar.picked = .None }
@@ -85,6 +89,17 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
         .Pick { profile_id } => pick(mut s, profile_id)
         .PickPlace { who } => { s.mission.bar.place = who; s.mission.bar.placing = false; s.mission.bar.input.focused = true }
     }
+}
+
+/// After a turn: the empty line closes unless the keyboard went to one of its own controls. A control that was
+/// pressed gives it back to the field once the pointer is up. True to draw again.
+pub fn settle(mut s: zlo.State, scene: ui.Scene<zlo.Msg>) -> bool {
+    if !s.mission.bar.beside { return false }
+    let holds = zlo.mission.listen.holds_keys(scene)
+    if holds && !(scene.eph.pointer_focus && scene.eph.press.is_none()) { return false }
+    s.mission.bar.beside = false
+    if holds { s.mission.bar.input.focused = true }
+    true
 }
 
 /// Who the bar is addressed to right now.
@@ -234,6 +249,7 @@ pub fn put_aside(mut s: zlo.State) {
 pub fn rest(mut s: zlo.State) {
     if s.mission.queue.writing is .Some(_) { return }
     s.mission.bar.input.focused = false
+    s.mission.bar.beside = false
     s.mission.bar.choosing = false
     s.mission.bar.dismissed = true
 }
@@ -243,6 +259,7 @@ fn take_back(mut s: zlo.State) {
     let draft = std.mem.replace(mut s.mission.bar.aside, .None) ?? zlo.compose.inline.Held {}
     zlo.compose.inline.fill(mut s.mission.bar.input, mut s.mission.bar.files, move draft)
     s.mission.bar.input.focused = false
+    s.mission.bar.beside = false
     s.mission.bar.dismissed = true
 }
 
@@ -272,6 +289,7 @@ pub fn dismiss(mut s: zlo.State) {
     let _ = zlo.mission.talk.close(mut s)
     if s.mission.queue.writing is .Some(_) { put_answer_away(mut s); return }
     s.mission.bar.input.focused = false
+    s.mission.bar.beside = false
     s.mission.bar.choosing = false
     s.mission.bar.placing = false
     s.mission.bar.dismissed = true
@@ -329,6 +347,7 @@ pub fn submit(mut s: zlo.State) {
         return
     }
     s.mission.bar.input.focused = false
+    s.mission.bar.beside = false
     s.mission.bar.place = ""
     let target: Option<str> = match to { .Profile { id, .. } => .Some(id.clone()), .Task { thread_id, .. } => s.mission.store.home_of(thread_id), _ => .None }
     let id = zlo.mission.next_action(mut s)

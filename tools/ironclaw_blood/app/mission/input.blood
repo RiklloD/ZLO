@@ -241,7 +241,7 @@ pub fn typed(mut s: zlo.State, t: str) -> bool {
 /// and even a draft in it does not keep the person from the garden.
 pub fn field(mut s: zlo.State, k: ui.KeyIn) -> bool {
     if !(k is .Escape) { return false }
-    if s.mission.bar.input.focused { zlo.mission.bar.dismiss(mut s); return true }
+    if s.mission.bar.input.focused || s.mission.bar.beside { zlo.mission.bar.dismiss(mut s); return true }
     if zlo.mission.sheet.writing(s) { zlo.mission.sheet.escape(mut s); return true }
     if zlo.mission.desk.typing(s) || zlo.mission.ledger.typing(s) { return zlo.mission.desk.rest(mut s) || zlo.mission.back(mut s) }
     // Focus went to a button of the page.

@@ -55,6 +55,15 @@ fn hint(to: zlo.mission.bar.Address) -> str {
 /// What the field is found by on screen, to give it the keys.
 pub const FIELD: str = "mission:line"
 
+/// Whether a control of the line has the keyboard, other than its field.
+pub fn holds_keys(scene: ui.Scene<zlo.Msg>) -> bool {
+    let .Some(input) = zlo.kit.find_described(scene, FIELD) else { return false }
+    let d = scene.slab.v.decl
+    let .Some(n) = d.find(input) else { return false }
+    let line = d.parent[n.to_u64()]
+    line != ui.NO_NODE && scene.focused() != input.child("field") && zlo.kit.focus_in(scene, d.id[line.to_u64()])
+}
+
 /// One part of who and where the words are for: "To ZLO", "on fedora". Pressed, it offers the
 /// others.
 priv fn part(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, before: str, name: str, spoken: str, help: str, move send: zlo.Msg) {
@@ -64,6 +73,8 @@ priv fn part(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, before: str, name:
     let bw = std.f32.ceil(v.measure_text(before, s.l.font(quiet))) + 1.0
     let nw = std.num.min<f32>(std.f32.ceil(v.measure_text(name, s.l.font(t))) + 1.0, 320.0)
     v.stack(key, ui.Box.fixed(bw + 4.0 + nw, TO_H)) { mut v =>
+        // Without it the press goes through the words to the garden behind them.
+        v.on_click(send.clone())
         let clear = ui.Color.clear()
         v.button_box("hit", spoken, .Fill, .Fill, v.style(ui.Style { bg: .Some(clear), hover_bg: .Some(clear), pressed_bg: .Some(clear), radius: 6.0, font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero(), focus_for: v.scope_id().child("hit") }), move send)
         zlo.kit.tip(mut v, help)
