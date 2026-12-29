@@ -57,7 +57,7 @@ pub fn set(mut s: zlo.State, name: str) -> bool {
         "failed" => { u.failed_run = true; .Failed { why: "The checkout has local changes" } }
         "downloading" => { u.downloading = true; .Downloading { step: "Building a4f19b3d2" } }
         "available" | "preview" => .Behind(pending(7, true))
-        "downloaded" | "downloaded-preview" | "toast" | "confirm" | "confirm-many" => .Downloaded(pending(7, true))
+        "downloaded" | "downloaded-preview" | "toast" | "waits" | "confirm" | "confirm-many" => .Downloaded(pending(7, true))
         _ => return false
     }
     let at = s.general.updates.preview.at
@@ -65,6 +65,7 @@ pub fn set(mut s: zlo.State, name: str) -> bool {
     s.general.updates.preview.at = at
     set_row(mut s, zlo.updates.HERE, "fedora", here)
     if which == "toast" { zlo.updates_foot.downloaded(mut s) }
+    if which == "waits" { zlo.updates_foot.waits(mut s) }
     s.general.updates.preview.open = which.ends_with("preview")
     if which == "confirm-many" { more(mut s, "studio", "Studio"); set_row(mut s, "studio", "Studio", .Downloaded(pending(3, true))) }
     if which.starts_with("confirm") { zlo.updates.on(mut s, .AskInstall) }

@@ -291,3 +291,92 @@ test "a pending prebuilt offers one local build on the chosen machine" {
         assert from_status(st) == .Behind(waits(2))
     }
 }
+
+// --- the notice of an opening ---
+
+priv const LOOK_NS: u64 = 60_000_000_000
+
+/// The minute's look comes due; true when it asks for the opening's answer.
+fn minute(mut s: zlo.State) -> bool {
+    s.jobs.clear()
+    s.now_ns += LOOK_NS
+    on(mut s, .Look)
+    s.jobs.any({ j => j.job is .General(.Updates(.Ask { ask: .Open, .. })) })
+}
+
+fn told(s: zlo.State) -> u64 {
+    let n: u64 = 0
+    for t in s.over.toasts { if t.name == "update-waits" { n += 1 } }
+    n
+}
+
+fn answer(mut s: zlo.State, st: zlo.client.update.UpdateStatus, sure: bool) { on(mut s, .Opened { key: HERE.clone(), got: ok(st), sure }) }
+
+test "an update that waits at the opening is told once, and none that comes later" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.testing.live()
+        start(mut s)
+        assert minute(mut s)
+        answer(mut s, status(.Idle, .None, "").behind(2), false)
+        assert told(s) == 1
+        s.over.toasts.clear()
+        for n in 3..8 {
+            assert !minute(mut s)
+            on(mut s, .Looked { key: HERE.clone(), got: ok(status(.Idle, .None, "").behind(n.to_u32())) })
+        }
+        assert told(s) == 0
+        // The button goes on showing it. Opened again, it is told again.
+        assert zlo.updates_foot.next_step(s) == .Some(.Download)
+        let again = zlo.testing.live()
+        start(mut again)
+        assert minute(mut again)
+        answer(mut again, status(.Idle, .None, "").behind(7), false)
+        assert told(again) == 1
+        on(mut again, .TakeUp)
+        assert again.general.updates.downloading
+    }
+}
+
+test "opened up to date, the app tells of no update that comes out while it runs" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.testing.live()
+        start(mut s)
+        assert minute(mut s)
+        answer(mut s, status(.Idle, .None, "").st, true)
+        assert told(s) == 0 && !minute(mut s)
+        on(mut s, .Looked { key: HERE.clone(), got: ok(status(.Idle, .None, "").behind(1)) })
+        assert told(s) == 0
+    }
+}
+
+test "opened offline, nothing shows, and it asks again only a few times" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.testing.live()
+        start(mut s)
+        for _ in 0..OPENING_TRIES {
+            assert minute(mut s)
+            answer(mut s, status(.Idle, .None, "").st, false)
+        }
+        assert told(s) == 0 && s.over.toasts.is_empty() && !minute(mut s)
+        // Back online in time: the one notice still comes.
+        let back = zlo.testing.live()
+        start(mut back)
+        assert minute(mut back)
+        answer(mut back, status(.Idle, .None, "").st, false)
+        assert minute(mut back)
+        answer(mut back, status(.Idle, .None, "").behind(1), true)
+        assert told(back) == 1 && !minute(mut back)
+    }
+}
+
+test "a build GitHub still works on is no update to tell of" {
+    let st = status(.Idle, .None, "").behind(2)
+    st.method = .Known(.Release)
+    st.release_state = .Some(.Known(.Building))
+    assert found(ok(st), true) == .Nothing
+    st.release_state = .Some(.Known(.Ready))
+    assert found(ok(st), false) == .Waits
+    st.release_state = .Some(.Known(.Unchecked))
+    st.available = .None
+    assert found(ok(st), false) == .Unknown
+}

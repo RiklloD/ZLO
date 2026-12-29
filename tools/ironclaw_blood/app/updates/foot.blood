@@ -13,6 +13,8 @@ priv const TEXT: f32 = 15.0
 /// the gap between them.
 priv const LINGER_MS: u64 = 180
 priv const TOAST_MS: u64 = 8_000
+/// The opening's notice comes once, so it waits longer to be read.
+priv const WAITS_MS: u64 = 15_000
 
 /// The card over the button: open while the pointer is on either.
 pub struct Preview {
@@ -128,6 +130,22 @@ pub fn unhover(mut s: zlo.State, turn: u64) {
 /// "Update downloaded", for a few seconds after a download ended.
 pub fn downloaded(mut s: zlo.State) {
     zlo.pop.tell(mut s, zlo.pop.Toast { name: "update-downloaded", text: "Update downloaded", detail: "Restart the app from the update button to install it.", icon: zlo.kit.glyphs.CIRCLE_CHECK.clone(), ms: TOAST_MS })
+}
+
+/// An update waited when the app was opened: said once, small. The button stays when it has gone.
+pub fn waits(mut s: zlo.State) {
+    let ready = s.general.updates.rows.lookup(zlo.updates.HERE) is .Some(.Downloaded(_))
+    zlo.pop.tell(mut s, zlo.pop.Toast {
+        name: "update-waits", text: "Update available", detail: if ready { "It is downloaded. Restart when it suits you." } else { "It downloads while you keep working." }
+        icon: zlo.kit.glyphs.DOWNLOAD.clone(), ms: WAITS_MS, act: .Some(("Update", .General(.Updates(.TakeUp))))
+    })
+}
+
+/// "Update" in that notice does what the button does now; where the button offers nothing any more
+/// (the engine began the download itself), the settings say how far it is.
+pub fn take_up(mut s: zlo.State) {
+    if zlo.everything.offer(s) is .Some(_) { zlo.everything.open(mut s); return }
+    if next_step(s) is .Some(_) { press(mut s) } else { zlo.frame.show(mut s, .Settings) }
 }
 
 // --- the button ---

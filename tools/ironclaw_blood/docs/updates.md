@@ -66,6 +66,7 @@ The checkout always comes from the machine itself. Nothing a client sends can ch
 
 1. Change the code and push it to the branch the machines follow.
 2. Within ten minutes the update button at the bottom left of the sidebar reads **Get update**. Each backend checks its own source every ten minutes, and ZLO reads the answer once a minute. To see it at once, press the button (or **Check for updates** in Settings → General).
+   A small notice says **Update available** only when ZLO is opened and an update for this computer already waits: once per opening, and never for one that comes out while ZLO runs. Its **Update** does what the button does. Opened offline, ZLO asks again for about five minutes and then stays quiet.
 3. Click **Get update**. Each computer stages its update, either by downloading a prebuilt archive or by compiling locally. Nothing restarts and no thread is interrupted; the button reads **Downloading**.
 4. When it reads **Update ready**, click it whenever it suits you. A dialog shows the range, which computers update and how many running threads will be interrupted. Nothing is installed until you press **Restart and install** there (Cancel or Escape leaves everything as it was). The computers then install, This Mac last, and ZLO reopens on the new version.
 

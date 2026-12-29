@@ -22,6 +22,9 @@ priv const EVERY_MS: u64 = 60_000
 /// and how long the dialog waits for one that does not answer.
 pub const FRESH_NS: u64 = 15_000_000_000
 priv const REFRESH_MS: u64 = 10_000
+/// How often, a minute apart, an opening asks whether something newer waits while no answer is certain (offline,
+/// or the engine still starts).
+pub const OPENING_TRIES: u32 = 5
 pub const ENABLE_COMMAND: str = "zlo update enable --repo ~/ZLO"
 
 /// An update that waits: how many commits, from which to which, and what they say.
@@ -66,6 +69,9 @@ pub struct Part {
     pub checking: bool = false
     /// The minute's look was due while nobody was there.
     parked: bool = false
+    /// Looks left to learn whether an update waited when the app was opened. 0: that is settled, and
+    /// whatever comes out while it runs only shows on the button.
+    pub opening: u32 = 0
     pub downloading: bool = false
     pub updating: bool = false
     /// The last run ended with a computer failing; the next check or run clears it.
@@ -114,6 +120,10 @@ pub enum Msg {
     Look
     Checked { key: str, got: Result<zlo.client.update.UpdateStatus, zlo.client.update.UpdateCallError> }
     Looked { key: str, got: Result<zlo.client.update.UpdateStatus, zlo.client.update.UpdateCallError> }
+    /// The look of an opening. `sure`: the engine asked its source just now.
+    Opened { key: str, got: Result<zlo.client.update.UpdateStatus, zlo.client.update.UpdateCallError>, sure: bool }
+    /// "Update" in the opening's notice.
+    TakeUp
     Refreshed { key: str, got: Result<zlo.client.update.UpdateStatus, zlo.client.update.UpdateCallError> }
     RefreshOver
     Shows { key: str, row: Row, method: Option<zlo.client.update.UpdateMethod> = .None }
@@ -131,7 +141,7 @@ pub enum Msg {
 /// How a job began: it runs, it is over with this row, or the engine predates it.
 pub enum Began { Going(Since), Is(Row), TooOld }
 
-@derive(Copy, Eq, Show) pub enum Ask { Check, Look, Refresh, Enable, EnableRelease, EnableSource, Disable, Follow }
+@derive(Copy, Eq, Show) pub enum Ask { Check, Look, Open, Refresh, Enable, EnableRelease, EnableSource, Disable, Follow }
 
 pub enum Job {
     Ask { key: str, on: zlo.computers.fleet.Machine, ask: Ask }
@@ -219,6 +229,21 @@ pub fn from_look(shown: Option<Row>, got: Result<zlo.client.update.UpdateStatus,
     if failed || fresh { return .None }
     let now = from_status(st)
     if shown is .Some(was) && was == now { .None } else { .Some(now) }
+}
+
+/// What an opening learned about this computer: an update waits (say so), nothing does, or it is not known yet.
+@derive(Copy, Eq, Show) pub enum Found { Waits, Nothing, Unknown }
+
+pub fn found(got: Result<zlo.client.update.UpdateStatus, zlo.client.update.UpdateCallError>, sure: bool) -> Found {
+    let .Ok(st) = got else { return .Unknown }
+    match from_status(st) {
+        .Downloaded(_) => .Waits
+        // A build GitHub still works on cannot be had yet.
+        .Behind(p) => if p.building { .Nothing } else { .Waits }
+        .NotSetUp { .. } => .Nothing
+        .Checking | .Downloading { .. } | .Updating { .. } | .Failed { .. } => .Unknown
+        _ => if sure { .Nothing } else { .Unknown }
+    }
 }
 
 pub fn can_turn_off(r: Row) -> bool { r is .UpToDate | .Behind(_) | .Downloaded(_) | .Updated { .. } | .LocalBuild { .. } }
@@ -326,7 +351,7 @@ pub fn members(s: zlo.State) -> Vec<Member> {
 pub fn machines(s: zlo.State) -> Vec<zlo.computers.fleet.Machine> { [zlo.computers.fleet.machine(s, m.key) for m in members(s)] }
 
 pub fn send(mut s: zlo.State, key: str, ask: Ask) {
-    let name = if ask is .Look | .Refresh { "update-look-$key" } else { "update-$key" }
+    let name = if ask is .Look | .Open | .Refresh { "update-look-$key" } else { "update-$key" }
     s.run(name, .General(.Updates(.Ask { key: key.clone(), on: zlo.computers.fleet.machine(s, key), ask })))
 }
 
@@ -369,6 +394,7 @@ pub fn name_all(mut s: zlo.State) {
 // --- what happens ---
 
 pub fn start(mut s: zlo.State) {
+    s.general.updates.opening = OPENING_TRIES
     s.later("updates", FIRST_MS, .General(.Updates(.Look)))
     zlo.relaunch.start(mut s)
     zlo.everything.after_launch(mut s)
@@ -547,7 +573,9 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
             if s.quiet.saving() { s.general.updates.parked = true; return }
             s.later("updates", EVERY_MS, .General(.Updates(.Look)))
             if s.fixture || s.general.updates.busy() { return }
-            for m in machines(s) { send(mut s, m.key, .Look) }
+            let opening = s.general.updates.opening > 0
+            if opening { s.general.updates.opening -= 1 }
+            for m in machines(s) { send(mut s, m.key, if opening && m.key == HERE { .Open } else { .Look }) }
             zlo.everything.read_all(mut s, false)
         }
         .Checked { key, got } => {
@@ -562,6 +590,16 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
             if got is .Ok(st) { remember_method(mut s, key, st) }
             if from_look(s.general.updates.rows.lookup(key), got) is .Some(row) { set_row(mut s, key, row) }
         }
+        .Opened { key, got, sure } => {
+            // The person is at an update already: there is nothing to tell.
+            let at_it = s.general.updates.busy() || s.general.updates.confirm is .Some(_) || s.general.updates.all.confirming
+            let says = found(got, sure)
+            // The last try's answer may come after the count is down, so the count is no test here.
+            if says != .Unknown || at_it { s.general.updates.opening = 0 }
+            on(mut s, .Looked { key, got })
+            if says is .Waits && !at_it { zlo.updates_foot.waits(mut s) }
+        }
+        .TakeUp => zlo.updates_foot.take_up(mut s)
         .Refreshed { key, got } => {
             if got is .Ok(st) { remember_method(mut s, key, st) }
             if refreshed(mut s.general.updates, key, got, s.now_ns) is .Some(row) { set_row(mut s, key, row) }
@@ -639,12 +677,21 @@ pub fn switched(key: str, method: Option<zlo.client.update.UpdateMethod>, checke
 
 pub fn run(move job: Job, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake) needs { zlo.crew.Hands, std.sys.Fs, std.sys.Clock } {
     let told: Msg = match move job {
+        // What the engine knows may be from before the computer slept: only "an update waits" is taken as
+        // it is, anything else is asked anew. Without an answer to that, what it knew stands.
+        .Ask { key, on, ask: .Open } => {
+            let known: Result<zlo.client.update.UpdateStatus, zlo.client.update.UpdateCallError> = if on.client is .Some(c) { once(c, .Ask(.Look)) } else { .Err(.Unreachable { why: "" }) }
+            if known is .Ok(_) && found(known, false) is .Unknown && on.client is .Some(c) {
+                let asked = once(c, .Ask(.Check))
+                if asked is .Ok(_) { .Opened { key, got: asked, sure: true } } else { .Opened { key, got: known, sure: false } }
+            } else { .Opened { key, got: known, sure: false } }
+        }
         .Ask { key, on, ask } => {
             // The minute's look asks who is connected; a check the person asked for looks for the others too.
             let got: Result<zlo.client.update.UpdateStatus, zlo.client.update.UpdateCallError> = if ask is .Look { if on.client is .Some(c) { once(c, .Ask(.Look)) } else { .Err(.Unreachable { why: "" }) } } else { reach(on, .Ask(ask)) }
             match ask {
                 .Check => .Checked { key, got }
-                .Look => .Looked { key, got }
+                .Look | .Open => .Looked { key, got }
                 .Refresh => .Refreshed { key, got }
                 .Follow => .Followed { key, got }
                 // A route the engine does not have leaves updates as they were there.
@@ -687,7 +734,7 @@ priv fn once(c: zlo.client.Client, call: Call) -> Result<zlo.client.update.Updat
 
 priv fn asked(c: zlo.client.Client, ask: Ask) -> zlo.client.update.UpdateStatus needs { zlo.client.Wire } fails { zlo.client.update.UpdateCallError } {
     match ask {
-        .Look | .Follow => zlo.client.update.status(c)?
+        .Look | .Open | .Follow => zlo.client.update.status(c)?
         .Check | .Refresh => zlo.client.update.check(c)?
         // On now: see whether anything is waiting.
         .Enable => zlo.client.update.enable(c)?
