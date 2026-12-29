@@ -92,6 +92,10 @@ pub struct ProfileSettings {
     /// looks after each one they start until it is finished.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub managed_by_hand: bool,
+    /// Its planet stands in the Games view instead of the main garden. All
+    /// else about it stays as it is.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub in_games: bool,
 }
 
 /// Per-profile approval mode. Hard safety floors (actions the policy always

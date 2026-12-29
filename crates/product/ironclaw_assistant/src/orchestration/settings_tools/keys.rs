@@ -44,7 +44,7 @@ const fn field(name: &'static str, ordinary: bool) -> ProfileField {
 }
 
 /// Every field of [`ProfileSettings`] (`tests` holds the two together).
-pub(super) const PROFILE_FIELDS: [ProfileField; 14] = [
+pub(super) const PROFILE_FIELDS: [ProfileField; 15] = [
     field("display_name", true),
     field("section", true),
     field("about", true),
@@ -58,6 +58,7 @@ pub(super) const PROFILE_FIELDS: [ProfileField; 14] = [
     field("supermemory", false),
     field("approval_mode", false),
     field("private_to_nova", false),
+    field("in_games", false),
     field("managed_by_hand", false),
 ];
 

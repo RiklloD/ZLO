@@ -693,6 +693,31 @@ fn put(root: &str, path: &str, bytes: &[u8]) {
     std::fs::write(path, bytes).expect("file");
 }
 
+/// A move to the other garden made on one computer reaches the one that slept,
+/// and leaves its own folder for the profile alone.
+#[tokio::test]
+async fn a_profile_stands_in_the_same_garden_on_both_computers() {
+    let mac = store_host(MAC).await;
+    let boxed = store_host(BOX).await;
+    let on_mac = profile("Luft", "", Some(format!("{}/Luft", mac.home)));
+    save(&mac, "luft", &on_mac).await;
+    settle(&mac, &boxed).await;
+    let own = format!("{}/Dev/Luft", boxed.home);
+    for in_games in [true, false] {
+        let moved = ProfileSettings {
+            in_games,
+            ..profile("Luft", "", Some(own.clone()))
+        };
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        save(&boxed, "luft", &moved).await;
+        settle(&mac, &boxed).await;
+        assert_eq!(profile_of(&boxed, "luft").await, Some(moved));
+        let there = profile_of(&mac, "luft").await.expect("luft");
+        assert_eq!(there.in_games, in_games);
+        assert_eq!(there.working_folder, on_mac.working_folder);
+    }
+}
+
 /// Whichever computer's app carries, the one that lacks the folder is filled.
 async fn a_folder_arrives_once(box_carries: bool) {
     let mac = store_host(MAC).await;

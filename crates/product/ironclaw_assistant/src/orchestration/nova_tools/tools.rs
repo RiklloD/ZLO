@@ -15,8 +15,8 @@ use serde_json::{Value, json};
 
 use super::code::{ChangeView, change_text};
 use super::desk::{
-    Closed, Delivered, Found, NewArea, NovaOp, Opened, ProjectView, Search, SearchPage, SearchRow,
-    Stopped, Tidied, Tidy, TidyAction, TidyAll, Told, is_gate,
+    Closed, Delivered, Found, Moved, NewArea, NovaOp, Opened, ProjectView, Search, SearchPage,
+    SearchRow, Stopped, Tidied, Tidy, TidyAction, TidyAll, Told, is_gate,
 };
 use super::digest::{FULL_BYTES, Page, is_working, name_of, page};
 use super::files::count;
@@ -1027,6 +1027,7 @@ impl Garden<'_> {
 #[serde(rename_all = "snake_case")]
 enum ProfileAction {
     Create,
+    Move,
     Delete,
 }
 
@@ -1035,6 +1036,7 @@ enum ProfileAction {
 struct ProfileArgs {
     action: ProfileAction,
     profile: Option<String>,
+    garden: Option<String>,
     name: Option<String>,
     about: Option<String>,
     soul: Option<String>,
@@ -1063,6 +1065,29 @@ fn set_up(opened: &Opened) -> String {
     format!("It {engine}, {access}{}.", section.unwrap_or_default())
 }
 
+/// Whether a garden's name means the Games view; else it is the main one.
+fn in_games(garden: &str) -> Result<bool, Refusal> {
+    let said = garden.to_lowercase();
+    let named: Vec<&str> = said
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .filter(|w| !["the", "garden", "view", "sky"].contains(w))
+        .collect();
+    match named.as_slice() {
+        ["game" | "games" | "gaming"] => Ok(true),
+        ["main" | "normal" | "first"] | ["mission", "control"] => Ok(false),
+        _ => Err(Refusal::new(
+            "unknown_garden",
+            format!(
+                "Nothing moved: no garden is called {}. There are two: the main garden and Games. \
+                 A tab in the main garden is a section, which the person sets in the profile's \
+                 settings.",
+                line(garden, 60)
+            ),
+        )),
+    }
+}
+
 impl Garden<'_> {
     async fn profile(&self, args: ProfileArgs) -> Said {
         let computers = self.recall().await?;
@@ -1072,6 +1097,11 @@ impl Garden<'_> {
             return self
                 .delete_profile(&computers, on.as_deref(), &profile)
                 .await;
+        }
+        if matches!(args.action, ProfileAction::Move) {
+            let profile = given(args.profile).ok_or_else(|| missing("a profile"))?;
+            let garden = given(args.garden).ok_or_else(|| missing("a garden"))?;
+            return self.move_profile(&computers, &profile, &garden).await;
         }
         let computer = self.computer(&computers, on.as_deref().unwrap_or("this"))?;
         let area = NewArea {
@@ -1092,6 +1122,59 @@ impl Garden<'_> {
             opened.profile_id,
             set_up(&opened)
         ))
+    }
+
+    /// Moves a planet on every computer that has the profile: it is one planet,
+    /// wherever it is looked at from.
+    async fn move_profile(&self, computers: &[Computer], profile: &str, garden: &str) -> Said {
+        let to_games = in_games(garden)?;
+        let (_, profile_id) = self.place(computers, None, profile)?;
+        let has = |c: &&Computer| {
+            let mut there = c.state().into_iter().flat_map(|s| &s.map.profiles);
+            there.any(|p| p.profile_id == profile_id)
+        };
+        let mut done: Vec<&str> = Vec::new();
+        let mut name = profile_id.clone();
+        let mut changed = false;
+        let mut refusals: Vec<(&Computer, Refusal)> = Vec::new();
+        for computer in computers.iter().filter(has) {
+            let ask = NovaOp::Move {
+                profile_id: profile_id.clone(),
+                to_games,
+            };
+            match self.ask::<Moved>(computer, ask).await {
+                Ok(moved) => {
+                    done.push(&computer.label);
+                    name = moved.name;
+                    changed |= moved.changed;
+                }
+                Err(refusal) => refusals.push((computer, refusal)),
+            }
+        }
+        if done.is_empty()
+            && let Some((_, first)) = refusals.first()
+        {
+            return Err(first.clone());
+        }
+        let (name, on) = (line(&name, 80), done.join(" and "));
+        let place = if to_games {
+            "the Games garden"
+        } else {
+            "the main garden"
+        };
+        let mut said = if changed {
+            format!("Moved {name} to {place} on {on}. Only its place changed.")
+        } else {
+            format!("{name} was in {place} already on {on}. Nothing changed.")
+        };
+        for (computer, refusal) in refusals {
+            said.push_str(&format!(
+                " Not on {} yet: {} It takes the move over when the computers next sync their \
+                 settings.",
+                computer.label, refusal.message
+            ));
+        }
+        Ok(said)
     }
 
     /// One profile is one planet, on however many computers it is: without a

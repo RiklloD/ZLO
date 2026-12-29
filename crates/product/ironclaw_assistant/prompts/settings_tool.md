@@ -6,7 +6,7 @@ Read ZLO's own settings: the ones the person sees in Settings. Read-only; runs w
 Keys:
 - `agent.auto_approve_tools`: true or false. Whether agents run tools without asking.
 - `tool.<capability>`: `default`, `always_allow`, `ask_each_time` or `disabled`.
-- `profile.<id>.<field>`: display_name, section, about, soul, default_provider, default_model, hidden_skills, allowed_capabilities, enabled_mcp_servers, working_folder, supermemory, approval_mode (`ask_first`, `full_access`, null follows the global switch), private_to_nova.
+- `profile.<id>.<field>`: display_name, section, about, soul, default_provider, default_model, hidden_skills, allowed_capabilities, enabled_mcp_servers, working_folder, supermemory, approval_mode (`ask_first`, `full_access`, null follows the global switch), private_to_nova, in_games (its planet stands in the Games view, not the main garden).
 - `llm.default`: {"provider_id", "model"}, what ZLO's own agent runs on.
 - `llm.provider.<id>`: {"name", "adapter", "base_url", "default_model"}; null removes a provider the person added.
 - `llm.task.thread_titles`, `llm.task.outcomes`: the small models that name threads and tell what came of a turn: {"provider_id", "model", "effort"}, "off", or null (outcomes then use the titles' model).

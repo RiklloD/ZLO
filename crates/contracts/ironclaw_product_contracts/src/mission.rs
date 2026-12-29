@@ -385,6 +385,9 @@ pub struct MapProfile {
     pub recent_settled_notches: Vec<i64>,
     #[serde(default)]
     pub private_to_nova: bool,
+    /// It stands in the Games view, not in the main garden.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub in_games: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub projects: Vec<MapProject>,
     /// Idle or stopped projects collapsed into the profile's single "Parked" node.
@@ -1003,6 +1006,7 @@ mod tests {
                 last_settled_at: Some(1_699_900_000_000),
                 recent_settled_notches: vec![1_699_900_000_000],
                 private_to_nova: false,
+                in_games: false,
                 projects: vec![MapProject {
                     project_id: "t-1".into(),
                     lead_thread_id: "t-1".into(),

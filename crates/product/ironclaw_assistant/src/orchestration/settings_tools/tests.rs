@@ -516,6 +516,7 @@ fn the_profile_fields_are_the_profiles() {
         approval_mode: Some(ApprovalMode::AskFirst),
         private_to_nova: true,
         managed_by_hand: true,
+        in_games: true,
     };
     let full = serde_json::to_value(full).unwrap();
     let mut has: Vec<&str> = full

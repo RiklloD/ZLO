@@ -574,6 +574,7 @@ pub(in crate::orchestration) async fn mission_map(
                 last_settled_at: None,
                 recent_settled_notches: Vec::new(),
                 private_to_nova: prof.settings.private_to_nova,
+                in_games: prof.settings.in_games,
                 projects: Vec::new(),
                 parked_projects: Vec::new(),
             },

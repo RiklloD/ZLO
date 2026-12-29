@@ -6,7 +6,7 @@
 //! - [`garden`]: every computer's work, and which one a reference is on.
 //! - [`desk`]: a request carried out where the work is, here or for a linked
 //!   computer's Nova. The boundaries live there.
-//! - [`areas`]: profiles made and deleted, set up as the person's others.
+//! - [`areas`]: profiles made, moved and deleted, set up as the person's others.
 //! - [`code`]: what a result changed in the code.
 //! - [`files`]: the files of the person's message, handed on with work.
 //! - [`digest`]: the state of things put before each message.
@@ -299,12 +299,13 @@ pub(super) fn nova_tool_specs() -> [(&'static str, &'static str, Value); 9] {
         ),
         (
             MISSION_PROFILE_TOOL,
-            "The person's profiles themselves. create a new one without starting work in it, or delete one. What they did not say about a new one is set up as in their other profiles (agent and model, access, tools, skills); the answer says what it got. delete takes a profile off the garden, on every computer unless one is named, and pauses its routines; its projects and files are kept.",
+            "The person's profiles themselves. create a new one without starting work in it, move one to another garden, or delete one. What they did not say about a new one is set up as in their other profiles (agent and model, access, tools, skills); the answer says what it got. delete takes a profile off the garden, on every computer unless one is named, and pauses its routines; its projects and files are kept. There are two gardens: the main one, and Games (the Games view, also called the gaming garden or game sky). move changes only where its planet stands, on every computer; its projects, files, settings, routines and running work stay as they are. The tabs in the main garden are sections, not gardens.",
             json!({
                 "type": "object",
                 "properties": {
-                    "action": {"type": "string", "enum": ["create", "delete"]},
-                    "profile": {"type": "string", "description": "delete: its id."},
+                    "action": {"type": "string", "enum": ["create", "move", "delete"]},
+                    "profile": {"type": "string", "description": "move, delete: its id."},
+                    "garden": {"type": "string", "description": "move: where it goes, main or games; if they named anything else, their word for it."},
                     "name": {"type": "string", "description": "create: what the person calls it, in a word or three."},
                     "about": {"type": "string", "description": "create: what it is for, in one line of their words, under 160 characters."},
                     "soul": {"type": "string", "description": "create: written to the agent there, in 3 to 6 plain sentences, from what they said: its field, what they are after, how they want things done. Leave it out when they said nothing of that."},

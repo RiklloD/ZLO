@@ -72,6 +72,8 @@ pub(super) enum NovaOp {
     Open(NewArea),
     /// [`Closed`]: a profile is deleted. Its projects and files are kept.
     Close { profile_id: String },
+    /// [`Moved`]: a profile goes to the Games view, or back.
+    Move { profile_id: String, to_games: bool },
     /// What the person wants kept, or no longer.
     Keep(MissionKeepRequest),
     /// [`Told`].
@@ -141,6 +143,7 @@ impl NovaOp {
             ),
             Self::Open(_)
             | Self::Close { .. }
+            | Self::Move { .. }
             | Self::Keep(_)
             | Self::Tell { .. }
             | Self::Stop { .. }
@@ -362,6 +365,13 @@ pub(super) struct Closed {
     /// Routines of it that ran until then.
     #[serde(default)]
     pub paused: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(super) struct Moved {
+    pub name: String,
+    /// It was in the other garden until now.
+    pub changed: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -587,6 +597,10 @@ impl<'a> Call<'a> {
             }
             NovaOp::Open(area) => encode(self.open(area).await?),
             NovaOp::Close { profile_id } => encode(self.close(&profile_id).await?),
+            NovaOp::Move {
+                profile_id,
+                to_games,
+            } => encode(self.move_profile(&profile_id, to_games).await?),
             NovaOp::Keep(change) => {
                 self.invoke("Keeping that", MISSION_KEEP_COMMAND_ID, change)
                     .await

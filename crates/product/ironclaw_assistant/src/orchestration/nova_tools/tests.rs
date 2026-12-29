@@ -1221,6 +1221,99 @@ async fn a_profile_is_deleted_wherever_it_is() {
     assert!(default.message.contains("cannot be deleted"), "{default:?}");
 }
 
+/// "Move Luft to the gaming garden": on every computer that has it, with
+/// nothing but its place changed and its running work going on. A garden or a
+/// profile that is not plain moves nothing.
+#[tokio::test]
+async fn a_profile_moves_to_the_other_garden_wherever_it_is() {
+    let (here, there, links) = two(PeerLinkAccess::Full, false).await;
+    let id = ProfileId::new("uni").unwrap();
+    let owner = ProfileOwner::from(&scope());
+    let kept = async |house: &House| {
+        let found = house.engine.store().profile(&owner, &id, false).await;
+        found.unwrap().unwrap().settings
+    };
+    let own = ProfileSettings {
+        working_folder: Some("/srv/uni".into()),
+        section: Some("Study".into()),
+        ..kept(&there).await
+    };
+    let store = there.engine.store();
+    store.update_profile(&owner, &id, &own).await.unwrap();
+    there.works(THESIS).await;
+    here.said(
+        MISSION_SCHEDULE_TOOL,
+        json!({"action": "create", "profile": "uni", "title": "Daily plan",
+               "prompt": "Plan.", "at": "08:00"}),
+    )
+    .await;
+    let before = here.briefing(false).await;
+    assert!(before.contains("Games (none)"), "{before}");
+    let shift = |profile: &str, garden: &str| json!({"action": "move", "profile": profile, "garden": garden});
+
+    // Nothing plain, nothing moved.
+    here.profile("uni-2", "Uni club", |_| {}).await;
+    here.profile("club", "Uni club", |_| {}).await;
+    for (profile, garden, code) in [
+        ("Uni", "Dev", "unknown_garden"),
+        ("Uni", "the garden", "unknown_garden"),
+        ("Uni club", "games", "ambiguous"),
+        ("Moon", "games", "unknown_profile"),
+    ] {
+        let no = here
+            .refused(MISSION_PROFILE_TOOL, shift(profile, garden))
+            .await;
+        assert_eq!(no.code, code, "{no:?}");
+    }
+    let unattended = here
+        .run(MISSION_PROFILE_TOOL, shift("Uni", "games"), true)
+        .await;
+    assert_eq!(unattended.unwrap_err().code, "not_the_persons_message");
+    for house in [&here, &there] {
+        assert!(house.map().await.profiles.iter().all(|p| !p.in_games));
+    }
+
+    let said = here
+        .said(MISSION_PROFILE_TOOL, shift("Uni", "the gaming garden"))
+        .await;
+    assert!(
+        said.contains("to the Games garden on fedora and Robin’s Mac"),
+        "{said}"
+    );
+    for house in [&here, &there] {
+        let map = house.map().await;
+        let uni = map.profiles.iter().find(|p| p.profile_id == "uni");
+        assert!(uni.expect("still on the map").in_games);
+    }
+    let moved = ProfileSettings {
+        in_games: true,
+        ..own.clone()
+    };
+    assert_eq!(kept(&there).await, moved, "only its place changed");
+    let map = there.map().await;
+    let thesis = super::desk::projects(&map).find(|(_, p)| p.project_id == THESIS);
+    assert!(thesis.unwrap().1.working_since.is_some(), "it goes on");
+    let list = here
+        .said(MISSION_SCHEDULE_TOOL, json!({"action": "list"}))
+        .await;
+    assert!(!list.contains(", paused"), "{list}");
+    let state = here.briefing(false).await;
+    assert!(state.contains("GARDENS: Games (Uni)"), "{state}");
+    let again = here.said(MISSION_PROFILE_TOOL, shift("uni", "Games")).await;
+    assert!(again.contains("Nothing changed"), "{again}");
+
+    // One that sleeps is named, and the other moves all the same.
+    links.gone.store(true, Ordering::SeqCst);
+    let back = here
+        .said(MISSION_PROFILE_TOOL, shift("uni", "main garden"))
+        .await;
+    assert!(
+        back.contains("main garden on fedora") && back.contains("Not on Robin’s Mac yet"),
+        "{back}"
+    );
+    assert!(!kept(&here).await.in_games && kept(&there).await.in_games);
+}
+
 /// Something new in the person's life gets its own profile, with the engine
 /// and the access its work would have had in the default one.
 #[tokio::test]
