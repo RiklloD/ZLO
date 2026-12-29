@@ -6,7 +6,8 @@ namespace zlo.mission.index
 /// The planets as they stand, by their ids: section by section, then seat by seat.
 pub fn order(s: zlo.State) -> Vec<str> {
     let k = s.mission.sky
-    let all: Vec<u64> = [i for i in 0..k.planets.len()]
+    let games = zlo.mission.at_games(s)
+    let all: Vec<u64> = [i for i in 0..k.planets.len() if s.mission.store.map.profiles[k.planets[i].index].in_games == games]
     all.sort_by { a, b =>
         zlo.mission.sky.section_order(s.mission.store.map, k.planets[a].index, k.planets[b].index)
             .then((k.seats.lookup(k.planets[a].profile_id) ?? 0).cmp(k.seats.lookup(k.planets[b].profile_id) ?? 0))

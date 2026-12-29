@@ -65,14 +65,16 @@ fn crumbs(s: zlo.State, mut v: ui.View<zlo.Msg>, room: f32) {
     if s.mission.focus is .Some(id) { if zlo.mission.profile_name(s, id) is .Some(name) { at = .Some((id.clone(), name)) } }
     let project: Option<(str, str)> = .None
     if s.mission.selected is .Some(.Task(id)) { if s.mission.store.project_of(id) is .Some(x) { project = .Some((x.project_id.clone(), x.title.clone())) } }
-    let home = step_w(s, mut v, "Mission control")
+    // A planet of the Games view leads back there.
+    let above_it = if zlo.mission.at_games(s) { "Games" } else { "Mission control" }
+    let home = step_w(s, mut v, above_it)
     let planet: f32 = 0.0
     let above: f32 = 0.0
     let marks: f32 = 0.0
     if at is .Some(x) { planet = step_w(s, mut v, x.1); marks = SLASH; if project is .Some(up) { above = step_w(s, mut v, up.1); marks = 2.0 * SLASH } }
     let k = std.f32.min(std.f32.max(room - marks, 0.0) / (home + planet + above), 1.0)
     v.row("mc-crumbs", ui.Box { w: .Hug, h: .Fill, gap: 3.0, align: .Center }) { mut v =>
-        step(s, mut v, "home", "Mission control", std.f32.floor(home * k), if at is .Some(_) { .Some(.Mission(.Overview)) } else { .None })
+        step(s, mut v, "home", above_it, std.f32.floor(home * k), if zlo.mission.at_games(s) { .Some(.Games(.Toggle)) } else if at is .Some(_) { .Some(.Mission(.Overview)) } else { .None })
         if at is .Some(x) {
             let faint = zlo.mission.optics.line(p).tint(p.faint)
             zlo.kit.line(mut v, s.l, "slash", "/", faint)
@@ -87,7 +89,7 @@ fn crumbs(s: zlo.State, mut v: ui.View<zlo.Msg>, room: f32) {
 
 /// `All  Dev  Uni`: narrows a crowded garden to one section.
 fn sections(s: zlo.State, mut v: ui.View<zlo.Msg>) {
-    let profiles = s.mission.store.map.profiles
+    let profiles: Vec<zlo.client.mission.MapProfile> = [f.clone() for f in s.mission.store.map.profiles if !f.in_games]
     if s.mission.focus is .Some(_) || profiles.len() <= zlo.mission.SECTIONS_FROM || s.mission.size.w < SECTIONS_ROOM { return }
     let names: Vec<str> = []
     for f in profiles { if f.section is .Some(x) { if !names.contains(x) { names.push(x.clone()) } } }

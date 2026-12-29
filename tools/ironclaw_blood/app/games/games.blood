@@ -107,7 +107,11 @@ pub fn left(mut s: zlo.State) {
 
 fn ask_list(mut s: zlo.State, after: u64) { s.run("games-list", .Games(.List { turn: s.games.turn, after })) }
 
-pub fn toggle(mut s: zlo.State) { zlo.frame.show(mut s, if s.page is .Games { .Mission } else { .Games }) }
+pub fn toggle(mut s: zlo.State) {
+    // From a profile that stands in this sky the garden is left as it rests.
+    if zlo.mission.at_games(s) { zlo.mission.overview(mut s) }
+    zlo.frame.show(mut s, if s.page is .Games { .Mission } else { .Games })
+}
 
 /// Asks the engine to do `action` to `game`.
 pub fn act(mut s: zlo.State, game: str, action: str, fields: str, reads: Reads = .Nothing) {
@@ -283,7 +287,7 @@ fn band(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32) {
         let home = zlo.mission.titlebar.step_w(s, mut v, "Mission control")
         zlo.mission.titlebar.step(s, mut v, "home", "Mission control", home, .Some(.Games(.Toggle)))
         zlo.kit.line(mut v, s.l, "slash", "/", faint)
-        let at: Option<str> = if s.games.open is .Some(x) { .Some(x.name(s)) } else if s.games.sky.focus is .Some(id) { if game(s, id) is .Some(g) { .Some(g.name.clone()) } else { .None } } else { .None }
+        let at: Option<str> = if s.games.open is .Some(x) { .Some(x.name(s)) } else if s.games.sky.focus is .Some(id) { if zlo.games.sky.called(s, id) is .Some(c) { .Some(c.0.clone()) } else { .None } } else { .None }
         let all = zlo.mission.titlebar.step_w(s, mut v, "Games")
         zlo.mission.titlebar.step(s, mut v, "games", "Games", all, if at is .Some(_) { .Some(.Games(.Studio(.Leave))) } else { .None })
         if at is .Some(name) {

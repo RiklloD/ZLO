@@ -104,6 +104,11 @@ pub enum Msg {
     Private
     /// Whether Nova sees its projects through was switched.
     ByHand
+    /// Whether its planet stands in the Games view was switched.
+    InGames
+    /// To the Games view or back, saved at once.
+    MoveTo { id: str, games: bool }
+    Moved { id: str, games: bool, got: Result<zlo.client.profile.ProfileInfo, zlo.client.Failure> }
     PickFolder
     Folder(Result<Option<str>, str>)
     NoFolder
@@ -143,6 +148,7 @@ pub enum Job {
     Thread { id: str }
     Import
     SetSection { id: str, section: Option<str> }
+    MoveTo { id: str, games: bool }
     PickFolder { home: str }
     Create { id: str, settings: zlo.client.profile.ProfileSettings }
     Update { id: str, settings: zlo.client.profile.ProfileSettings, picks: zlo.profile_picks.Picks, origin: zlo.profile_picks.Picks }
@@ -302,6 +308,15 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
         .Paste { text } => on(mut s, .Soul(.Edit(.Insert { text })))
         .Private => s.profiles.picks.private = !s.profiles.picks.private
         .ByHand => s.profiles.picks.by_hand = !s.profiles.picks.by_hand
+        .InGames => s.profiles.picks.in_games = !s.profiles.picks.in_games
+        .MoveTo { id, games } => { zlo.mission.stands_in(mut s, id, games); s.run("", .Profiles(.MoveTo { id: id.clone(), games })) }
+        .Moved { id, games, got } => match move got {
+            .Ok(saved) => zlo.inbox.profile_saved(mut s, saved)
+            .Err(f) => {
+                zlo.mission.stands_in(mut s, id, !games)
+                zlo.pop.tell(mut s, zlo.pop.Toast { name: "garden", text: "It was not moved", detail: f.message.clone(), tone: .Bad })
+            }
+        }
         .PickFolder => { let home = s.here.home.clone(); s.run("", .Profiles(.PickFolder { home })) }
         .Folder(got) => match move got {
             .Ok(.Some(path)) => s.profiles.picks.folder = .Some(path)
@@ -499,6 +514,11 @@ pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<z
             now.section = section
             .Ok(zlo.client.profile.update(on_it, id, now)?)
         } catch { f => .Err(f) })
+        .MoveTo { id, games } => .Moved { id: id.clone(), games, got: try {
+            let now = current(on_it, id)? ?? fail zlo.client.Failure { kind: .Config, message: "no profile $id" }
+            now.in_games = games
+            .Ok(zlo.client.profile.update(on_it, id, now)?)
+        } catch { f => .Err(f) } }
         .Create { id, settings } => .Saved(try { .Ok(zlo.client.profile.create(on_it, id, settings)?) } catch { f => .Err(f) })
         .Update { id, settings, picks, origin } => .Saved(try {
             // Untouched security fields follow the server's current value, not the one the form

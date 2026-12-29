@@ -72,6 +72,8 @@ pub struct ProfileSettings {
     pub private_to_nova: bool = false
     /// The person sees its projects through themselves; else Nova looks after each one they start.
     pub managed_by_hand: bool = false
+    /// Its planet stands in the Games view, not in the main garden.
+    pub in_games: bool = false
 }
 
 pub fn ProfileSettings.auto_approve(s: ProfileSettings, global_auto_approve: bool) -> bool {

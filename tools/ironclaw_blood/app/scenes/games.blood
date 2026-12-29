@@ -20,6 +20,14 @@ pub fn set(mut s: zlo.State, name: str) -> bool {
     match what {
         "games" => {}
         "games-near" => zlo.games.sky.enter(mut s, "game-ember")
+        // The garden's own day, with two of its profiles moved here.
+        "games-profiles" | "games-profile" | "games-profile-in" => {
+            let day = zlo.scenes.data.day_busy()
+            for f in mut day.profiles { f.in_games = f.profile_id == "zlo" || f.profile_id == "thesis" }
+            zlo.mission.set_map(mut s, move day)
+            if what == "games-profile" { zlo.games.sky.enter(mut s, zlo.games.sky.planet_id("zlo")) }
+            if what == "games-profile-in" { zlo.games.sky.visit(mut s, .Profile("zlo")); s.mission.rig.still() }
+        }
         "games-none" => { s.games.list = []; zlo.games.sky.changed(mut s) }
         "games-new" => {
             s.games.maker = zlo.games.maker.Part { open: true, name: "Tide Runner", dir: "/home/you/Games", idea: "You surf the front of a wave that swallows a drowned city" }

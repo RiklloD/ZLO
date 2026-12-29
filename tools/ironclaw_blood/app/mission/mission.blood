@@ -69,8 +69,21 @@ pub fn lively(s: zlo.State) -> bool { s.window.active && !s.l.reduced }
 /// to move).
 pub fn ambient(s: zlo.State) -> bool { lively(s) && (!s.fixture || s.mission.demo_motion) }
 
-/// Whether a profile is in view under the section filter.
+/// Whether the person is at a planet of the Games view: those stand beside it, and the garden's do not.
+pub fn at_games(s: zlo.State) -> bool {
+    let .Some(id) = s.mission.focus else { return false }
+    if s.mission.store.profile(id) is .Some(f) { f.in_games } else { false }
+}
+
+/// Puts a profile's planet in the Games view or the garden, as the engine is about to say.
+pub fn stands_in(mut s: zlo.State, profile_id: str, games: bool) {
+    for f in mut s.mission.store.map.profiles { if f.profile_id == profile_id { f.in_games = games } }
+    relayout(mut s)
+}
+
+/// Whether a profile is in view: it stands in this garden, and the section filter lets it through.
 pub fn in_section(s: zlo.State, index: u64) -> bool {
+    if index < s.mission.store.map.profiles.len() && s.mission.store.map.profiles[index].in_games != at_games(s) { return false }
     let .Some(section) = s.mission.section else { return true }
     index < s.mission.store.map.profiles.len() && s.mission.store.map.profiles[index].section == .Some(section.clone())
 }
@@ -109,6 +122,7 @@ pub fn relayout(mut s: zlo.State) {
     s.mission.rig.wear(sky.planets, worn)
     s.mission.sky = move sky
     let _ = embers(mut s)
+    zlo.games.sky.changed(mut s)
 }
 
 /// Two readings of the clocks this far apart from each other, and the computer slept in between.
@@ -344,6 +358,7 @@ fn step_back(mut s: zlo.State, timeline: bool) -> bool {
         zlo.mission.stage.hand_over(mut s)
         return true
     }
+    if at_games(s) { zlo.games.toggle(mut s); return true }
     if s.mission.focus is .Some(_) { overview(mut s); return true }
     false
 }

@@ -7,6 +7,7 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) {
     let _ = h
     let .Some(id) = s.games.sky.focus else { return }
     if s.games.maker.open || w < WIDTH + 200.0 { return }
+    if zlo.games.sky.profile_of(id) is .Some(of) { profile(s, mut v, of, w); return }
     let .Some(g) = zlo.games.game(s, id) else { return }
     let l = s.l
     let p = l.p
@@ -42,9 +43,44 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) {
                     zlo.pages.button(mut v, l, "open", zlo.pages.Press { label: "Open the studio", look: .Primary, on: .Some(on) }, .Games(.Sky(.Press { id: .Profile(g.id.clone()) })))
                     if g.live is .None || (if g.live is .Some(k) { k.state is "resting" | "gone" } else { false }) { zlo.pages.button(mut v, l, "play", zlo.pages.Press { label: "Play", icon: zlo.kit.glyphs.PLAY, disabled: !g.there, on: .Some(on) }, .Games(.Maker(.Play { id: g.id.clone() }))) }
                 }
+                // Its profile has no planet of its own here.
+                if zlo.games.sky.owner(s, g) is .Some(of) { ways(s, mut v, of, on) }
             }
             v.on_input { move e => if e.kind is .Down { .. } { .Take } else { .Pass } }
         }
+    }
+}
+
+/// The card of a profile that stands in this sky: what it is for, and the ways to its projects and back to the garden.
+fn profile(s: zlo.State, mut v: ui.View<zlo.Msg>, id: str, w: f32) {
+    let .Some(f) = s.mission.store.profile(id) else { return }
+    let .Some(at) = s.mission.sky.planet(id) else { return }
+    let l = s.l
+    let p = l.p
+    v.col("card-at", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: w - WIDTH - 16.0, top: zlo.frame.BAND + 10.0 } }) { mut v =>
+        let far = v.style(ui.Style { enter_dx: 40.0, exit_dx: 40.0, exit_solid: true, transition: .Curve(l.reveal().enter), exit: .Curve(l.reveal().exit) })
+        v.stack("from", ui.Box { style: far, w: .Hug, h: .Hug }) { mut v =>
+            v.col("card", ui.Box { style: v.style(zlo.mission.optics.glass(p)), w: .Fixed { pt: WIDTH }, h: .Hug, gap: 14.0, pad: ui.Insets.all(20.0) }) { mut v =>
+                v.col("name", ui.Box { h: .Hug, gap: 3.0 }) { mut v =>
+                    zlo.kit.para(mut v, l, "t", f.display_name, zlo.mission.optics.title(p).sized(21.0))
+                    if f.about is .Some(about) { zlo.kit.para(mut v, l, "s", about, zlo.mission.optics.line(p).tint(p.muted)) }
+                }
+                v.col("facts", ui.Box { h: .Hug, gap: 1.0 }) { mut v =>
+                    let said = zlo.mission.words.status(at.tally, f)
+                    for i in 0..said.len() { zlo.kit.line(mut v, l, "f$i", said[i].words, zlo.mission.optics.line(p).tint(zlo.mission.words.sign_ink(p, said[i].sign))) }
+                }
+                ways(s, mut v, id, zlo.mission.optics.glass_ink(p))
+            }
+            v.on_input { move e => if e.kind is .Down { .. } { .Take } else { .Pass } }
+        }
+    }
+}
+
+/// To a profile's projects, and its planet back to the garden.
+fn ways(s: zlo.State, mut v: ui.View<zlo.Msg>, id: str, on: ui.Color) {
+    v.row("ways", ui.Box { h: .Hug, gap: 8.0 }) { mut v =>
+        zlo.pages.button(mut v, s.l, "projects", zlo.pages.Press { label: "Its projects", look: .Outline, on: .Some(on) }, .Games(.Sky(.Visit { id: id.clone() })))
+        zlo.pages.button(mut v, s.l, "back", zlo.pages.Press { label: "Move to the garden", look: .Ghost, on: .Some(on) }, .Profiles(.MoveTo { id: id.clone(), games: false }))
     }
 }
 

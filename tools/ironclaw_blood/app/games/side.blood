@@ -27,6 +27,16 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>) {
                 }
                 if open { if s.games.open is .Some(x) { holds(s, mut v, x) } }
             }
+            for x in s.games.sky.sky.planets {
+                let .Some(of) = zlo.games.sky.profile_of(x.profile_id) else { continue }
+                let .Some((name, _, sign)) = zlo.games.sky.called(s, x.profile_id) else { continue }
+                let go: zlo.games.sky.Msg = if s.games.open is .Some(_) { .Visit { id: of } } else { .Press { id: .Profile(x.profile_id.clone()) } }
+                zlo.kit.row(mut v, l, x.profile_id, zlo.kit.Row { label: "Open $name", h: ROW, gap: 10.0, active: s.games.open is .None && s.games.sky.focus == .Some(x.profile_id.clone()), on: .Some(on) }, .Games(.Sky(go))) { mut v =>
+                    ball(mut v, name, 14.0)
+                    zlo.kit.line_fill(mut v, l, "t", name, zlo.mission.optics.word(p))
+                    if !(sign is .Still) { v.rect("d", ui.Box { style: v.style(ui.Style { bg: .Some(zlo.mission.words.sign_ink(p, sign)), corners: .Circle }), ..ui.Box.fixed(7.0, 7.0) }) }
+                }
+            }
             zlo.kit.row(mut v, l, "new", zlo.kit.Row { label: "New game", h: ROW, gap: 10.0, on: .Some(on) }, .Games(.Maker(.Open))) { mut v =>
                 zlo.kit.icon(mut v, "i", zlo.kit.glyphs.PLUS, 14.0, p.muted)
                 zlo.kit.line_fill(mut v, l, "t", "New game", zlo.mission.optics.word(p).tint(p.muted))

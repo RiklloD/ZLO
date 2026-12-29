@@ -251,6 +251,8 @@ pub struct MapProfile {
     /// Unix ms of the projects settled in the last 14 days (core notches).
     pub recent_settled_notches: Vec<i64> = []
     pub private_to_nova: bool = false
+    /// It stands in the Games view, not in the main garden.
+    pub in_games: bool = false
     pub projects: Vec<MapProject> = []
     /// Idle or stopped projects, drawn as the profile's one "Parked" node.
     pub parked_projects: Vec<MapProject> = []
