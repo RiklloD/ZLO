@@ -349,8 +349,11 @@ fn lantern(eye: vec3<f32>, d: vec3<f32>, px: f32) -> Lantern {
     glow = mix(glow, 1.7, hole);
     glow *= 1.0 - 0.72 * ring;
     let warm = u_rune.params[5].rgb;
-    let deep = warm * vec3<f32>(1.0, 0.72, 0.46);
-    out.col = mix(deep, warm, saturate(glow * 0.85)) * glow * u_rune.params[5].w;
+    let deep = warm * vec3<f32>(1.0, 0.66, 0.44);
+    // Bright paper stays amber: its strength is rolled off as one number. Each
+    // colour rolled off by itself, red stops first and the paper turns yellow.
+    let strong = glow * u_rune.params[5].w;
+    out.col = mix(deep, warm * vec3<f32>(1.0, 1.12, 1.10), saturate(glow * 0.85)) * 1.06 * (1.0 - exp(-strong * 1.9));
     let light = u_rune.params[3].w;
     if (light > 0.5) {
         // By day it is white paper in a bright room, and its bulb a blush.
@@ -358,11 +361,11 @@ fn lantern(eye: vec3<f32>, d: vec3<f32>, px: f32) -> Lantern {
         let right = u_rune.params[1].xyz;
         let key = normalize(right * -0.46 + up * 0.74 + v * 0.5);
         let day = 0.60 + 0.40 * saturate(dot(n, key) * 0.6 + 0.4);
-        var c = vec3<f32>(0.98, 0.945, 0.885) * day * paper;
-        c = mix(c, vec3<f32>(1.0, 0.90, 0.70), 0.62 * bulb * facing);
+        var c = vec3<f32>(0.99, 0.90, 0.79) * day * paper;
+        c = mix(c, vec3<f32>(1.0, 0.68, 0.36), 0.80 * bulb * facing);
         c *= 1.0 - 0.06 * puff * sign(q.y + 0.15) - 0.24 * rib;
         c *= 1.0 + ripple.y * 0.12 * sin(w * 1.7 - ripple.x * 1.5);
-        c = mix(c, vec3<f32>(1.0, 0.95, 0.84), hole);
+        c = mix(c, vec3<f32>(1.0, 0.91, 0.74), hole);
         out.col = c * (1.0 - 0.4 * ring);
     }
     return out;
@@ -487,7 +490,7 @@ fn fs_main(in: RuneShaderIn) -> @location(0) vec4<f32> {
         let furrow = mix(key_n, max(1.0 + (key_n - 1.0) * 2.1, 0.0), light);
         var lit = ground * mix(1.0, 0.93, light) * sand * (mix(0.42, 0.5, light) + mix(0.58, 0.5, light) * key_shade * furrow);
         let fall = 1.0 - smoothstep(garden * 0.55, garden * 1.75, rad);
-        let clay = mix(vec3<f32>(0.058, 0.0525, 0.0465), vec3<f32>(0.2, 0.17, 0.13), light);
+        let clay = mix(vec3<f32>(0.084, 0.064, 0.043), vec3<f32>(0.21, 0.165, 0.115), light);
         lit += clay * warm * lamp_e * sand * fall;
         // A low sheen where the raked lines catch the lantern.
         let rd = reflect(d, n);
@@ -505,6 +508,8 @@ fn fs_main(in: RuneShaderIn) -> @location(0) vec4<f32> {
     // ---- bodies and the lantern, farthest first ----
     let lamp_depth = dot(lamp - eye, ahead);
     let paper = lantern(eye, d, px);
+    // The glow in the air round it is deeper than its paper.
+    let halo = warm * vec3<f32>(1.0, 0.72, 0.50);
     let has_lamp = u_rune.params[4].w > 0.5;
     var hung = !has_lamp;
     for (var i = 0; i < LIST; i++) {
@@ -517,7 +522,7 @@ fn fs_main(in: RuneShaderIn) -> @location(0) vec4<f32> {
         let oc = b.xyz - eye;
         let depth = dot(oc, ahead);
         if (!hung && depth < lamp_depth) {
-            col = mix(col + warm * paper.air * 0.05 * power, paper.col, paper.cov);
+            col = mix(col + halo * paper.air * 0.06 * power, paper.col, paper.cov);
             hung = true;
         }
         let along = dot(oc, d);
@@ -608,7 +613,7 @@ fn fs_main(in: RuneShaderIn) -> @location(0) vec4<f32> {
             }
             let amb = mix(0.035, 0.42, light) * (0.6 + 0.4 * n.y) + mix(0.0, 0.12, light) * low;
             let shade = 1.0 - 0.45 * low * close;
-            var c = s.col * (warm * e_lamp * 1.65 + vec3<f32>(0.95, 0.98, 1.0) * kd * key + amb * shade + warm * bounce) + s.col * small * 1.5;
+            var c = s.col * (warm * e_lamp * 1.65 + mix(vec3<f32>(1.0, 0.95, 0.88), vec3<f32>(1.0, 0.975, 0.94), light) * kd * key + amb * shade + warm * bounce) + s.col * small * 1.5;
             // Glaze: a window of the room's softbox, and the lantern's spark.
             let r = reflect(d, n);
             let fres = 0.04 + 0.96 * tight(1.0 - saturate(dot(n, v)), 5.0);
@@ -618,7 +623,7 @@ fn fs_main(in: RuneShaderIn) -> @location(0) vec4<f32> {
             let w = vec2<f32>(dot(r, kx), dot(r, ky)) / max(kz, 0.05);
             let blur = mix(0.5, 0.05, s.gloss) + fine * 3.0;
             let box = smoothstep(0.34 + blur, 0.34 - blur, abs(w.x)) * smoothstep(0.24 + blur, 0.24 - blur, abs(w.y)) * step(0.05, kz);
-            c += vec3<f32>(1.0, 0.99, 0.97) * box * (0.05 + fres * 0.8) * s.gloss * (0.4 + key) * mix(2.4, 1.6, light);
+            c += vec3<f32>(1.0, 0.96, 0.90) * box * (0.05 + fres * 0.8) * s.gloss * (0.4 + key) * mix(2.4, 1.6, light);
             let hot = tight(saturate(dot(r, l)), mix(12.0, 90.0, s.gloss));
             c += warm * hot * power * (0.08 + 0.7 * fres) * s.gloss * mix(1.0, 0.35, light) / (1.0 + dot(lamp - p, lamp - p) / 160000.0);
             c += (warm * bounce * 0.8 + amb * 0.5) * fres * 0.6;
@@ -641,7 +646,7 @@ fn fs_main(in: RuneShaderIn) -> @location(0) vec4<f32> {
         }
         if (ring_a > 0.0 && cov > 0.0 && ring_t <= hit_t) { col = mix(col, ring_col, ring_a); }
     }
-    if (!hung) { col = mix(col + warm * paper.air * 0.05 * power, paper.col, paper.cov); }
+    if (!hung) { col = mix(col + halo * paper.air * 0.06 * power, paper.col, paper.cov); }
 
     // The foot of the page darkens (or pales) a little under Nova's words.
     let foot_shade = u_rune.params[9].w;

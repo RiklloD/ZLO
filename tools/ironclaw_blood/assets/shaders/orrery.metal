@@ -1,5 +1,5 @@
 // The garden in Metal, by dev/metal-shader. Do not edit: change orrery.wgsl and run that.
-// made from 755496384-34628
+// made from 1381674993-35021
 // language: metal3.0
 #include <metal_stdlib>
 #include <simd/simd.h>
@@ -708,33 +708,34 @@ Lantern lantern(
     glow = _e220 * (1.0 - (0.72 * ring));
     metal::float4 _e229 = u_rune.params.inner[5];
     metal::float3 warm = _e229.xyz;
-    metal::float3 deep_1 = warm * metal::float3(1.0, 0.72, 0.46);
-    float _e237 = glow;
-    float _e242 = glow;
-    float _e248 = u_rune.params.inner[5].w;
-    out.col = (metal::mix(deep_1, warm, metal::saturate(_e237 * 0.85)) * _e242) * _e248;
+    metal::float3 deep_1 = warm * metal::float3(1.0, 0.66, 0.44);
+    float _e236 = glow;
+    float _e241 = u_rune.params.inner[5].w;
+    float strong = _e236 * _e241;
+    float _e249 = glow;
+    out.col = (metal::mix(deep_1, warm * metal::float3(1.0, 1.12, 1.1), metal::saturate(_e249 * 0.85)) * 1.06) * (1.0 - metal::exp(-(strong) * 1.9));
     float light_3 = u_rune.params.inner[3].w;
     if (light_3 > 0.5) {
-        metal::float4 _e260 = u_rune.params.inner[2];
-        metal::float3 up = _e260.xyz;
-        metal::float4 _e265 = u_rune.params.inner[1];
-        metal::float3 right = _e265.xyz;
+        metal::float4 _e273 = u_rune.params.inner[2];
+        metal::float3 up = _e273.xyz;
+        metal::float4 _e278 = u_rune.params.inner[1];
+        metal::float3 right = _e278.xyz;
         metal::float3 key = metal::normalize(((right * -0.46) + (up * 0.74)) + (v_4 * 0.5));
         float day_1 = 0.6 + (0.4 * metal::saturate((metal::dot(n_8, key) * 0.6) + 0.4));
-        c_2 = (metal::float3(0.98, 0.945, 0.885) * day_1) * paper;
-        metal::float3 _e293 = c_2;
-        c_2 = metal::mix(_e293, metal::float3(1.0, 0.9, 0.7), (0.62 * bulb) * facing_1);
-        metal::float3 _e302 = c_2;
-        c_2 = _e302 * ((1.0 - ((0.06 * puff) * metal::sign(q_5.y + 0.15))) - (0.24 * rib));
-        metal::float3 _e316 = c_2;
-        c_2 = _e316 * (1.0 + ((ripple_1.y * 0.12) * metal::sin((w_3 * 1.7) - (ripple_1.x * 1.5))));
-        metal::float3 _e331 = c_2;
-        c_2 = metal::mix(_e331, metal::float3(1.0, 0.95, 0.84), hole);
-        metal::float3 _e338 = c_2;
-        out.col = _e338 * (1.0 - (0.4 * ring));
+        c_2 = (metal::float3(0.99, 0.9, 0.79) * day_1) * paper;
+        metal::float3 _e306 = c_2;
+        c_2 = metal::mix(_e306, metal::float3(1.0, 0.68, 0.36), (0.8 * bulb) * facing_1);
+        metal::float3 _e315 = c_2;
+        c_2 = _e315 * ((1.0 - ((0.06 * puff) * metal::sign(q_5.y + 0.15))) - (0.24 * rib));
+        metal::float3 _e329 = c_2;
+        c_2 = _e329 * (1.0 + ((ripple_1.y * 0.12) * metal::sin((w_3 * 1.7) - (ripple_1.x * 1.5))));
+        metal::float3 _e344 = c_2;
+        c_2 = metal::mix(_e344, metal::float3(1.0, 0.91, 0.74), hole);
+        metal::float3 _e351 = c_2;
+        out.col = _e351 * (1.0 - (0.4 * ring));
     }
-    Lantern _e344 = out;
-    return _e344;
+    Lantern _e357 = out;
+    return _e357;
 }
 
 metal::float3 tone(
@@ -965,7 +966,7 @@ fragment fs_mainOutput fs_main(
         float _e527 = key_shade;
         lit = ((ground * metal::mix(1.0, 0.93, light_4)) * sand) * (metal::mix(0.42, 0.5, light_4) + ((metal::mix(0.58, 0.5, light_4) * _e527) * furrow));
         float fall = 1.0 - metal::smoothstep(garden * 0.55, garden * 1.75, rad_2);
-        metal::float3 clay = metal::mix(metal::float3(0.058, 0.0525, 0.0465), metal::float3(0.2, 0.17, 0.13), light_4);
+        metal::float3 clay = metal::mix(metal::float3(0.084, 0.064, 0.043), metal::float3(0.21, 0.165, 0.115), light_4);
         metal::float3 _e549 = lit;
         lit = _e549 + ((((clay * warm_1) * lamp_e_1) * sand) * fall);
         metal::float3 rd = metal::reflect(d_3, n_10);
@@ -990,8 +991,9 @@ fragment fs_mainOutput fs_main(
     }
     float lamp_depth = metal::dot(lamp_2 - eye_1, ahead);
     Lantern _e616 = lantern(eye_1, d_3, px_1, u_rune);
-    float _e621 = u_rune.params.inner[4].w;
-    bool has_lamp = _e621 > 0.5;
+    metal::float3 halo = warm_1 * metal::float3(1.0, 0.72, 0.5);
+    float _e626 = u_rune.params.inner[4].w;
+    bool has_lamp = _e626 > 0.5;
     hung = !(has_lamp);
     uint2 loop_bound_6 = uint2(4294967295u);
     bool loop_init_6 = true;
@@ -999,47 +1001,47 @@ fragment fs_mainOutput fs_main(
         if (metal::all(loop_bound_6 == uint2(0u))) { break; }
         loop_bound_6 -= uint2(loop_bound_6.y == 0u, 1u);
         if (!loop_init_6) {
-            int _e1347 = i_2;
-            i_2 = as_type<int>(as_type<uint>(_e1347) + as_type<uint>(1));
+            int _e1357 = i_2;
+            i_2 = as_type<int>(as_type<uint>(_e1357) + as_type<uint>(1));
         }
         loop_init_6 = false;
-        int _e628 = i_2;
-        if (_e628 < LIST) {
+        int _e633 = i_2;
+        if (_e633 < LIST) {
         } else {
             break;
         }
         {
-            int _e631 = i_2;
-            int _e632 = listed(base_1, _e631, u_rune, t_tex0_);
-            if (_e632 >= BODIES) {
+            int _e636 = i_2;
+            int _e637 = listed(base_1, _e636, u_rune, t_tex0_);
+            if (_e637 >= BODIES) {
                 break;
             }
-            int n0_ = as_type<int>(as_type<uint>(_e632) * as_type<uint>(STRIDE));
-            metal::float4 _e637 = placed(n0_, u_rune, t_tex0_);
-            float radius = _e637.w;
-            metal::float3 _e641 = texel(as_type<int>(as_type<uint>(n0_) + as_type<uint>(8)), u_rune, t_tex0_);
-            float presence_1 = _e641.x / 255.0;
-            metal::float3 oc = _e637.xyz - eye_1;
+            int n0_ = as_type<int>(as_type<uint>(_e637) * as_type<uint>(STRIDE));
+            metal::float4 _e642 = placed(n0_, u_rune, t_tex0_);
+            float radius = _e642.w;
+            metal::float3 _e646 = texel(as_type<int>(as_type<uint>(n0_) + as_type<uint>(8)), u_rune, t_tex0_);
+            float presence_1 = _e646.x / 255.0;
+            metal::float3 oc = _e642.xyz - eye_1;
             float depth_1 = metal::dot(oc, ahead);
-            bool _e648 = hung;
-            if (!(_e648)) {
+            bool _e653 = hung;
+            if (!(_e653)) {
                 local_3 = depth_1 < lamp_depth;
             } else {
                 local_3 = false;
             }
-            bool _e654 = local_3;
-            if (_e654) {
-                metal::float3 _e655 = col;
-                col = metal::mix(_e655 + (((warm_1 * _e616.air) * 0.05) * power), _e616.col, _e616.cov);
+            bool _e659 = local_3;
+            if (_e659) {
+                metal::float3 _e660 = col;
+                col = metal::mix(_e660 + (((halo * _e616.air) * 0.06) * power), _e616.col, _e616.cov);
                 hung = true;
             }
             float along_1 = metal::dot(oc, d_3);
             metal::float3 near_3 = (d_3 * along_1) - oc;
             float h_1 = metal::length(near_3);
             float foot_2 = px_1 * along_1;
-            metal::float3 _e673 = texel(as_type<int>(as_type<uint>(n0_) + as_type<uint>(4)), u_rune, t_tex0_);
-            bool ringed = metal::abs(_e673.x - 5.0) < 0.5;
-            bool glows = _e673.x > 10.5;
+            metal::float3 _e678 = texel(as_type<int>(as_type<uint>(n0_) + as_type<uint>(4)), u_rune, t_tex0_);
+            bool ringed = metal::abs(_e678.x - 5.0) < 0.5;
+            bool glows = _e678.x > 10.5;
             float there_1 = glows ? presence_1 : metal::smoothstep(0.0, 0.1, presence_1);
             float lit_2 = glows ? 1.0 : metal::smoothstep(0.0, 0.7, presence_1);
             metal::float3 unlit = ground * metal::mix(0.3, 0.92, light_4);
@@ -1052,85 +1054,85 @@ fragment fs_mainOutput fs_main(
             } else {
                 local_4 = false;
             }
-            bool _e715 = local_4;
-            if (_e715) {
+            bool _e720 = local_4;
+            if (_e720) {
                 metal::float3 axis = metal::float3(0.3428925, 0.9076566, 0.24204177);
                 float dn = metal::dot(d_3, axis);
                 ring_t = metal::dot(oc, axis) / dn;
-                float _e723 = ring_t;
-                metal::float3 at_2 = (d_3 * _e723) - oc;
+                float _e728 = ring_t;
+                metal::float3 at_2 = (d_3 * _e728) - oc;
                 float rr_1 = metal::length(at_2) / radius;
                 float fr = (foot_2 / radius) / metal::max(metal::abs(dn), 0.12);
                 float plate = metal::smoothstep(1.36 - fr, 1.36 + fr, rr_1) * (1.0 - metal::smoothstep(2.0 - fr, 2.0 + fr, rr_1));
                 float gap = 1.0 - (0.8 * metal::smoothstep(0.045 + fr, 0.02, metal::abs(rr_1 - 1.74)));
                 ring_a = ((plate * gap) * 0.92) * there_1;
-                float _e761 = ring_t;
-                metal::float3 rp = eye_1 + (d_3 * _e761);
-                float _e769 = lamp_at(rp, axis * metal::sign(lamp_2.y - rp.y), u_rune);
-                float e_1 = _e769 * power;
+                float _e766 = ring_t;
+                metal::float3 rp = eye_1 + (d_3 * _e766);
+                float _e774 = lamp_at(rp, axis * metal::sign(lamp_2.y - rp.y), u_rune);
+                float e_1 = _e774 * power;
                 float groove = 0.84 + ((0.16 * metal::sin(rr_1 * 90.0)) * metal::saturate(1.0 - (fr * 40.0)));
                 metal::float3 lv = metal::normalize(lamp_2 - rp);
-                float ca = metal::dot(_e637.xyz - rp, lv);
-                float miss_2 = metal::length((_e637.xyz - rp) - (lv * ca));
+                float ca = metal::dot(_e642.xyz - rp, lv);
+                float miss_2 = metal::length((_e642.xyz - rp) - (lv * ca));
                 float dark_1 = (ca > 0.0) ? (1.0 - metal::smoothstep(radius * 0.86, radius * 1.1, miss_2)) : 0.0;
-                metal::float3 _e807 = colour(as_type<int>(as_type<uint>(n0_) + as_type<uint>(6)), u_rune, t_tex0_);
-                ring_col = metal::mix(unlit, (_e807 * groove) * ((((warm_1 * e_1) * 1.5) * (1.0 - (0.85 * dark_1))) + metal::float3(key_1 * 0.62)), lit_2);
+                metal::float3 _e812 = colour(as_type<int>(as_type<uint>(n0_) + as_type<uint>(6)), u_rune, t_tex0_);
+                ring_col = metal::mix(unlit, (_e812 * groove) * ((((warm_1 * e_1) * 1.5) * (1.0 - (0.85 * dark_1))) + metal::float3(key_1 * 0.62)), lit_2);
             }
             float hit_t = along_1 - metal::sqrt(metal::max((radius * radius) - (h_1 * h_1), 0.0));
-            float _e830 = ring_a;
-            if (_e830 > 0.0) {
-                float _e835 = ring_t;
-                if (!((_e835 > hit_t))) {
+            float _e835 = ring_a;
+            if (_e835 > 0.0) {
+                float _e840 = ring_t;
+                if (!((_e840 > hit_t))) {
                     local_6 = cov <= 0.0;
                 } else {
                     local_6 = true;
                 }
-                bool _e843 = local_6;
-                local_5 = _e843;
+                bool _e848 = local_6;
+                local_5 = _e848;
             } else {
                 local_5 = false;
             }
-            bool _e845 = local_5;
-            if (_e845) {
-                metal::float3 _e846 = col;
-                metal::float3 _e847 = ring_col;
-                float _e848 = ring_a;
-                col = metal::mix(_e846, _e847, _e848);
+            bool _e850 = local_5;
+            if (_e850) {
+                metal::float3 _e851 = col;
+                metal::float3 _e852 = ring_col;
+                float _e853 = ring_a;
+                col = metal::mix(_e851, _e852, _e853);
             }
             if (cov > 0.0) {
                 float inside_1 = metal::min(h_1, radius * 0.9995);
                 metal::float3 edge_1 = near_3 * (inside_1 / metal::max(h_1, 0.0001));
                 metal::float3 n1_ = metal::normalize(edge_1 - (d_3 * metal::sqrt((radius * radius) - (inside_1 * inside_1))));
-                metal::float3 p_9 = _e637.xyz + (n1_ * radius);
-                float _e871 = u_rune.spin;
-                float a_8 = (((_e673.x < 9.5) ? _e871 : 0.0) * TAU) + _e673.y;
+                metal::float3 p_9 = _e642.xyz + (n1_ * radius);
+                float _e876 = u_rune.spin;
+                float a_8 = (((_e678.x < 9.5) ? _e876 : 0.0) * TAU) + _e678.y;
                 float ca_1 = metal::cos(a_8);
                 float sa = metal::sin(a_8);
                 q = metal::float3((n1_.x * ca_1) + (n1_.z * sa), n1_.y, (-(n1_.x) * sa) + (n1_.z * ca_1));
-                float tilt = 0.32 + (0.1 * metal::sin(_e673.y));
-                float _e904 = q.x;
-                float _e908 = q.y;
-                float _e913 = q.x;
-                float _e917 = q.y;
-                float _e922 = q.z;
-                q = metal::float3((_e904 * metal::cos(tilt)) - (_e908 * metal::sin(tilt)), (_e913 * metal::sin(tilt)) + (_e917 * metal::cos(tilt)), _e922);
+                float tilt = 0.32 + (0.1 * metal::sin(_e678.y));
+                float _e909 = q.x;
+                float _e913 = q.y;
+                float _e918 = q.x;
+                float _e922 = q.y;
+                float _e927 = q.z;
+                q = metal::float3((_e909 * metal::cos(tilt)) - (_e913 * metal::sin(tilt)), (_e918 * metal::sin(tilt)) + (_e922 * metal::cos(tilt)), _e927);
                 float fine_1 = foot_2 / radius;
-                metal::float3 _e929 = colour(as_type<int>(as_type<uint>(n0_) + as_type<uint>(5)), u_rune, t_tex0_);
-                metal::float3 _e932 = colour(as_type<int>(as_type<uint>(n0_) + as_type<uint>(6)), u_rune, t_tex0_);
-                metal::float3 _e933 = q;
-                Skin _e934 = skin(_e673.x, _e673.y, _e929, _e932, _e933, fine_1);
-                metal::float3 g0_ = metal::float3((_e934.slope.x * metal::cos(tilt)) + (_e934.slope.y * metal::sin(tilt)), (_e934.slope.y * metal::cos(tilt)) - (_e934.slope.x * metal::sin(tilt)), _e934.slope.z);
+                metal::float3 _e934 = colour(as_type<int>(as_type<uint>(n0_) + as_type<uint>(5)), u_rune, t_tex0_);
+                metal::float3 _e937 = colour(as_type<int>(as_type<uint>(n0_) + as_type<uint>(6)), u_rune, t_tex0_);
+                metal::float3 _e938 = q;
+                Skin _e939 = skin(_e678.x, _e678.y, _e934, _e937, _e938, fine_1);
+                metal::float3 g0_ = metal::float3((_e939.slope.x * metal::cos(tilt)) + (_e939.slope.y * metal::sin(tilt)), (_e939.slope.y * metal::cos(tilt)) - (_e939.slope.x * metal::sin(tilt)), _e939.slope.z);
                 metal::float3 g_1 = metal::float3((g0_.x * ca_1) - (g0_.z * sa), g0_.y, (g0_.x * sa) + (g0_.z * ca_1));
                 metal::float3 n_11 = metal::normalize(n1_ - (g_1 - (n1_ * metal::dot(g_1, n1_))));
                 metal::float3 v_5 = -(d_3);
                 metal::float3 l_2 = metal::normalize(lamp_2 - p_9);
-                float _e976 = lamp_at(p_9, n_11, u_rune);
-                float e_lamp = _e976 * power;
+                float _e981 = lamp_at(p_9, n_11, u_rune);
+                float e_lamp = _e981 * power;
                 float kd = metal::saturate((metal::dot(n_11, key_dir) + 0.28) / 1.28);
                 float low_1 = metal::saturate(0.5 - (0.5 * n_11.y));
                 float close = metal::saturate(1.0 - (((p_9.y / radius) - 0.25) * 0.42));
-                float _e1007 = lamp_at(metal::float3(p_9.x, 0.0, p_9.z), metal::float3(0.0, 1.0, 0.0), u_rune);
-                float bounce = ((_e1007 * power) * low_1) * metal::mix(0.1, 0.24, light_4);
+                float _e1012 = lamp_at(metal::float3(p_9.x, 0.0, p_9.z), metal::float3(0.0, 1.0, 0.0), u_rune);
+                float bounce = ((_e1012 * power) * low_1) * metal::mix(0.1, 0.24, light_4);
                 small = metal::float3(0.0);
                 j = 0;
                 uint2 loop_bound_7 = uint2(4294967295u);
@@ -1139,124 +1141,124 @@ fragment fs_mainOutput fs_main(
                     if (metal::all(loop_bound_7 == uint2(0u))) { break; }
                     loop_bound_7 -= uint2(loop_bound_7.y == 0u, 1u);
                     if (!loop_init_7) {
-                        int _e1079 = j;
-                        j = as_type<int>(as_type<uint>(_e1079) + as_type<uint>(1));
+                        int _e1084 = j;
+                        j = as_type<int>(as_type<uint>(_e1084) + as_type<uint>(1));
                     }
                     loop_init_7 = false;
-                    int _e1019 = j;
-                    if (_e1019 < LIST) {
+                    int _e1024 = j;
+                    if (_e1024 < LIST) {
                     } else {
                         break;
                     }
                     {
-                        int _e1022 = j;
-                        int _e1023 = listed(base_1, _e1022, u_rune, t_tex0_);
-                        if (_e1023 >= BODIES) {
+                        int _e1027 = j;
+                        int _e1028 = listed(base_1, _e1027, u_rune, t_tex0_);
+                        if (_e1028 >= BODIES) {
                             break;
                         }
-                        int m = as_type<int>(as_type<uint>(_e1023) * as_type<uint>(STRIDE));
-                        metal::float3 _e1030 = texel(as_type<int>(as_type<uint>(m) + as_type<uint>(8)), u_rune, t_tex0_);
-                        metal::float3 misc_1 = _e1030 / metal::float3(255.0);
-                        int _e1034 = j;
-                        int _e1035 = i_2;
-                        if (!((_e1034 == _e1035))) {
+                        int m = as_type<int>(as_type<uint>(_e1028) * as_type<uint>(STRIDE));
+                        metal::float3 _e1035 = texel(as_type<int>(as_type<uint>(m) + as_type<uint>(8)), u_rune, t_tex0_);
+                        metal::float3 misc_1 = _e1035 / metal::float3(255.0);
+                        int _e1039 = j;
+                        int _e1040 = i_2;
+                        if (!((_e1039 == _e1040))) {
                             local_7 = misc_1.y <= 0.0;
                         } else {
                             local_7 = true;
                         }
-                        bool _e1044 = local_7;
-                        if (_e1044) {
+                        bool _e1049 = local_7;
+                        if (_e1049) {
                             continue;
                         }
-                        metal::float4 _e1045 = placed(m, u_rune, t_tex0_);
-                        metal::float3 v2_ = _e1045.xyz - p_9;
+                        metal::float4 _e1050 = placed(m, u_rune, t_tex0_);
+                        metal::float3 v2_ = _e1050.xyz - p_9;
                         float gd = metal::length(v2_);
-                        metal::float3 _e1049 = small;
-                        metal::float3 _e1052 = colour(as_type<int>(as_type<uint>(m) + as_type<uint>(7)), u_rune, t_tex0_);
-                        metal::float3 _e1055 = texel(as_type<int>(as_type<uint>(m) + as_type<uint>(9)), u_rune, t_tex0_);
-                        float _e1067 = spill(gd, _e1045.w, misc_1.y * 32.0);
-                        small = _e1049 + (((((_e1052 * _e1055.z) / metal::float3(255.0)) * misc_1.x) * _e1067) * metal::saturate(((metal::dot(n_11, v2_) / gd) + 0.1) / 1.1));
+                        metal::float3 _e1054 = small;
+                        metal::float3 _e1057 = colour(as_type<int>(as_type<uint>(m) + as_type<uint>(7)), u_rune, t_tex0_);
+                        metal::float3 _e1060 = texel(as_type<int>(as_type<uint>(m) + as_type<uint>(9)), u_rune, t_tex0_);
+                        float _e1072 = spill(gd, _e1050.w, misc_1.y * 32.0);
+                        small = _e1054 + (((((_e1057 * _e1060.z) / metal::float3(255.0)) * misc_1.x) * _e1072) * metal::saturate(((metal::dot(n_11, v2_) / gd) + 0.1) / 1.1));
                     }
                 }
                 float amb = (metal::mix(0.035, 0.42, light_4) * (0.6 + (0.4 * n_11.y))) + (metal::mix(0.0, 0.12, light_4) * low_1);
                 float shade = 1.0 - ((0.45 * low_1) * close);
-                metal::float3 _e1118 = small;
-                c = (_e934.col * (((((warm_1 * e_lamp) * 1.65) + ((metal::float3(0.95, 0.98, 1.0) * kd) * key_1)) + metal::float3(amb * shade)) + (warm_1 * bounce))) + ((_e934.col * _e1118) * 1.5);
+                metal::float3 _e1128 = small;
+                c = (_e939.col * (((((warm_1 * e_lamp) * 1.65) + ((metal::mix(metal::float3(1.0, 0.95, 0.88), metal::float3(1.0, 0.975, 0.94), light_4) * kd) * key_1)) + metal::float3(amb * shade)) + (warm_1 * bounce))) + ((_e939.col * _e1128) * 1.5);
                 metal::float3 r_5 = metal::reflect(d_3, n_11);
-                float _e1130 = tight(1.0 - metal::saturate(metal::dot(n_11, v_5)), 5.0);
-                float fres = 0.04 + (0.96 * _e1130);
+                float _e1140 = tight(1.0 - metal::saturate(metal::dot(n_11, v_5)), 5.0);
+                float fres = 0.04 + (0.96 * _e1140);
                 metal::float3 kx = metal::normalize(metal::cross(key_dir, up_1));
                 metal::float3 ky = metal::cross(kx, key_dir);
                 float kz = metal::dot(r_5, key_dir);
                 metal::float2 w_4 = metal::float2(metal::dot(r_5, kx), metal::dot(r_5, ky)) / metal::float2(metal::max(kz, 0.05));
-                float blur = metal::mix(0.5, 0.05, _e934.gloss) + (fine_1 * 3.0);
+                float blur = metal::mix(0.5, 0.05, _e939.gloss) + (fine_1 * 3.0);
                 float box = (metal::smoothstep(0.34 + blur, 0.34 - blur, metal::abs(w_4.x)) * metal::smoothstep(0.24 + blur, 0.24 - blur, metal::abs(w_4.y))) * metal::step(0.05, kz);
-                metal::float3 _e1171 = c;
-                c = _e1171 + (((((metal::float3(1.0, 0.99, 0.97) * box) * (0.05 + (fres * 0.8))) * _e934.gloss) * (0.4 + key_1)) * metal::mix(2.4, 1.6, light_4));
-                float _e1198 = tight(metal::saturate(metal::dot(r_5, l_2)), metal::mix(12.0, 90.0, _e934.gloss));
-                metal::float3 _e1199 = c;
-                c = _e1199 + ((((((warm_1 * _e1198) * power) * (0.08 + (0.7 * fres))) * _e934.gloss) * metal::mix(1.0, 0.35, light_4)) / metal::float3(1.0 + (metal::dot(lamp_2 - p_9, lamp_2 - p_9) / 160000.0)));
-                metal::float3 _e1223 = c;
-                c = _e1223 + (((((warm_1 * bounce) * 0.8) + metal::float3(amb * 0.5)) * fres) * 0.6);
-                if (_e673.x > 10.5) {
-                    metal::float3 _e1238 = c;
-                    c = _e1238 + ((_e934.col * (0.5 + (0.5 * metal::saturate(metal::dot(n_11, v_5))))) * 0.7);
+                metal::float3 _e1181 = c;
+                c = _e1181 + (((((metal::float3(1.0, 0.96, 0.9) * box) * (0.05 + (fres * 0.8))) * _e939.gloss) * (0.4 + key_1)) * metal::mix(2.4, 1.6, light_4));
+                float _e1208 = tight(metal::saturate(metal::dot(r_5, l_2)), metal::mix(12.0, 90.0, _e939.gloss));
+                metal::float3 _e1209 = c;
+                c = _e1209 + ((((((warm_1 * _e1208) * power) * (0.08 + (0.7 * fres))) * _e939.gloss) * metal::mix(1.0, 0.35, light_4)) / metal::float3(1.0 + (metal::dot(lamp_2 - p_9, lamp_2 - p_9) / 160000.0)));
+                metal::float3 _e1233 = c;
+                c = _e1233 + (((((warm_1 * bounce) * 0.8) + metal::float3(amb * 0.5)) * fres) * 0.6);
+                if (_e678.x > 10.5) {
+                    metal::float3 _e1248 = c;
+                    c = _e1248 + ((_e939.col * (0.5 + (0.5 * metal::saturate(metal::dot(n_11, v_5))))) * 0.7);
                 }
-                if (_e673.x > 11.5) {
+                if (_e678.x > 11.5) {
                     float lat_1 = (metal::asin(metal::clamp(n1_.y, -1.0, 1.0)) / 3.14159) + 0.5;
                     float f_6 = metal::fract(lat_1 * 7.0);
                     float rib_1 = (1.0 - metal::smoothstep(0.0, 0.1 + (fine_1 * 1.2), metal::min(f_6, 1.0 - f_6))) * (1.0 - metal::smoothstep(0.1, 0.3, fine_1));
                     float face = metal::saturate(metal::dot(n1_, v_5));
-                    metal::float3 _e1286 = colour(as_type<int>(as_type<uint>(n0_) + as_type<uint>(7)), u_rune, t_tex0_);
-                    c = (metal::mix(_e1286, metal::float3(1.0), (metal::mix(0.13, 0.42, metal::saturate(_e1286.y * 1.3)) * face) * face) * (0.62 + (0.62 * face))) * (1.0 - (0.3 * rib_1));
+                    metal::float3 _e1296 = colour(as_type<int>(as_type<uint>(n0_) + as_type<uint>(7)), u_rune, t_tex0_);
+                    c = (metal::mix(_e1296, metal::float3(1.0), (metal::mix(0.13, 0.42, metal::saturate(_e1296.y * 1.3)) * face) * face) * (0.62 + (0.62 * face))) * (1.0 - (0.3 * rib_1));
                 }
-                float _e1317 = u_rune.params.inner[11].y;
-                float haze = metal::saturate((depth_1 - lamp_depth) / 900.0) * _e1317;
-                metal::float3 _e1319 = c;
-                c = metal::mix(_e1319, ground * 1.6, haze);
-                metal::float3 _e1323 = col;
-                metal::float3 _e1324 = c;
-                col = metal::mix(_e1323, metal::mix(unlit, _e1324, lit_2), cov);
+                float _e1327 = u_rune.params.inner[11].y;
+                float haze = metal::saturate((depth_1 - lamp_depth) / 900.0) * _e1327;
+                metal::float3 _e1329 = c;
+                c = metal::mix(_e1329, ground * 1.6, haze);
+                metal::float3 _e1333 = col;
+                metal::float3 _e1334 = c;
+                col = metal::mix(_e1333, metal::mix(unlit, _e1334, lit_2), cov);
             }
-            float _e1327 = ring_a;
-            if (_e1327 > 0.0) {
+            float _e1337 = ring_a;
+            if (_e1337 > 0.0) {
                 local_8 = cov > 0.0;
             } else {
                 local_8 = false;
             }
-            bool _e1335 = local_8;
-            if (_e1335) {
-                float _e1338 = ring_t;
-                local_9 = _e1338 <= hit_t;
+            bool _e1345 = local_8;
+            if (_e1345) {
+                float _e1348 = ring_t;
+                local_9 = _e1348 <= hit_t;
             } else {
                 local_9 = false;
             }
-            bool _e1341 = local_9;
-            if (_e1341) {
-                metal::float3 _e1342 = col;
-                metal::float3 _e1343 = ring_col;
-                float _e1344 = ring_a;
-                col = metal::mix(_e1342, _e1343, _e1344);
+            bool _e1351 = local_9;
+            if (_e1351) {
+                metal::float3 _e1352 = col;
+                metal::float3 _e1353 = ring_col;
+                float _e1354 = ring_a;
+                col = metal::mix(_e1352, _e1353, _e1354);
             }
         }
     }
-    bool _e1349 = hung;
-    if (!(_e1349)) {
-        metal::float3 _e1351 = col;
-        col = metal::mix(_e1351 + (((warm_1 * _e616.air) * 0.05) * power), _e616.col, _e616.cov);
+    bool _e1359 = hung;
+    if (!(_e1359)) {
+        metal::float3 _e1361 = col;
+        col = metal::mix(_e1361 + (((halo * _e616.air) * 0.06) * power), _e616.col, _e616.cov);
     }
     float foot_shade = u_rune.params.inner[9].w;
-    metal::float3 _e1366 = col;
-    col = metal::mix(_e1366, ground * 0.9, foot_shade * metal::smoothstep(size_1.y - 230.0, size_1.y - 20.0, pt.y));
-    metal::float3 _e1379 = col;
-    metal::float3 _e1380 = tone(_e1379);
-    metal::float3 _e1381 = rune_linear_to_srgb(_e1380);
-    srgb = _e1381;
-    metal::float3 _e1383 = srgb;
-    float _e1386 = u_rune.scale;
-    float _e1389 = hash2_(metal::floor(pt * _e1386));
-    srgb = _e1383 + metal::float3(((_e1389 - 0.5) / 255.0) * 1.4);
-    metal::float3 _e1398 = srgb;
-    metal::float4 _e1402 = rune_from_srgb(metal::float4(metal::saturate(_e1398), 1.0));
-    return fs_mainOutput { _e1402 };
+    metal::float3 _e1376 = col;
+    col = metal::mix(_e1376, ground * 0.9, foot_shade * metal::smoothstep(size_1.y - 230.0, size_1.y - 20.0, pt.y));
+    metal::float3 _e1389 = col;
+    metal::float3 _e1390 = tone(_e1389);
+    metal::float3 _e1391 = rune_linear_to_srgb(_e1390);
+    srgb = _e1391;
+    metal::float3 _e1393 = srgb;
+    float _e1396 = u_rune.scale;
+    float _e1399 = hash2_(metal::floor(pt * _e1396));
+    srgb = _e1393 + metal::float3(((_e1399 - 0.5) / 255.0) * 1.4);
+    metal::float3 _e1408 = srgb;
+    metal::float4 _e1412 = rune_from_srgb(metal::float4(metal::saturate(_e1408), 1.0));
+    return fs_mainOutput { _e1412 };
 }

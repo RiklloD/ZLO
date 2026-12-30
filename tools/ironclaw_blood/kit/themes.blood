@@ -24,8 +24,8 @@ pub const DEFAULT_THEME: str = "ironclaw"
 pub const DEFAULT_LIGHT_THEME: str = "ironclaw-light"
 
 pub const THEMES: [ThemeSeed; 23] = [
-    ThemeSeed { id: "ironclaw", name: "ZLO", bg: 0x0f0f0f, shell: 0x161615, raised: 0x242321, card: 0x1a1a19, text: 0xf2f2f0, muted: 0x9e9a94, faint: 0x75706a, accent: 0xdafa9c, danger: 0xe86f5b, warning: 0xdafa9c, success: 0xded8d0 },
-    ThemeSeed { id: "ironclaw-light", name: "ZLO Light", bg: 0xf5f4f0, shell: 0xefede7, raised: 0xe3e0d8, card: 0xfcfbf8, text: 0x141413, muted: 0x524f49, faint: 0x6f6a61, accent: 0x3d5c06, danger: 0xb03025, warning: 0x3d5c06, success: 0x504a43 },
+    ThemeSeed { id: "ironclaw", name: "ZLO", bg: 0x120e0b, shell: 0x191410, raised: 0x29221b, card: 0x1e1814, text: 0xf6f0e7, muted: 0xa69a8b, faint: 0x7d7061, accent: 0xdafa9c, danger: 0xe86f5b, warning: 0xdafa9c, success: 0xe4d6c3 },
+    ThemeSeed { id: "ironclaw-light", name: "ZLO Light", bg: 0xf8f2e8, shell: 0xf2eade, raised: 0xe8ddcc, card: 0xfffaf2, text: 0x18130e, muted: 0x574b3e, faint: 0x72654f, accent: 0x3d5c06, danger: 0xb03025, warning: 0x3d5c06, success: 0x54483a },
     ThemeSeed { id: "zeron-dark", name: "Zeron Dark", bg: 0x111113, shell: 0x080808, raised: 0x2c2c30, card: 0x18181b, text: 0xe8e8ea, muted: 0xa9a9ae, faint: 0x85858a, accent: 0x8b7cf6, danger: 0xf87171, warning: 0xfacc15, success: 0x34d399 },
     ThemeSeed { id: "catppuccin-mocha", name: "Catppuccin Mocha", bg: 0x1e1e2e, shell: 0x181825, raised: 0x313244, card: 0x242436, text: 0xcdd6f4, muted: 0xa6adc8, faint: 0x9399b2, accent: 0xcba6f7, danger: 0xf38ba8, warning: 0xf9e2af, success: 0xa6e3a1 },
     ThemeSeed { id: "tokyo-night", name: "Tokyo Night", bg: 0x1a1b26, shell: 0x16161e, raised: 0x292e42, card: 0x1f2335, text: 0xc0caf5, muted: 0x9aa5ce, faint: 0x7f87ad, accent: 0x7aa2f7, danger: 0xf7768e, warning: 0xe0af68, success: 0x9ece6a },

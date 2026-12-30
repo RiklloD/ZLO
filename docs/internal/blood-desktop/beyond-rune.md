@@ -4,6 +4,16 @@ Until the evening of 2026-12-23 the Blood app was to be the Rune app in another 
 Control goes on. What is new stands here, so that nobody takes it for a mistake of the port. Differences that are no
 additions are in [known-gaps.md](known-gaps.md).
 
+## The light
+
+Since 2026-12-30 the garden is lit as in the film made of it (`~/Videos/zlo-teaser` on fedora). The lamp's light is `WARM` in
+`app/mission/orrery/cast.blood`, linear 1 : 0.64 : 0.32 (it was 1 : 0.79 : 0.54), and the sand in `orrery.wgsl` has a sand's own colour, so the
+two make 1 : 0.49 : 0.16 on the floor; the film has 1 : 0.48 : 0.17. The floor is as bright as before, because names are read on it.
+
+- The lantern's paper is rolled off by its strength, never colour by colour: red stops first that way, and amber turns yellow.
+- ZLO's own two themes follow in `kit/themes.blood`: brown-black and cream where they were grey. Every other theme is as it was.
+- Lime, red and the ember are the same as before. Rings of progress stay cream, to be told from an ember.
+
 ## The timeline
 
 `app/mission/timeline.blood`, `ledger.blood`, `day.blood`; `T`, `⌘J`, or the sign at the title bar's right end. One pane beside the garden

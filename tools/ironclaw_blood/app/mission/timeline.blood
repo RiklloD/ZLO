@@ -132,7 +132,7 @@ pub enum Rail {
 }
 
 /// The lamp's own light, for now and for the stretch the person was away.
-fn lamplight(p: zlo.kit.Palette, on: ui.Color, much: f32) -> ui.Color { zlo.kit.tint(on, zlo.kit.rgb(if p.light { 0x9a6a2c } else { 0xffd9a0 }), much) }
+fn lamplight(p: zlo.kit.Palette, on: ui.Color, much: f32) -> ui.Color { zlo.kit.tint(on, zlo.kit.rgb(if p.light { 0x9a6226 } else { 0xffca8a }), much) }
 
 /// The rail behind what is drawn after it in the same stack: from the top (or from its middle) to the foot.
 pub fn rail(s: zlo.State, mut v: ui.View<zlo.Msg>, of: Rail, on: ui.Color, from: f32 = 0.0) {
