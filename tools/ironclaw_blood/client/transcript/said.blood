@@ -50,7 +50,8 @@ priv fn scheduled_by(m: zlo.client.wire.TimelineMessage) -> Option<str> {
 /// provider switch (`{context}\n\n---\n\n{typed}`).
 priv fn shown_text(m: zlo.client.wire.TimelineMessage) -> str {
     let content: str = m.content ?? ""
-    if content == zlo.client.wire.ATTACHMENTS_ONLY_CONTENT { return "" }
+    // A coding agent's copy goes on with a line for each file.
+    if content.starts_with(zlo.client.wire.ATTACHMENTS_ONLY_CONTENT) { return trim_start(content[zlo.client.wire.ATTACHMENTS_ONLY_CONTENT.len()..]).to_owned() }
     if !m.is_user() { return content.clone() }
     // The context the backend expanded from @-mentions is for the agent.
     let text = zlo.client.mention_text.strip_mention_context(content)

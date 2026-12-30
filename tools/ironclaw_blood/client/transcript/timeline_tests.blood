@@ -525,4 +525,9 @@ test "a message's files are cards, those named in it too" {
     assert words(attachments[2].local_path) == "/x/a.pdf"
     assert rows[1] is .User { text: "", .. }
     assert words(t.message_text("m2")) == "__ironclaw_attachments_only_v1__"
+    // A coding agent's copy names each file under the marker.
+    let agent = Transcript.new()
+    load(mut agent, "[${msg("m1", 1, "user", RUN, "__ironclaw_attachments_only_v1__\\n\\n[Attached image \\'a.png\\' is saved at: /x/a.png]", "")}]")?
+    let shown = agent.rows()
+    assert shown[0] is .User { text: "", .. }
 }
