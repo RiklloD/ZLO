@@ -289,5 +289,8 @@ or through Nova, she looks after it from its first message on (`orch_care`; `nov
   the person can do waits for them as a question; whatever they write in it makes it hers again.
 - Permissions, sign-ins and secrets stay the person's. Stop stays Stop. Her words go out under her name, and no answer of hers is kept as
   a decision of theirs.
+- It settles by itself (`app.settle_hours` after it was read) once she called it finished, the person read what came of it after that, and git
+  shows it on the main branch. What is not out yet stays (`NovaCare.left`); she looks again every half hour, so another project may ship it.
+  A project without her settles by itself only when it changed no code; the rest is the person's to settle.
 - Off: "Nova finishes your projects" in a profile (`managed_by_hand`), or "Take back from Nova" on one project. Never in a profile kept from
   Nova, for work in a vendor's cloud, or for what was there before, unless it is handed over ("Leave to Nova", or a word to her).
