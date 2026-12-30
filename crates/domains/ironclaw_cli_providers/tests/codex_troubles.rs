@@ -411,6 +411,13 @@ async fn a_turn_shows_what_codex_would_keep_to_itself() {
         "{history:?}"
     );
 
+    // Without this Codex has no plan tool, and the plan stays empty.
+    assert!(
+        scene.log().contains(r#""tools.update_plan.enabled":true"#),
+        "{}",
+        scene.log()
+    );
+
     // The person's own turn keeps the speed they set.
     scene.start("again", TurnOrigin::UserPrompt).await;
     scene.outcome().await;

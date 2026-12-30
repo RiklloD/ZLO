@@ -199,10 +199,16 @@ impl TurnFold {
             "imageGeneration" => "image_generation".to_string(),
             other => other.to_string(),
         };
+        let call = match item.get("command").and_then(Value::as_str) {
+            Some(command) => {
+                let command = super::command::without_shell(command);
+                journal::tool_call(&label, &serde_json::json!({"command": command}))
+            }
+            None => journal::tool_call(&label, item),
+        };
         let step = self.next_step();
         let at = self.seen_at(id);
-        self.tools
-            .push((step, journal::tool_call(&label, item), at));
+        self.tools.push((step, call, at));
     }
 
     /// A picture the answer does not name is linked under it: Codex saves it

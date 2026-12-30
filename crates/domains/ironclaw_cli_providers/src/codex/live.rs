@@ -170,7 +170,10 @@ impl LiveFold {
 fn tool_row(item: &Value) -> Option<LiveStep> {
     let call_id = s(item, "id")?.to_string();
     let (tool, subject) = match s(item, "type")? {
-        "commandExecution" => ("shell".to_string(), s(item, "command").map(str::to_string)),
+        "commandExecution" => (
+            "shell".to_string(),
+            s(item, "command").map(super::command::without_shell),
+        ),
         "fileChange" => {
             let paths: Vec<&str> = item["changes"]
                 .as_array()

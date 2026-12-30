@@ -29,6 +29,7 @@
 
 mod actions;
 mod asks;
+mod command;
 mod compact;
 mod defaults;
 mod failure;
@@ -1288,7 +1289,7 @@ impl Turn {
                 params
                     .get("command")
                     .and_then(Value::as_str)
-                    .map(str::to_string),
+                    .map(command::without_shell),
                 Reply::V2,
             )),
             "item/permissions/requestApproval" => Some((
@@ -1397,6 +1398,19 @@ struct OpenAs<'a> {
     start_over: bool,
 }
 
+/// The settings of a thread over the person's own (T3 Code's), and the
+/// bridge's route.
+fn thread_config(mcp: Option<&TurnMcpToken>) -> Value {
+    let mut config = mcp.map_or_else(|| json!({}), TurnMcpToken::codex_config);
+    // Off by default since Codex 0.18x: without it there is no plan to show.
+    config["tools.update_plan.enabled"] = json!(true);
+    // A server of the person's that hangs holds the first prompt this long.
+    config["mcp_optional_startup_grace_ms"] = json!(10_000);
+    // Tool calls do not wait until a summary of the thinking is written.
+    config["features.concurrent_reasoning_summaries"] = json!(true);
+    config
+}
+
 struct Opened {
     id: String,
     /// The model Codex picked.
@@ -1421,9 +1435,7 @@ async fn open_session(
     if let Some(model) = open.model {
         params["model"] = json!(model);
     }
-    if let Some(mcp) = open.mcp {
-        params["config"] = mcp.codex_config();
-    }
+    params["config"] = thread_config(open.mcp);
     let mut resumed = None;
     if let Some(id) = saved_thread(config, open.session).await {
         let mut params = params.clone();
