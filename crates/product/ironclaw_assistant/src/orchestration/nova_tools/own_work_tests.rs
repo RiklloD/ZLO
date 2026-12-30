@@ -11,15 +11,13 @@ use ironclaw_orchestrator::runtime::{
     RuntimeCapabilities, RuntimeError, SteerHow, SteerOutcome, TurnAdmission, TurnEventSink,
     TurnInput, TurnProfile, TurnRuntime,
 };
-use ironclaw_orchestrator::worktree::{
-    HookApproval, HookApprover, HookDecision, HostCommand, HostCommandOutput, HostCommandRunner,
-    WorktreeHost,
-};
+use ironclaw_orchestrator::worktree::{HookApproval, HookApprover, HookDecision, WorktreeHost};
 
 use super::*;
+use crate::orchestration::repo_surface_tests::ReplayRunner;
 
 /// An agent program that keeps what each turn was started with.
-struct Agent {
+pub(super) struct Agent {
     name: &'static str,
     work_dirs: bool,
     turns: Mutex<Vec<TurnInput>>,
@@ -107,24 +105,6 @@ impl TurnRuntime for Agent {
     }
 }
 
-struct Shell;
-
-#[async_trait]
-impl HostCommandRunner for Shell {
-    async fn run(&self, c: HostCommand) -> Result<HostCommandOutput, OrchestratorError> {
-        let out = tokio::process::Command::new("sh")
-            .args(["-c", &c.line])
-            .current_dir(&c.workdir)
-            .output()
-            .await
-            .unwrap();
-        Ok(HostCommandOutput {
-            exit_code: i64::from(out.status.code().unwrap_or(-1)),
-            output: String::from_utf8_lossy(&out.stdout).into_owned(),
-        })
-    }
-}
-
 struct Nobody;
 
 #[async_trait]
@@ -150,7 +130,7 @@ impl ProfileContextSource for Folders {
     }
 }
 
-fn sh(dir: &Path, line: &str) -> String {
+pub(super) fn sh(dir: &Path, line: &str) -> String {
     let out = std::process::Command::new("sh")
         .args(["-c", line])
         .current_dir(dir)
@@ -160,12 +140,12 @@ fn sh(dir: &Path, line: &str) -> String {
     String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
 
-const COMMIT: &str =
+pub(super) const COMMIT: &str =
     "git add -A && git -c user.name=t -c user.email=t@example.com commit -q -m work";
 
 /// `code` works in a repository, `notes` in a plain folder, both on an agent
 /// that can work elsewhere; `fixed` in the repository, on one that cannot.
-async fn studio() -> (House, Arc<Agent>, Arc<Agent>, PathBuf) {
+pub(super) async fn studio() -> (House, Arc<Agent>, Arc<Agent>, PathBuf) {
     let here = house().await;
     let repo = here._dir.path().join("repo");
     let plain = here._dir.path().join("plain");
@@ -179,7 +159,7 @@ async fn studio() -> (House, Arc<Agent>, Arc<Agent>, PathBuf) {
     here.engine.register_runtime(stays.clone());
     here.engine.set_profile_context(Arc::new(Folders));
     here.engine.set_worktree_host(WorktreeHost {
-        runner: Arc::new(Shell),
+        runner: Arc::new(ReplayRunner),
         root: here._dir.path().join("worktrees"),
         approver: Arc::new(Nobody),
     });

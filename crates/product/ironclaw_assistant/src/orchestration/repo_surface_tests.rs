@@ -56,7 +56,7 @@ impl ironclaw_product_contracts::surface::ProductSurfaceDouble for Inner {
 }
 
 /// Runs `sh -c` to completion, then replays its output as a stream.
-struct ReplayRunner;
+pub(super) struct ReplayRunner;
 
 struct Replay(Vec<HostCommandEvent>);
 
