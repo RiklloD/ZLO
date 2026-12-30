@@ -29,16 +29,118 @@ pub(crate) struct ClaudeScan {
     pub(crate) messages: u64,
     /// A subagent's own transcript.
     pub(crate) sidechain: bool,
+    /// A model answered, not only the CLI's own error notices.
+    pub(crate) answered: bool,
+    /// The CLI answered with an error of its own ("Invalid API key").
+    pub(crate) refused: bool,
+    /// The first command the person ran (`/review 12`), for a session
+    /// without any other request.
+    pub(crate) first_command: Option<String>,
     /// Offset after the last complete line read.
     pub(crate) end: u64,
     /// Lines that were not JSON or were too long to read.
     pub(crate) bad_lines: u32,
 }
 
-/// Text that is CLI scaffolding rather than something the person typed.
-fn scaffolding(text: &str) -> bool {
-    let t = text.trim_start();
-    t.is_empty() || t.starts_with('<') || t.starts_with("Caveat:")
+impl ClaudeScan {
+    /// Whether the person asked something here that got an answer, or may
+    /// still get one: neither `/clear` alone nor a failed sign-in is a
+    /// conversation. A request too long to read (its pictures) counts.
+    pub(crate) fn is_conversation(&self) -> bool {
+        let asked = self.first_prompt.is_some()
+            || (self.answered && (self.first_command.is_some() || self.bad_lines > 0));
+        asked && (self.answered || !self.refused)
+    }
+
+    /// What the thread is called.
+    pub(crate) fn name(&self) -> Option<String> {
+        let title = self.title.as_ref().or(self.first_prompt.as_ref());
+        title.or(self.first_command.as_ref()).cloned()
+    }
+}
+
+/// What the CLI and its apps put ahead of the person's words, in the same
+/// message.
+const PREAMBLES: [&str; 11] = [
+    "system-reminder",
+    "ide_opened_file",
+    "ide_selection",
+    "local-command-stdout",
+    "local-command-stderr",
+    "local-command-caveat",
+    "bash-stdout",
+    "bash-stderr",
+    "command-name",
+    "command-message",
+    "command-args",
+];
+
+/// The block `<tag …>…</tag>` at the start of `text`: its content and what
+/// follows it.
+fn leading_block<'a>(text: &'a str, tag: &str) -> Option<(&'a str, &'a str)> {
+    let rest = text.strip_prefix('<')?.strip_prefix(tag)?;
+    let (attributes, rest) = rest.split_once('>')?;
+    if !attributes.is_empty() && !attributes.starts_with(char::is_whitespace) {
+        return None;
+    }
+    rest.split_once(&format!("</{tag}>"))
+}
+
+/// The person's own words in a user message; empty when the CLI wrote all
+/// of it.
+fn request(text: &str) -> &str {
+    let mut text = text.trim();
+    // Output can quote a closing tag, so a message that is one block from
+    // end to end is output as a whole.
+    let whole =
+        |tag: &str| text.starts_with(&format!("<{tag}>")) && text.ends_with(&format!("</{tag}>"));
+    if whole("bash-stdout")
+        || whole("bash-stderr")
+        || whole("bash-input")
+        || (text.starts_with("<bash-stdout>") && text.ends_with("</bash-stderr>"))
+        || text.starts_with("<task-notification>")
+        || text.starts_with("[Request interrupted by user")
+        || text.starts_with("Caveat:")
+    {
+        return "";
+    }
+    loop {
+        // Claude Desktop's project context.
+        let project = text
+            .starts_with("<project id=\"chan_")
+            .then(|| leading_block(text, "project"))
+            .flatten();
+        let block = project.or_else(|| {
+            let mut tags = PREAMBLES.iter();
+            tags.find_map(|tag| leading_block(text, tag))
+        });
+        match block {
+            Some((_, rest)) => text = rest.trim(),
+            None => break,
+        }
+    }
+    match leading_block(text, "wake") {
+        Some((asked, _)) => asked.trim(),
+        None => text,
+    }
+}
+
+/// `/review 12` of a message that is a command the person ran.
+fn command(text: &str) -> Option<String> {
+    let text = text.trim();
+    if !text.starts_with("<command-") {
+        return None;
+    }
+    let part = |tag: &str| {
+        let (_, rest) = text.split_once(&format!("<{tag}>"))?;
+        let (value, _) = rest.split_once(&format!("</{tag}>"))?;
+        Some(value.trim()).filter(|v| !v.is_empty())
+    };
+    let name = part("command-name")?;
+    Some(match part("command-args") {
+        Some(args) => format!("{name} {args}"),
+        None => name.to_string(),
+    })
 }
 
 /// Read `lines`, which start at `from` (a line boundary).
@@ -77,7 +179,8 @@ pub(crate) async fn scan(mut lines: Lines, from: u64) -> std::io::Result<ClaudeS
             out.title = Some(title.to_string());
             continue;
         }
-        let Some(mut m) = transcript::message(&v) else {
+        // A message sent while Claude worked has a row of its own kind.
+        let Some(mut m) = transcript::steer(&v).or_else(|| transcript::message(&v)) else {
             continue;
         };
         m.hidden = transcript::compact_scaffolding(&v, &m);
@@ -88,15 +191,26 @@ pub(crate) async fn scan(mut lines: Lines, from: u64) -> std::io::Result<ClaudeS
         if m.role != HistoryRole::System {
             out.messages += 1;
         }
+        if m.role == HistoryRole::Assistant {
+            let notice = v["message"]["model"] == "<synthetic>";
+            out.refused |= notice;
+            out.answered |= !notice;
+        }
         if let Some(at) = at {
             out.first_at = Some(out.first_at.map_or(at, |f| f.min(at)));
             out.last_at = Some(out.last_at.map_or(at, |l| l.max(at)));
         }
-        if m.role == HistoryRole::User && !m.hidden && !scaffolding(&m.text) {
+        if m.role != HistoryRole::User || m.hidden {
+            continue;
+        }
+        let asked = request(&m.text);
+        if !asked.is_empty() {
             out.last_user_at = at.or(out.last_user_at);
             if out.first_prompt.is_none() {
-                out.first_prompt = Some(m.text.trim().to_string());
+                out.first_prompt = Some(asked.to_string());
             }
+        } else if out.first_command.is_none() {
+            out.first_command = command(&m.text);
         }
     }
     out.bad_lines += lines.skipped;
@@ -144,6 +258,8 @@ mod tests {
         assert_eq!(scan.last_user_at, Some(1_790_848_805_000));
         assert_eq!(scan.end as usize, FIXTURE.join("\n").len() + 1);
 
+        assert!(scan.is_conversation());
+
         // Growth: only the rows after the watermark are read.
         let more = r#"{"type":"user","uuid":"u3","timestamp":"2026-10-01T11:00:00.000Z","message":{"role":"user","content":"and the signup one"}}"#;
         tokio::fs::write(&path, format!("{}\n{more}\n", FIXTURE.join("\n")))
@@ -153,5 +269,72 @@ mod tests {
         let grown = super::scan(lines, scan.end).await.unwrap();
         assert_eq!(grown.messages, 1);
         assert_eq!(grown.last_user_at, Some(1_790_852_400_000));
+    }
+
+    /// Sessions are named after what the person asked, not after what the
+    /// CLI or an app put around it, and one without a conversation is none.
+    #[tokio::test]
+    async fn a_session_is_named_after_the_request() {
+        let user = |text: &str| serde_json::json!({"type": "user", "message": {"role": "user", "content": text}});
+        let reply = |model: &str| serde_json::json!({"type": "assistant", "message": {"model": model, "content": [{"type": "text", "text": "x"}]}});
+        let steer = serde_json::json!({"type": "attachment", "attachment": {"type": "queued_command", "commandMode": "prompt", "prompt": "and the docs"}});
+        let from_peer = serde_json::json!({"type": "attachment", "attachment": {"type": "queued_command", "commandMode": "prompt", "isMeta": true, "prompt": "hi"}});
+        let clear = "<command-name>/clear</command-name>\n<command-message>clear</command-message>\n<command-args></command-args>";
+        let review = "<command-message>review</command-message>\n<command-name>/review</command-name>\n<command-args>12</command-args>";
+        let ok = reply("claude-opus-5-6");
+        for (rows, name) in [
+            (
+                vec![
+                    user(
+                        "<system-reminder>\nA scratch folder.\n</system-reminder>\n<ide_opened_file>a.rs</ide_opened_file> Fix the login",
+                    ),
+                    ok.clone(),
+                ],
+                Some("Fix the login"),
+            ),
+            (
+                vec![
+                    user("<project id=\"chan_1\" type=\"project\">Notes</project>\nPlan it"),
+                    ok.clone(),
+                ],
+                Some("Plan it"),
+            ),
+            (
+                vec![user("<bash-stdout>1 failed</bash-stdout> why?"), ok.clone()],
+                Some("why?"),
+            ),
+            (
+                vec![user("<div> is not centered"), ok.clone()],
+                Some("<div> is not centered"),
+            ),
+            (
+                vec![
+                    user("<bash-stdout>a</bash-stdout> b</bash-stdout>"),
+                    ok.clone(),
+                ],
+                None,
+            ),
+            (vec![user(review), ok.clone()], Some("/review 12")),
+            (vec![user(clear)], None),
+            (vec![user("hello"), reply("<synthetic>")], None),
+            (vec![from_peer, steer, ok.clone()], Some("and the docs")),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("s.jsonl");
+            let body: String = rows.iter().map(|row| format!("{row}\n")).collect();
+            tokio::fs::write(&path, body).await.unwrap();
+            let scan = scan(Lines::open(&path, 0).await.unwrap(), 0).await.unwrap();
+            let named = scan.is_conversation().then(|| scan.name()).flatten();
+            assert_eq!(named.as_deref(), name, "{rows:?}");
+        }
+
+        // A first message too long to read (its pictures) is still one.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s.jsonl");
+        tokio::fs::write(&path, format!("{}\n{ok}\n", user(&"x".repeat(400))))
+            .await
+            .unwrap();
+        let lines = Lines::open_capped(&path, 0, 300).await.unwrap();
+        assert!(scan(lines, 0).await.unwrap().is_conversation());
     }
 }

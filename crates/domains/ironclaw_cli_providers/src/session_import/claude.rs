@@ -95,7 +95,7 @@ impl SessionImporter {
                 let scan = claude_import::scan(self.lines(c, 0).await?, 0).await?;
                 budget.take(scan.end);
                 if scan.sidechain
-                    || scan.first_prompt.is_none()
+                    || !scan.is_conversation()
                     || self.own_folder(scan.cwd.as_deref())
                     || !pass.allowed(scan.cwd.as_deref())
                     || scan
@@ -116,7 +116,7 @@ impl SessionImporter {
                     self.step(Step::Workspace)?;
                 }
                 let facts = SessionFacts {
-                    title: scan.title.or(scan.first_prompt),
+                    title: scan.name(),
                     created: scan.first_at,
                     last: scan.last_at,
                     last_user: scan.last_user_at,
