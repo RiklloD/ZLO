@@ -69,6 +69,8 @@ pub(crate) struct FakeRuntime {
     pub(crate) signed_out: bool,
     /// Can hold an agent to ZLO's own tools (`runs_host_tools_only`).
     pub(crate) closes: bool,
+    /// The vendor whose models it runs on, when its name is no vendor's.
+    pub(crate) brand: Mutex<Option<&'static str>>,
 }
 
 impl FakeRuntime {
@@ -150,7 +152,7 @@ impl TurnRuntime for FakeRuntime {
                 models: vec!["m1".into(), "m2".into()],
                 efforts: vec!["low".into(), "medium".into(), "high".into()],
                 model_efforts: [("m2".to_string(), vec!["low".to_string()])].into(),
-                brand: None,
+                brand: self.brand.lock().unwrap().map(str::to_string),
                 launch: None,
             })
             .into_iter()
@@ -383,6 +385,7 @@ mod delegation_and_queue;
 mod games;
 mod garden_lanes;
 pub(crate) mod nova_elsewhere;
+mod nova_model;
 mod nova_turns;
 mod profile_reach;
 mod providers_and_worktrees;

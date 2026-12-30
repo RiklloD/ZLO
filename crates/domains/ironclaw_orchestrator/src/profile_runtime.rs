@@ -236,14 +236,17 @@ impl Engine {
     /// created without a route never reaches IronClaw's loop carrying a
     /// provider that lives on another runtime. A thread that already has a
     /// provider or model (picked, or bound before) keeps it, so a replayed
-    /// create never undoes a pick; Nova's, which no picker reaches, moves
-    /// when its route stopped working. Returns whether the route changed.
+    /// create never undoes a pick; Nova's, which no picker reaches, follows
+    /// the model she was given (`crate::nova_model`). Returns whether the route changed.
     pub async fn bind_thread_profile_route(&self, thread_id: &ThreadId) -> Result<bool> {
         let Some(thread) = self.store.thread(thread_id).await? else {
             return Ok(false);
         };
         if thread.host_tools_only() && (thread.provider.is_some() || !is_fresh(&thread)) {
-            return self.keep_on_a_working_route(&thread).await;
+            return self.follow_novas_model(&thread).await;
+        }
+        if thread.host_tools_only() {
+            return self.start_novas_thread(&thread).await;
         }
         if thread.provider.is_some() || thread.model.is_some() {
             return Ok(false);
@@ -510,6 +513,12 @@ impl Engine {
         // `default` clears even that.
         let effort = pick.or_route(route_effort);
         if out["ok"] == json!(true) {
+            // Hers is a setting: one picked on her chat is that setting.
+            if thread.host_tools_only()
+                && let Some(now) = self.store.thread(&thread.thread_id).await?
+            {
+                self.take_novas_model_from(&now).await?;
+            }
             self.store
                 .set_thread_effort(&thread.thread_id, effort.as_deref())
                 .await?;

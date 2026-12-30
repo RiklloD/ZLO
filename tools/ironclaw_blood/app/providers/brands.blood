@@ -104,7 +104,14 @@ fn named(ids: [str]) -> str {
 /// Loads the two logos that are pictures; a page that shows logos calls it when it opens.
 pub fn ready(mut s: zlo.State) {
     if s.assets.is_empty() { return }
+    zlo.images.want(mut s, "logo:mark", .File { path: std.path.join(s.assets, "icon.png") }, 256, true)
     for name in RASTERS { zlo.images.want(mut s, "logo:$name", .File { path: std.path.join(s.assets, "logos/$name.png") }, 128, true) }
+}
+
+/// ZLO's own: the face in raked sand.
+pub fn mark(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, size: f32) {
+    if zlo.images.get(s, "logo:mark") is .Some((image, _, _)) { v.image(key, ui.Size { w: size, h: size }, image) } else { v.spacer(key, .Fixed { pt: size }, .Fixed { pt: size }) }
+    v.decorative()
 }
 
 /// The logo of the first of `ids` that has one, on `on`; `ink` draws it in one colour, for a list

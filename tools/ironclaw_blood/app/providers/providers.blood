@@ -94,6 +94,7 @@ pub struct Part {
     pub task_open: Option<Chore> = .None
     pub installs: zlo.providers.install.Installs = zlo.providers.install.Installs {}
     pub agy: zlo.providers.agy.Agy = zlo.providers.agy.Agy {}
+    pub nova: zlo.providers.nova.Part = zlo.providers.nova.Part {}
     pub error: str = ""
     pub notice: str = ""
     /// The agent's row whose command was copied last, while its check shows.
@@ -152,6 +153,7 @@ pub enum Msg {
     Server(zlo.providers.server.Msg)
     Install(zlo.providers.install.Msg)
     Agy(zlo.providers.agy.Msg)
+    Nova(zlo.providers.nova.Msg)
 }
 
 pub enum Job {
@@ -173,6 +175,7 @@ pub enum Job {
     Server(zlo.providers.server.Job)
     Install(zlo.providers.install.Job)
     Agy(zlo.providers.agy.Job)
+    Nova(zlo.providers.nova.Job)
 }
 
 /// The menus and popovers this area opens (`zlo.pop.What`).
@@ -326,6 +329,7 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
         .Server(m) => zlo.providers.server.on(mut s, move m)
         .Install(m) => zlo.providers.install.on(mut s, move m)
         .Agy(m) => zlo.providers.agy.on(mut s, move m)
+        .Nova(m) => zlo.providers.nova.on(mut s, move m)
     }
 }
 
@@ -335,6 +339,8 @@ fn refresh(mut s: zlo.State) {
     s.run("task-models", .Providers(.Tasks))
     s.providers.picker_turn += 1
     s.run("cli-runtimes", .Providers(.Runtimes { turn: s.providers.picker_turn }))
+    // A sign-in or a key may be one more she can run on.
+    zlo.providers.nova.read(mut s)
 }
 
 fn runtimes(mut s: zlo.State, turn: u64, move got: Option<zlo.client.orchestration.ProviderCatalog>) {
@@ -552,6 +558,7 @@ fn answer(move job: Job, c: zlo.client.Client, pickers: std.sync.Mutex<()>) -> M
         .SignIn { provider } => .SignInStarted { provider, got: try { .Ok(zlo.client.settings.start_codex_login(c)?) } catch { f => .Err(f) } }
         .SignInLook { provider } => .SignInSeen { provider, got: try { .Ok(zlo.client.settings.llm_config(c)?) } catch { f => .Err(f) } }
         .Server(j) => .Server(zlo.providers.server.run(move j, c))
+        .Nova(j) => .Nova(zlo.providers.nova.run(move j, c))
         .Install(_) | .Agy(_) => .Refresh
     }
 }

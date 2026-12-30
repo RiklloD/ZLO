@@ -26,6 +26,11 @@ impl Engine {
         thread: &ThreadRecord,
     ) -> Result<Option<StartRoute>> {
         let scope = &thread.scope;
+        if crate::nova_model::is_hers(&profile.profile_id)
+            && let Some(route) = self.novas_own_route(scope).await?
+        {
+            return Ok(Some(route));
+        }
         if let Some(route) = self.profile_route(profile, scope).await?
             && self.may_run(thread, &route.0)
         {

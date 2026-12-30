@@ -60,6 +60,9 @@ fn candidates(s: zlo.State) -> Vec<Offer> {
         if f.peer.is_self_owner && f.descriptor.pairing.list.contains(.TailnetIdentity) && f.descriptor.environment_id != own]
 }
 
+/// The one setup offers to join: the owner's, on their network, with ZLO on it.
+pub fn nearby(s: zlo.State) -> Option<Offer> { let all = candidates(s); if all.is_empty() { .None } else { .Some(all[0].clone()) } }
+
 /// What the corner offers now: not on the Computers page (its own list is there), not over setup, not while
 /// this computer's devices are read, never one dismissed or being paired back.
 pub fn current(s: zlo.State) -> Option<Offer> {

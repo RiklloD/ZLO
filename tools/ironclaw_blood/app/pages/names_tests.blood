@@ -1,10 +1,10 @@
 /// What a screen reader is told: every control it can reach has a name.
 namespace zlo.pages.names
 
-const SCREENS: [str; 30] = [
+const SCREENS: [str; 32] = [
     "mission-now", "mission-sheet-decision", "mission-talk", "mission-drawer", "mission-keys", "mission-look", "mission-ledger-all", "mission-desk-agents", "mission-desk-computers", "mission-desk-browser-page"
     "chat", "chat-long", "chat-question", "chat-gate", "chat-secret-fields", "chat-steering", "settings", "settings-search", "settings-threads", "appearance"
-    "voice-settings", "permissions", "computers", "usage", "providers", "profiles", "skills", "automations", "command-menu", "onboarding-agents"
+    "voice-settings", "permissions", "computers", "usage", "providers", "profiles", "skills", "automations", "command-menu", "onboarding-connect", "onboarding-nova", "onboarding-work"
 ]
 
 /// The controls of the screen on show without a name, by the path they are drawn at.

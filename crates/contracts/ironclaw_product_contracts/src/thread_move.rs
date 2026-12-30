@@ -55,6 +55,9 @@ pub struct ThreadMoveHeader {
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
+    /// Nova's chat only: the model she was given ([`crate::nova_model`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nova_model: Option<crate::nova_model::NovaModelChoice>,
     /// The folder it worked in, home-relative (`$HOME/...` or `~/...`)
     /// where it was under the source's home.
     #[serde(default, skip_serializing_if = "Option::is_none")]

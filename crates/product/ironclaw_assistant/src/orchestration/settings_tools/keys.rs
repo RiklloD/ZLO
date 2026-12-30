@@ -7,6 +7,7 @@ use ironclaw_config::{SettableField, SettableValue};
 use ironclaw_orchestrator::device_roles::DevicePart;
 use ironclaw_product_contracts::app_settings::AppSettingChange;
 use ironclaw_product_contracts::extension_settings::ExtensionSettingSetRequest;
+use ironclaw_product_contracts::nova_model::NovaModelChoice;
 use ironclaw_product_contracts::operator_llm::{SetActiveLlmRequest, SetUserModelPolicyRequest};
 use ironclaw_product_contracts::product_wire::{
     RebornSetNotificationChannelsRequest, SettingsToolPermissionState,
@@ -77,6 +78,8 @@ pub(super) enum Key {
     ModelPreference,
     TaskModel(BackgroundTask),
     OwnWorktrees,
+    /// What Nova runs on.
+    NovaModel,
     /// Which linked computer has this part.
     Device(DevicePart),
     SkillsLearned,
@@ -110,6 +113,7 @@ impl fmt::Display for Key {
             Self::TaskModel(BackgroundTask::ThreadTitles) => f.write_str("llm.task.thread_titles"),
             Self::TaskModel(BackgroundTask::Outcomes) => f.write_str("llm.task.outcomes"),
             Self::OwnWorktrees => f.write_str("threads.own_worktrees"),
+            Self::NovaModel => f.write_str("nova.model"),
             Self::Device(DevicePart::Coo) => f.write_str("devices.nova_runs_on"),
             Self::Device(DevicePart::Shell) => f.write_str("devices.shell"),
             Self::SkillsLearned => f.write_str("skills.auto_activate_learned"),
@@ -155,6 +159,7 @@ impl Key {
             "llm.task.thread_titles" => Self::TaskModel(BackgroundTask::ThreadTitles),
             "llm.task.outcomes" => Self::TaskModel(BackgroundTask::Outcomes),
             "threads.own_worktrees" => Self::OwnWorktrees,
+            "nova.model" => Self::NovaModel,
             "devices.nova_runs_on" => Self::Device(DevicePart::Coo),
             "devices.shell" => Self::Device(DevicePart::Shell),
             "skills.auto_activate_learned" => Self::SkillsLearned,
@@ -225,6 +230,7 @@ impl Key {
             | Self::Device(_) => true,
             Self::Profile { field, .. } => !field.ordinary,
             Self::DefaultModel
+            | Self::NovaModel
             | Self::ModelPolicy
             | Self::ModelPreference
             | Self::TaskModel(_)
@@ -286,6 +292,7 @@ pub(super) enum Edit {
     ModelPreference(Option<String>),
     TaskModel(BackgroundTask, TaskPick),
     OwnWorktrees(bool),
+    NovaModel(NovaModelChoice),
     /// `None`: no computer, which only the shell can be.
     Device(DevicePart, Option<String>),
     SkillsLearned(bool),
@@ -378,6 +385,9 @@ impl Change {
                 Some("That is the computer you work from: new work goes to the others first.")
             }
             Edit::Device(DevicePart::Shell, None) => Some("No computer is then spared."),
+            Edit::NovaModel(_) => {
+                Some("Nova then runs on this model. No profile's model changes with it.")
+            }
             Edit::RemoveProvider(_) => Some("The key kept for this provider is deleted too."),
             Edit::Config(..) => Some("Takes effect when ZLO is started again."),
             _ => None,
@@ -469,6 +479,7 @@ fn edit(key: &Key, value: &Value) -> Result<Edit, Refusal> {
             Edit::TaskModel(*task, pick)
         }
         Key::OwnWorktrees => Edit::OwnWorktrees(shaped(key, value, SWITCH)?),
+        Key::NovaModel => Edit::NovaModel(shaped(key, value, "{\"provider\", \"model\"}")?),
         Key::Device(part) => {
             let wants = match part {
                 DevicePart::Coo => "a computer's name or id",

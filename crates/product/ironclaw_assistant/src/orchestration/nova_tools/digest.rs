@@ -91,6 +91,11 @@ const ANSWERED: &str = "Before anything else, see if their message settles a que
      in passing (\"make it blue\"): that is its answer, for `mission_tell` to the project that \
      asked.\n";
 
+/// While the garden is still empty: what the app asks a new person for.
+const FIRST_DAY: &str = "THEIR FIRST DAY: there is no work yet, and no profile but Default. When \
+     they say what they do, make a profile for each lasting part of it yourself, five at most, \
+     name them, and offer one first thing to ask for in one of them.\n";
+
 /// More hosted routes than there are programs to pair them with.
 const LANES_SHOWN: usize = 6;
 /// Profiles in the Games garden that are named.
@@ -261,6 +266,16 @@ impl Page<'_> {
         self.write_unmerged(&mut out, rows);
         if quiet {
             out.push_str("\nNothing waits, broke, finished or runs.\n");
+        }
+        let work = parts.read + parts.idle > 0 || parts.put_away > 0;
+        let profiles: usize = self
+            .computers
+            .iter()
+            .filter_map(|c| c.state())
+            .map(|state| state.map.profiles.len())
+            .sum();
+        if quiet && !work && profiles <= 1 && !self.unattended {
+            out.push_str(FIRST_DAY);
         }
         for computer in away {
             self.write_away(&mut out, computer, rows, chars);

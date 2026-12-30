@@ -35,6 +35,7 @@ use ironclaw_orchestrator::model::{
 use ironclaw_orchestrator::profiles::ProfileOwner;
 use ironclaw_product_contracts::inbound_requests::ProductSubmitTurnRequest;
 use ironclaw_product_contracts::mission::*;
+use ironclaw_product_contracts::nova_model::NovaModelChoice;
 use ironclaw_product_contracts::profiles::{DEFAULT_PROFILE_ID, NOVA_PROFILE_ID};
 use ironclaw_product_contracts::surface::{ProductSurface, ProductSurfaceCaller};
 use ironclaw_product_contracts::task_models::{
@@ -48,7 +49,6 @@ use tokio::sync::Notify;
 use super::desk::{Call, NovaOp, Result, projects};
 use super::words::{changed_code, line, quote};
 use crate::mission_hints::MissionHintBus;
-use crate::orchestration::runtime::IRONCLAW_RUNTIME_ID;
 use crate::reborn_services::{SUBMIT_TURN_COMMAND_ID, TIMELINE_VIEW};
 
 /// What Nova answers in the person's place goes out under an action id that
@@ -831,33 +831,22 @@ async fn ask(call: &Call<'_>, prompt: String) -> Option<Verdict> {
     None
 }
 
-/// The model Nova speaks with: her thread's, else the one ZLO runs on.
+/// The model Nova speaks with, else the one ZLO runs on.
 async fn her_model(call: &Call<'_>) -> TaskRoute {
-    let store = call.engine.store();
-    let read = async {
-        match store.nova_thread_id(&call.owner()).await? {
-            Some(id) => store.thread(&id).await,
-            // Nobody spoke with her here yet.
-            None => Ok(None),
-        }
-    };
-    let nova = read.await.unwrap_or_else(|error| {
-        tracing::debug!(%error, "what Nova speaks with not read");
+    let hers = call.engine.novas_judgement(&call.scope).await;
+    let hers = hers.unwrap_or_else(|error| {
+        tracing::debug!(%error, "what Nova runs on not read");
         None // silent-ok: ZLO's own model decides then
     });
-    let Some(nova) = nova else {
-        return TaskRoute::Active;
-    };
-    let native = nova.runtime_id.as_str() == IRONCLAW_RUNTIME_ID;
-    let provider = match native {
-        true => nova.provider,
-        false => Some(nova.runtime_id.as_str().to_string()),
-    };
-    match (provider, nova.model) {
-        (Some(provider_id), Some(model)) => TaskRoute::Model(TaskModelChoice {
-            provider_id,
+    match hers {
+        Some(NovaModelChoice {
+            provider,
+            model: Some(model),
+        }) => TaskRoute::Model(TaskModelChoice {
+            provider_id: provider,
             model,
-            effort: (!native).then(|| "medium".to_string()),
+            // An API provider ignores it.
+            effort: Some("medium".to_string()),
         }),
         _ => TaskRoute::Active,
     }

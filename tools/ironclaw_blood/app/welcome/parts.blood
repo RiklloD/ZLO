@@ -126,3 +126,43 @@ pub fn busy(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, words: str) {
         zlo.kit.pulse_dots(mut v, "dots", s.l.p.muted)
     }
 }
+
+/// A line that opens and folds what is under it.
+pub fn fold(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, label: str, open: bool, move send: zlo.Msg) {
+    let p = s.l.p
+    v.stack(key, ui.Box { w: .Fill, h: .Fixed { pt: 32.0 } }) { mut v =>
+        hit(s, mut v, label, 8.0, ground(s), move send)
+        v.describe(if open { ui.EXPANDED } else { 0 }, "")
+        v.row("face", ui.Box { w: .Fill, h: .Fill, gap: 6.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+            zlo.kit.chevron(mut v, "chevron", open, 14.0, p.muted)
+            zlo.kit.line_fill(mut v, s.l, "t", label, s.l.sm().medium().tint(p.muted))
+        }
+        v.decorative()
+    }
+}
+
+/// One of many to pick from, on one line.
+pub fn line(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, title: str, mine: bool, move send: zlo.Msg) {
+    v.stack(key, ui.Box { w: .Fill, h: .Fixed { pt: 38.0 } }) { mut v =>
+        hit(s, mut v, title, 0.0, block(s), send.clone())
+        v.row("face", ui.Box { w: .Fill, h: .Fill, gap: 12.0, align: .Center, pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
+            check(s, mut v, "check", title, if mine { .On } else { .Off }, block(s), false, move send)
+            zlo.kit.line_fill(mut v, s.l, "title", title, s.l.sm())
+        }
+    }
+}
+
+/// How far setup is: one stone for each step, the one the person is at drawn out.
+pub fn stones(s: zlo.State, mut v: ui.View<zlo.Msg>) {
+    let at = s.welcome.step.index()
+    let all: u64 = if s.welcome.step is .Join | .Joined { 2 } else { 3 }
+    v.row("onboarding-steps", ui.Box { w: .Hug, h: .Hug, gap: 5.0, align: .Center }) { mut v =>
+        for i in 1u64..all + 1 {
+            let here = if i == at { 1.0 } else { 0.0 }
+            let full = if s.l.reduced { here } else { v.spring("stone-$i", here, s.l.slide()) }
+            let ink = zlo.kit.tint(ground(s), s.l.p.text, if i <= at { 0.75 } else { 0.18 })
+            v.rect("s$i", ui.Box { style: v.style(ui.Style { bg: .Some(ink), radius: 3.0 }), ..ui.Box.fixed(6.0 + 12.0 * full, 6.0) })
+        }
+    }
+    v.describe(0, "Step $at of $all")
+}

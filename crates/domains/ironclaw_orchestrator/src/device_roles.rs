@@ -127,7 +127,7 @@ impl Store {
     }
 
     /// Everybody who has a thread of Nova's here.
-    async fn owners_with_nova(&self) -> Result<Vec<ProfileOwner>> {
+    pub(crate) async fn owners_with_nova(&self) -> Result<Vec<ProfileOwner>> {
         self.rows(
             "SELECT DISTINCT tenant_id, user_id FROM orch_threads WHERE profile_id = ?1",
             vec![s(NOVA_PROFILE_ID)],

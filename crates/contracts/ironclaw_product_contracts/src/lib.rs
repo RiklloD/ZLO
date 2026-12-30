@@ -67,6 +67,7 @@ pub mod mention;
 pub mod mission;
 pub mod notification_inbox;
 pub mod notification_setup;
+pub mod nova_model;
 pub mod operator_llm;
 pub mod operator_secrets;
 pub mod operator_service;

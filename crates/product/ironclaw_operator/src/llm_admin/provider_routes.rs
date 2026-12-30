@@ -3,7 +3,8 @@
 //! [`RebornProviderRoutes`] is both halves of it: the source the model
 //! gateway's `ProviderRouter` asks for a provider's client, and the list of
 //! routable providers with their models that the model picker shows. A
-//! provider is routable when the operator stored a key for it.
+//! provider is routable when the operator stored a key for it; the ChatGPT
+//! plan, which has no key, when it is signed in and not the active one.
 //!
 //! Clients and model lists are cached for [`CACHE_TTL`], so a key or catalog
 //! edit reaches new turns within that window without a restart.
@@ -67,6 +68,43 @@ impl RebornProviderRoutes {
     fn registry(&self) -> Result<ProviderRegistry, String> {
         ProviderRegistry::try_load_from_path(Some(self.providers_path.as_path()))
             .map_err(|error| error.to_string())
+    }
+
+    /// The provider ZLO's default model is on, from the config file.
+    fn active_id(&self) -> Option<String> {
+        // silent-ok: an unreadable config reads as no active provider, as in
+        // `primary`.
+        ironclaw_config::RebornConfigFile::load(&self.config_path)
+            .ok()
+            .flatten()
+            .and_then(|file| file.default_llm_slot().and_then(|s| s.provider_id.clone()))
+    }
+
+    /// The ChatGPT plan's sign-in is on this computer.
+    fn plan_signed_in(&self, def: &ProviderDefinition) -> bool {
+        let selection = LlmSlotSelection {
+            provider_id: Some(def.id.clone()),
+            ..Default::default()
+        };
+        // silent-ok: what cannot be resolved cannot run a turn either.
+        resolve_llm_selection_allow_missing_key(&selection, Some(self.providers_path.as_path()))
+            .ok()
+            .and_then(|config| config.openai_codex)
+            .is_some_and(|codex| codex.session_path.exists())
+    }
+
+    /// The plan as one of several to pick, while another provider is active.
+    async fn plan_route(&self, def: &ProviderDefinition) -> NativeModelRoute {
+        // Its list needs no client (see `primary`).
+        let models = ironclaw_llm::openai_codex_provider::plan_models(&def.default_model).await;
+        let (efforts, model_efforts) = efforts_for(def, &models);
+        NativeModelRoute {
+            provider_id: def.id.clone(),
+            name: display_name(def),
+            models,
+            efforts,
+            model_efforts,
+        }
     }
 
     async fn route_for(&self, def: &ProviderDefinition) -> NativeModelRoute {
@@ -164,6 +202,19 @@ fn catalog_route_error(provider_id: &str, error: &RebornLlmCatalogError) -> LlmE
 #[async_trait]
 impl RoutedProviderSource for RebornProviderRoutes {
     async fn provider(&self, provider_id: &str) -> Result<Arc<dyn LlmProvider>, LlmError> {
+        // The plan is active again: its live client alone keeps the sign-in
+        // fresh, a second one could rotate the token under it.
+        if let Some(live) = self.live.get()
+            && !is_unconfigured_stand_in(live.as_ref())
+            && self.active_id().as_deref() == Some(provider_id)
+            && self
+                .registry()
+                .ok() // silent-ok: read again below, where it is an error
+                .and_then(|r| r.find(provider_id).map(|def| def.protocol))
+                == Some(ProviderProtocol::OpenAiCodex)
+        {
+            return Ok(Arc::clone(live));
+        }
         if let Some(hit) = cached(&self.clients, provider_id) {
             return Ok(hit);
         }
@@ -245,6 +296,16 @@ impl NativeModelRoutes for RebornProviderRoutes {
         for def in defs {
             routes.push(self.route_for(def).await);
         }
+        let active = self.active_id();
+        for def in registry.all() {
+            if def.protocol == ProviderProtocol::OpenAiCodex
+                && active.as_deref() != Some(def.id.as_str())
+                && !routes.iter().any(|route| route.provider_id == def.id)
+                && self.plan_signed_in(def)
+            {
+                routes.push(self.plan_route(def).await);
+            }
+        }
         routes.sort_by_key(|route| route.name.to_lowercase());
         routes
     }
@@ -282,10 +343,7 @@ impl NativeModelRoutes for RebornProviderRoutes {
             Some(self.providers_path.as_path()),
         );
         match def.protocol {
-            ProviderProtocol::OpenAiCodex => resolved
-                .ok()
-                .and_then(|c| c.openai_codex)
-                .is_some_and(|c| c.session_path.exists()),
+            ProviderProtocol::OpenAiCodex => self.plan_signed_in(&def),
             ProviderProtocol::GeminiOauth => resolved
                 .ok()
                 .and_then(|c| c.gemini_oauth)

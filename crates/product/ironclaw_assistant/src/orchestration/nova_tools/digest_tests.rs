@@ -256,6 +256,10 @@ fn an_idle_garden_says_so() {
         turn.contains("Nothing waits, broke, finished or runs."),
         "{turn}"
     );
+    // With one empty profile it is a new person's garden; with two it is not.
+    assert!(turn.contains("THEIR FIRST DAY"), "{turn}");
+    assert!(!written(&[computer(2, 0)], TURN_BYTES).contains("THEIR FIRST DAY"));
+    assert!(!written(&[computer(1, 1)], TURN_BYTES).contains("THEIR FIRST DAY"));
 }
 
 /// What a profile dealt with is the first to go when the page is full, before

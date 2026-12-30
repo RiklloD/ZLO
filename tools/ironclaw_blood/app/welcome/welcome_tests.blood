@@ -16,15 +16,32 @@ fn ready(move all: Vec<zlo.client.inbox.SessionImportProject>) -> zlo.welcome.pr
 fn route(provider: str, runtime: str, authenticated: bool) -> zlo.client.orchestration.RouteProvider { zlo.client.orchestration.RouteProvider { provider: provider.clone(), runtime: runtime.clone(), authenticated } }
 
 test "setup shows only on an empty workspace never done before" {
-    assert resolve(false, 0) == (Decision.Wizard, false)
-    // Threads exist: the app, and setup is recorded as done.
-    assert resolve(false, 3) == (Decision.App, true)
-    assert resolve(true, 0) == (Decision.App, false)
-    assert resolve(true, 5) == (Decision.App, false)
+    assert resolve(false, false) == (Decision.Wizard, false)
+    // In use already: the app, and setup is recorded as done.
+    assert resolve(false, true) == (Decision.App, true)
+    assert resolve(true, false) == (Decision.App, false)
+    assert resolve(true, true) == (Decision.App, false)
 }
 
-test "steps count up in order" {
-    for i in 0..STEPS.len() { assert STEPS[i].0.index() == i }
+test "nobody who has ZLO going is put through setup" {
+    provide { std.sys.Random.Fixed } {
+        // Another computer saved, and nothing on this one yet.
+        let s = zlo.computers.tests.two()
+        s.inbox.rows.clear()
+        s.welcome.decision = .Pending
+        decide(mut s)
+        assert s.welcome.decision is .App
+        let s = zlo.testing.live()
+        s.inbox.rows.clear()
+        s.welcome.decision = .Pending
+        s.welcome.done = true
+        decide(mut s)
+        assert s.welcome.decision is .App
+        s.welcome.decision = .Pending
+        s.welcome.done = false
+        decide(mut s)
+        assert says_hello(s)
+    }
 }
 
 test "a record that cannot be read counts as done, and none does not" {
@@ -52,8 +69,8 @@ test "declining an empty list saves no limit" {
     assert zlo.welcome.projects.skip_limit(.Some(ready([project("/w/app", .None, 1, .None)]))) is .Some(.Only(none)) && none.is_empty()
     assert zlo.welcome.projects.skip_limit(.Some(.Failed { why: "down" })) is .Some(.Only(_))
     assert zlo.welcome.projects.skip_limit(.Some(.Pending)) is .Some(.Only(_))
-    assert zlo.welcome.projects.skip_label(.Some(ready([]))) == "Finish"
-    assert zlo.welcome.projects.skip_label(.Some(.Pending)) == "Do not import projects"
+    assert zlo.welcome.projects.skip_label(.Some(ready([]))) == "Enter the garden"
+    assert zlo.welcome.projects.skip_label(.Some(.Pending)) == "Start empty"
 }
 
 test "the whole list picked brings in every folder found later too" {
@@ -134,30 +151,11 @@ test "setup says when nothing can answer, and nothing while it does not know" {
     }
 }
 
-fn key(stored: bool) -> zlo.client.key.ServiceKeyStatus { zlo.client.key.ServiceKeyStatus { id: "supermemory_api_key", label: "Supermemory", purpose: "Memory", stored } }
-
-test "memory needs a key or a wiki, unless the engine offers neither" {
-    let m = zlo.welcome.memory.Part {}
-    assert !zlo.welcome.memory.can_go_on(m)
-    m.loaded = true
-    m.key = .Some(key(false))
-    m.wiki = .Some(zlo.client.key.MemoryWikiStatus { available: true, initialized: false, pages: 0 })
-    assert !zlo.welcome.memory.can_go_on(m)
-    m.key = .Some(key(true))
-    assert zlo.welcome.memory.can_go_on(m)
-    m.key = .Some(key(false))
-    m.wiki = .Some(zlo.client.key.MemoryWikiStatus { available: true, initialized: true, pages: 3 })
-    assert zlo.welcome.memory.can_go_on(m)
-    m.key = .None
-    m.wiki = .Some(zlo.client.key.MemoryWikiStatus { available: false, initialized: false, pages: 0 })
-    assert zlo.welcome.memory.can_go_on(m)
-}
-
 test "setup holds the import of sessions until it is over, and a failed end keeps it open" {
     provide { std.sys.Random.Fixed } {
         let s = zlo.testing.live()
         s.welcome.decision = .Wizard
-        s.welcome.step = .Projects
+        s.welcome.step = .Work
         assert holds_import(s)
         zlo.link.import(mut s, true)
         assert s.jobs.is_empty()
@@ -189,7 +187,7 @@ test "an agent installed since makes setup look for projects again, but never un
     provide { std.sys.Random.Fixed } {
         let s = zlo.testing.state()
         s.welcome.decision = .Wizard
-        s.welcome.step = .Agents
+        s.welcome.step = .Connect
         s.welcome.projects.scan = .Some(ready([]))
         zlo.welcome.agents.found(mut s, "Claude Code is installed.")
         assert s.welcome.projects.scan is .None
@@ -200,169 +198,209 @@ test "an agent installed since makes setup look for projects again, but never un
     }
 }
 
-test "Nova says what each step is" {
-    provide { std.sys.Random.Fixed } {
-        let s = zlo.testing.state()
-        s.welcome.decision = .Wizard
-        for (step, says) in [(Step.Connect, "This is where your agents live."), (Step.Agents, "Every planet here is an agent.")] {
-            s.welcome.step = step
-            assert word(s).contains(says)
-        }
-    }
-}
-
-const STUDIO: str = "env-studio"
-
-/// Setup's first step on a new engine, with Studio saved and connected beside this computer.
-fn connecting() -> zlo.State needs { std.sys.Random } {
-    let s = zlo.computers.tests.two()
+/// Setup on a new engine, at `step`.
+fn setting(step: Step) -> zlo.State needs { std.sys.Random } {
+    let s = zlo.testing.live()
     s.page = .Mission
+    s.inbox.rows.clear()
     s.welcome.decision = .Wizard
-    s.welcome.step = .Connect
+    s.welcome.step = step
+    s.welcome.agents.catalog = .Some([])
+    s.providers.llm = .Some(zlo.client.operator_llm.LlmConfigSnapshot { providers: [offer("openai_codex", "openai_codex", false, false), offer("anthropic", "anthropic", false, false), offer("groq", "open_ai_completions", false, false)] })
     s.computers.pair.discovering = false
     s.jobs.clear()
     s
 }
 
-test "picking a computer goes there, and the check stays where the work is until it answers" {
+fn models(all: [zlo.client.mission.NovaModelOption]) -> zlo.client.mission.NovaModelView { zlo.client.mission.NovaModelView { options: [o.clone() for o in all] } }
+
+fn claude() -> zlo.client.mission.NovaModelOption { zlo.client.mission.NovaModelOption { provider: "claude-cli", name: "Claude", brand: "claude-cli", models: ["claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-5"] } }
+
+/// Her computer answers what she can run on.
+fn told(mut s: zlo.State, move view: zlo.client.mission.NovaModelView) {
+    zlo.providers.nova.read(mut s)
+    assert s.jobs.any({ t => t.job is .Providers(.Nova(.Read { .. })) })
+    zlo.providers.nova.on(mut s, .Read { turn: s.providers.nova.turn, got: .Ok(move view) })
+}
+
+/// The model on its way to her, if any.
+fn given(mut s: zlo.State) -> str {
+    let out = ""
+    for t in s.jobs { if t.job is .Providers(.Nova(.Choose { choice, .. })) { out = "${choice.provider} ${choice.model ?? ""}" } }
+    s.jobs.clear()
+    out
+}
+
+test "with an account signed in, setup is one choice that is made already" {
     provide { std.sys.Random.Fixed } {
-        let s = connecting()
-        let i = zlo.computers.tests.need(zlo.computers.peers.at(s, STUDIO))
-        s.computers.peers[i].conn = .Asleep
+        let s = setting(.Hello)
+        s.welcome.agents.catalog = .Some([route("claude-cli", "claude-cli", true)])
+        told(mut s, models([claude()]))
+        s.welcome.projects.scan = .Some(ready([]))
         let w = zlo.hand.window(mut s)
-        assert zlo.hand.shows(w, "Fedora") && zlo.hand.shows(w, "Connected") && zlo.hand.shows(w, "Studio") && zlo.hand.shows(w, "Asleep") && zlo.hand.shows(w, "Mac mini")
-        assert zlo.welcome.connect.ready(s)
-        zlo.hand.tap(mut s, mut w, "Studio")
-        assert zlo.computers.focus.switching_to(s) == STUDIO && s.computers.focus.key == zlo.peers.THIS
+        assert zlo.hand.shows(w, "Welcome to your garden") && !zlo.mission.pane.open(s)
+        zlo.hand.tap(mut s, mut w, "Get started")
+        // Accounts are passed over; the best match is picked and says why.
+        assert s.welcome.step is .Nova && zlo.hand.shows(w, "Claude Sonnet 5.6") && zlo.hand.shows(w, "Suggested")
+        zlo.hand.tap(mut s, mut w, "Continue")
+        assert given(mut s) == "claude-cli claude-sonnet-5-6" && !zlo.welcome.think.lit(s)
+        let view = zlo.client.mission.NovaModelView { chosen: .Some(zlo.client.mission.NovaModelChoice { provider: "claude-cli", model: .Some("claude-sonnet-5-6") }), ..models([claude()]) }
+        zlo.providers.nova.on(mut s, .Chosen { turn: s.providers.nova.turn, got: .Ok(view) })
+        assert zlo.welcome.think.lit(s) && s.welcome.step is .Nova
+        // No work was found here: the garden, with her line open.
+        zlo.on(mut s, .Welcome(.Think(.On)))
+        assert s.jobs.any({ t => t.job is .Welcome(.Write { .. }) })
+        zlo.on(mut s, .Welcome(.Written { how: .Some(Finish {}), why: "" }))
+        assert s.welcome.decision is .App && s.jobs.any({ t => t.job is .Welcome(.Remember) })
         zlo.hand.look(mut s, mut w)
-        // It cannot go on meanwhile, and a press on Continue does nothing.
-        assert zlo.hand.shows(w, "Connecting…") && !zlo.welcome.connect.ready(s)
+        assert greeting(s) && zlo.hand.shows(w, "What can you do for me?")
+        zlo.hand.tap(mut s, mut w, "What can you do for me?")
+        assert !s.welcome.greets && zlo.mission.talk.has_words(s)
+    }
+}
+
+test "without an account that comes first, and Nova's models follow by themselves once one works" {
+    provide { std.sys.Random.Fixed } {
+        let s = setting(.Hello)
+        told(mut s, models([]))
+        let w = zlo.hand.window(mut s)
+        zlo.hand.tap(mut s, mut w, "Get started")
+        assert s.welcome.step is .Connect && zlo.hand.shows(w, "ChatGPT") && zlo.hand.shows(w, "Claude")
+        // A press on Continue does nothing yet.
         zlo.hand.tap(mut s, mut w, "Continue")
         assert s.welcome.step is .Connect
-        let t = zlo.computers.tests.need(s.computers.trying.clone())
-        zlo.computers.on(mut s, .Focus(.Landed { generation: t.generation, outcome: .Failed { problem: .Blocked("Studio turned this computer's token down."), repaired: false } }))
-        // Its own line in the background hears the same.
-        let i = zlo.computers.tests.need(zlo.computers.peers.at(s, STUDIO))
-        s.computers.peers[i].conn = .Failed("Studio turned this computer's token down.")
+        s.welcome.agents.catalog = .Some([route("claude-cli", "claude-cli", true)])
+        told(mut s, models([claude()]))
+        assert s.timers.any({ t => t.name == "setup-ready" })
+        // Not while a code is being typed for another.
+        s.providers.codex = .Some(zlo.providers.CodexLogin { provider: "openai_codex", code: "A", uri: "", until_ns: 0 })
+        zlo.on(mut s, .Welcome(.Think(.Ready)))
+        assert s.welcome.step is .Connect
+        s.providers.codex = .None
+        zlo.on(mut s, .Welcome(.Think(.Ready)))
+        assert s.welcome.step is .Nova
+        // Back to add another: this time nobody is taken away.
         zlo.hand.look(mut s, mut w)
-        assert s.computers.focus.key == zlo.peers.THIS && zlo.hand.shows(w, "Not connected") && zlo.hand.shows(w, "Studio turned this computer's token down.")
-        zlo.hand.tap(mut s, mut w, "Studio")
-        let t = zlo.computers.tests.need(s.computers.trying.clone())
-        zlo.computers.on(mut s, .Focus(.Landed { generation: t.generation, outcome: .Reached(zlo.computers.tests.reached(STUDIO, "Studio", [])) }))
-        assert s.computers.focus.key == STUDIO && s.welcome.decision is .Wizard && zlo.welcome.connect.ready(s)
-        zlo.hand.look(mut s, mut w)
-        // The name of this computer is changed on it alone.
-        assert !zlo.hand.shows(w, "Computer name")
+        zlo.hand.tap(mut s, mut w, "Connect another account")
+        s.timers.clear()
+        told(mut s, models([claude()]))
+        assert s.welcome.step is .Connect && !s.timers.any({ t => t.name == "setup-ready" })
+    }
+}
+
+test "Get started before anything answered waits, and goes to the accounts when there is none" {
+    provide { std.sys.Random.Fixed } {
+        let s = setting(.Hello)
+        s.welcome.agents.catalog = .None
+        zlo.on(mut s, .Welcome(.Begin))
+        assert s.welcome.step is .Nova && !zlo.welcome.think.known(s)
+        s.welcome.agents.catalog = .Some([])
+        told(mut s, models([]))
+        assert s.welcome.step is .Connect
+        // An account she cannot run on is no reason to go back: the step says what she needs, and can be left.
+        let s = setting(.Nova)
+        s.welcome.agents.catalog = .Some([route("codex", "codex", true)])
+        told(mut s, models([]))
+        let w = zlo.hand.window(mut s)
+        assert s.welcome.step is .Nova && zlo.hand.shows(w, "Later") && zlo.hand.shows(w, "ChatGPT")
+    }
+}
+
+test "another model is one press, and one she is refused is said without going on" {
+    provide { std.sys.Random.Fixed } {
+        let s = setting(.Nova)
+        s.welcome.agents.catalog = .Some([route("claude-cli", "claude-cli", true)])
+        told(mut s, models([claude()]))
+        let w = zlo.hand.window(mut s)
+        zlo.hand.tap(mut s, mut w, "Let Nova think with Claude Opus 5.6")
         zlo.hand.tap(mut s, mut w, "Continue")
-        assert s.welcome.step is .Agents
+        assert given(mut s) == "claude-cli claude-opus-5-6"
+        zlo.providers.nova.on(mut s, .Chosen { turn: s.providers.nova.turn, got: .Err(zlo.client.Failure { kind: .Api, message: "Claude is signed out.", status: 400u16 }) })
+        zlo.hand.look(mut s, mut w)
+        assert s.welcome.step is .Nova && zlo.hand.shows(w, "Claude is signed out.") && !zlo.welcome.think.lit(s)
     }
 }
 
-fn renames(s: zlo.State) -> bool { s.jobs.any({ t => t.job is .Welcome(.Connect(.Rename { label })) && label == "Fedora PC" }) }
+test "the models worth offering come first, one of each kind" {
+    let gpt = zlo.client.mission.NovaModelOption { provider: "openai_codex", name: "ChatGPT", models: ["gpt-5.5", "gpt-5.5-mini"] }
+    let all = zlo.providers.nova.suggested([gpt, claude()], 3)
+    assert [(c.model ?? "").clone() for c in all] == ["gpt-5.5", "claude-sonnet-5-6", "claude-opus-5-6"]
+    // One without a list runs on its own default.
+    let bare = zlo.providers.nova.suggested([zlo.client.mission.NovaModelOption { provider: "llama" }], 3)
+    assert bare.len() == 1 && bare[0].model is .None
+}
 
-test "this computer's name follows its engine until one is typed, is saved there, and stays after a switch" {
+test "what was worked on before is brought along or left, and only asked for when there is any" {
     provide { std.sys.Random.Fixed } {
-        let s = connecting()
-        s.welcome.connect = zlo.welcome.connect.Part {}
-        s.computers.focus.descriptor = .Some(zlo.computers.tests.descriptor("env-here", "Fedora"))
-        zlo.welcome.connect.named(mut s, "Fedora")
+        let s = setting(.Nova)
+        s.welcome.projects.scan = .Some(ready([project("/w/app", .Some("github.com/acme/app"), 5, .Some(1))]))
+        next_step(mut s)
+        assert s.welcome.step is .Work
         let w = zlo.hand.window(mut s)
-        assert zlo.hand.shows(w, "Computer name") && s.welcome.connect.name == "Fedora"
-        let field = zlo.hand.find(w, ["line", "field", "in"])
-        zlo.hand.press(mut s, mut w, field)
-        zlo.hand.types(mut s, mut w, " PC")
-        assert s.welcome.connect.name == "Fedora PC"
-        zlo.welcome.connect.named(mut s, "fedora.local")
-        assert s.welcome.connect.name == "Fedora PC"
-        zlo.hand.key(mut s, mut w, .Enter)
-        assert renames(s) && s.welcome.connect.saving
-        s.jobs.clear()
-        zlo.on(mut s, .Welcome(.Connect(.Renamed { got: .Err(zlo.client.Failure { kind: .Api, message: "Only this computer's operator can do that.", status: 403u16 }) })))
-        assert s.welcome.connect.note == "Not saved: Only this computer's operator can do that." && s.computers.here_name == "Fedora"
-        // Typed and not saved: Continue saves it on the way.
-        zlo.hand.look(mut s, mut w)
-        zlo.hand.tap(mut s, mut w, "Continue")
-        assert renames(s) && s.welcome.step is .Agents
-        zlo.on(mut s, .Welcome(.Connect(.Renamed { got: .Ok("Fedora PC") })))
-        assert s.welcome.connect.note == "Saved." && s.computers.here_name == "Fedora PC" && s.link.label == "Fedora PC"
-        // To Studio and back: this computer came back under its old name.
-        zlo.computers.on(mut s, .Focus(.To { key: STUDIO.clone() }))
-        zlo.computers.on(mut s, .Focus(.To { key: zlo.peers.THIS.clone() }))
-        assert s.computers.here_name == "Fedora PC" && s.link.label == "Fedora PC"
+        zlo.hand.tap(mut s, mut w, "Bring in 1 project")
+        assert s.welcome.projects.importing
+        // Still looking, and nothing comes of it: setup ends by itself.
+        let s = setting(.Work)
+        s.welcome.projects.scan = .Some(.Pending)
+        zlo.welcome.projects.on(mut s, .Scanned { turn: s.welcome.projects.scan_turn, scan: ready([]) })
+        assert s.welcome.finishing
     }
 }
 
-/// Tailscale is up here and does not let the person's other computers in yet.
-fn tailnet_up() -> zlo.client.tailnet.TailscaleState {
-    .Running(zlo.client.tailnet.TailnetSelfInfo { dns_name: "fedora.tail1.ts.net", host_name: "fedora", tailnet_name: "tail1.ts.net", login_name: .Some("you@example.com"), ips: [], https_ready: true, version: "1.90.0" })
-}
-
-test "letting the other computers in is one press, and what came of it stands in its place" {
+test "a program that was just installed goes on to its sign-in" {
     provide { std.sys.Random.Fixed } {
-        let s = connecting()
-        s.computers.pair.tailscale = .Some(tailnet_up())
-        let w = zlo.hand.window(mut s)
-        assert zlo.hand.shows(w, "Let your other computers use this one")
-        zlo.hand.tap(mut s, mut w, "Turn on")
-        assert s.computers.pair.access.busy && s.jobs.any({ t => t.job is .Computers(.Pair(.Access { on, .. })) && on })
-        zlo.hand.look(mut s, mut w)
-        s.jobs.clear()
-        zlo.hand.tap(mut s, mut w, "Turning on…")
-        assert s.jobs.is_empty()
-        s.computers.pair.access = zlo.computers.pairing.Access { error: "Tailscale asks for your password first." }
-        zlo.hand.look(mut s, mut w)
-        assert zlo.hand.shows(w, "Tailscale asks for your password first.") && zlo.hand.shows(w, "Turn on")
-        s.computers.pair.access = zlo.computers.pairing.Access { note: "On. Restart ZLO's engine to finish." }
-        zlo.hand.look(mut s, mut w)
-        assert zlo.hand.shows(w, "On. Restart ZLO's engine to finish.") && !zlo.hand.shows(w, "Let your other computers use this one")
-        // No Tailscale here: the row stays away.
-        s.computers.pair.access = zlo.computers.pairing.Access {}
-        s.computers.pair.tailscale = .Some(.NotInstalled)
-        zlo.hand.look(mut s, mut w)
-        assert !zlo.hand.shows(w, "Let your other computers use this one")
+        let s = setting(.Connect)
+        s.welcome.agents.next = "claude-cli"
+        zlo.welcome.agents.on(mut s, .Landed { turn: s.welcome.agents.turn, got: .Ok(zlo.client.orchestration.ProviderCatalog { providers: [route("claude-cli", "claude-cli", false)] }) })
+        assert s.welcome.agents.terminal is .Some(t) && t.command == "claude auth login" && s.welcome.agents.next.is_empty()
     }
 }
 
-test "Add a computer opens in place with the keyboard in its field, and pairs from there" {
+test "joining another computer takes the place of the rest" {
     provide { std.sys.Random.Fixed } {
-        let s = connecting()
-        s.computers.pair.tailscale = .Some(.NotInstalled)
+        let s = setting(.Hello)
         let w = zlo.hand.window(mut s)
-        assert !zlo.hand.shows(w, "On your tailnet")
-        zlo.hand.tap(mut s, mut w, "Add a computer")
-        assert s.jobs.any({ t => t.job is .Computers(.Pair(.Scan { .. })) })
-        zlo.hand.look(mut s, mut w)
-        assert zlo.hand.shows(w, "On your tailnet")
-        zlo.hand.types(mut s, mut w, "7KQ2")
-        assert s.computers.pair.input == "7KQ2"
-        s.computers.pair.input = "https://mini.tail1.ts.net/pair#code=7KQ2-M9XD-4TRA"
-        zlo.hand.key(mut s, mut w, .Enter)
-        assert zlo.welcome.connect.busy(s) && !zlo.welcome.connect.ready(s)
-        // Nothing leaves setup while it pairs: neither "Not now" nor folding the form.
+        zlo.hand.tap(mut s, mut w, "I have ZLO on another computer")
+        assert s.welcome.step is .Join && s.jobs.any({ t => t.job is .Computers(.Pair(.Scan { .. })) })
+        s.computers.pair.busy = "Studio"
+        // Nothing leaves setup while it pairs.
         zlo.on(mut s, .Welcome(.Close))
-        zlo.on(mut s, .Welcome(.Connect(.Add)))
-        assert s.welcome.decision is .Wizard && !s.welcome.finishing && s.welcome.connect.adding
+        zlo.on(mut s, .Welcome(.Back))
+        assert s.welcome.step is .Join && !s.welcome.finishing
+        s.jobs.clear()
+        zlo.computers.pairing.paired(mut s, .Ok(zlo.computers.tests.env("env-studio", "Studio")), .Switch)
+        assert s.welcome.step is .Joined
+        zlo.hand.look(mut s, mut w)
+        assert zlo.hand.shows(w, "Studio is here") && zlo.hand.shows(w, "Profiles and settings")
+        zlo.hand.tap(mut s, mut w, "Enter the garden")
+        assert s.welcome.finishing
+        zlo.on(mut s, .Welcome(.Written { how: .Some(Finish {}), why: "" }))
+        // Memory comes from the other computer: none is made here.
+        assert s.welcome.decision is .App && !s.jobs.any({ t => t.job is .Welcome(.Remember) })
     }
 }
 
-test "a step longer than the pane scrolls between its head and its foot" {
+test "a computer that was found is joined with one press" {
     provide { std.sys.Random.Fixed } {
-        let s = connecting()
-        for i in 0u64..14 { s.computers.registry.environments.push(zlo.computers.tests.env("env-$i", "Machine $i")) }
+        let s = setting(.Hello)
+        s.computers.pair.discovery = .Some(zlo.scenes.computers.near())
         let w = zlo.hand.window(mut s)
-        let (step, foot) = (zlo.hand.find(w, ["onboarding-viewport", "scroll-${s.welcome.entry}"]), zlo.hand.find(w, ["connect-continue", "hit"]))
-        let (a, b) = (w.rect_of(step) ?? ui.Rect.zero(), w.rect_of(foot) ?? ui.Rect.zero())
-        assert a.h > 200.0 && a.y + a.h <= b.y && b.y + b.h <= 900.0
-        let last = zlo.hand.said(w, "Machine 13")
-        assert (w.rect_of(last) ?? ui.Rect.zero()).y > a.y + a.h
-        zlo.hand.act(mut s, mut w, [.Wheel { x: a.x + a.w * 0.5, y: a.y + 100.0, dy: 2_000.0 }, .Tick { now_ns: s.now_ns + 1_000_000_000 }])
-        let seen = (w.rect_of(last) ?? ui.Rect.zero()).y
-        assert seen > a.y && seen < a.y + a.h
-        assert (w.rect_of(foot) ?? ui.Rect.zero()).y == b.y
-        // The next step begins at its top.
-        zlo.on(mut s, .Welcome(.Go { step: .Agents }))
-        zlo.hand.look(mut s, mut w)
-        assert w.scroll_of(zlo.hand.find(w, ["onboarding-viewport", "scroll-${s.welcome.entry}"])) == 0.0
+        zlo.hand.tap(mut s, mut w, "Join Studio")
+        assert s.welcome.step is .Join && s.computers.pair.busy == "Studio"
+    }
+}
+
+test "a computer gets another name in Settings, kept by its own engine" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.computers.tests.two()
+        zlo.computers.on(mut s, .Naming(.Open))
+        zlo.computers.on(mut s, .Naming(.Type { text: " Fedora PC " }))
+        zlo.computers.on(mut s, .Naming(.Save))
+        assert s.jobs.any({ t => t.job is .Computers(.Naming(.Save { label })) && label == "Fedora PC" }) && s.computers.naming.saving
+        zlo.computers.on(mut s, .Naming(.Saved { got: .Err(zlo.client.Failure { kind: .Api, message: "Only this computer's operator can do that.", status: 403u16 }) }))
+        assert s.computers.naming.open && s.computers.naming.error == "Not saved: Only this computer's operator can do that."
+        zlo.computers.on(mut s, .Naming(.Saved { got: .Ok("Fedora PC") }))
+        assert !s.computers.naming.open && s.computers.here_name == "Fedora PC" && s.link.label == "Fedora PC"
     }
 }
 
@@ -381,16 +419,14 @@ fn sent(mut s: zlo.State) -> str {
     out
 }
 
-test "a provider instead: its key goes to the engine and nowhere else, a refusal is said, and ChatGPT shows its code" {
+test "an API key: it goes to the engine and nowhere else, a refusal is said, and ChatGPT shows its code" {
     provide { std.sys.Random.Fixed } {
-        let s = connecting()
-        s.welcome.step = .Agents
-        s.providers.llm = .Some(zlo.client.operator_llm.LlmConfigSnapshot { providers: [offer("openai_codex", "openai_codex", false, false), offer("anthropic", "anthropic", false, false), offer("groq", "open_ai_completions", false, false)] })
+        let s = setting(.Connect)
         let w = zlo.hand.window(mut s)
         assert !zlo.hand.shows(w, "Add key")
-        zlo.hand.tap(mut s, mut w, "Connect a provider instead")
+        zlo.hand.tap(mut s, mut w, "Something else")
         // The common ones alone; one that is not connected and not common stays in the settings.
-        assert zlo.welcome.offers.offered(s) == ["openai_codex", "anthropic"] && zlo.hand.shows(w, "About anthropic") && !zlo.hand.shows(w, "About groq")
+        assert zlo.welcome.offers.offered(s) == ["anthropic"] && zlo.hand.shows(w, "About anthropic") && !zlo.hand.shows(w, "About groq")
         // The field has the keyboard, and Enter in an empty one sends nothing.
         zlo.hand.tap(mut s, mut w, "Add key")
         zlo.hand.key(mut s, mut w, .Enter)
@@ -408,7 +444,8 @@ test "a provider instead: its key goes to the engine and nowhere else, a refusal
         assert zlo.hand.shows(w, "API key saved to the encrypted secret store.") && zlo.hand.shows(w, "Active") && zlo.hand.shows(w, "Replace key") && !zlo.hand.shows(w, "Save")
         // ChatGPT's plan: the same sign-in the settings have.
         s.jobs.clear()
-        zlo.hand.tap(mut s, mut w, "Sign in with ChatGPT")
+        zlo.hand.press(mut s, mut w, zlo.hand.find(w, ["chatgpt", "face", "sign-in", "hit"]))
+        zlo.hand.look(mut s, mut w)
         assert s.jobs.any({ t => t.job is .Providers(_) })
         zlo.providers.on(mut s, .SignInStarted { provider: "openai_codex", got: .Ok(zlo.client.operator_llm.CodexLoginStart { user_code: "ABCD-1234", verification_uri: "https://chatgpt.com/device" }) })
         zlo.hand.look(mut s, mut w)

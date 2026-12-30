@@ -17,6 +17,9 @@ use ironclaw_product_contracts::device_roles::{
 use ironclaw_product_contracts::inbound_requests::ProductSubmitTurnRequest;
 use ironclaw_product_contracts::inbox::InboxAction;
 use ironclaw_product_contracts::mission::*;
+use ironclaw_product_contracts::nova_model::{
+    NOVA_MODEL_SET_COMMAND_ID, NOVA_MODEL_VIEW_ID, NovaModelChoice,
+};
 use ironclaw_product_contracts::profiles::{
     DEFAULT_PROFILE_ID, NOVA_PROFILE_ID, PROFILE_THREAD_CREATE_COMMAND_ID,
     ProfileThreadCreateRequest,
@@ -653,6 +656,12 @@ pub(in crate::orchestration) async fn dispatch_query(
             let req: MissionLedgerRequest = decode_mission_input(input)?;
             encode_mission_output(super::mission_ledger(engine, caller, req).await?)?
         }
+        NOVA_MODEL_VIEW_ID => encode_mission_output(
+            engine
+                .nova_model_view(&scope_of(caller))
+                .await
+                .map_err(map_orch_error)?,
+        )?,
         DEVICE_ROLES_VIEW_ID => encode_mission_output(devices::read(engine).await?)?,
         devices::NAMED_VIEW_ID => {
             encode_mission_output(devices::named(engine).await.map_err(map_orch_error)?)?
@@ -721,6 +730,15 @@ pub(in crate::orchestration) async fn dispatch_command(
                 mission_hints.turned_to_nova(caller, place, now_ms());
             }
             encode_mission_output(ensure_nova_thread(surface, engine, caller).await?)?
+        }
+        NOVA_MODEL_SET_COMMAND_ID => {
+            let wanted: NovaModelChoice = decode_mission_input(input)?;
+            encode_mission_output(
+                engine
+                    .choose_nova_model(&scope_of(caller), &wanted)
+                    .await
+                    .map_err(map_orch_error)?,
+            )?
         }
         MISSION_PRESENT_COMMAND_ID => {
             let req: MissionPresentDirective = decode_mission_input(input)?;

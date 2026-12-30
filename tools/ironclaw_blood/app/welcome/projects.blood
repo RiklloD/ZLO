@@ -1,7 +1,7 @@
-/// Setup's "Import your projects": the folders sessions of Claude Code and Codex ran in, grouped by
-/// repository, every one picked. "Import N projects" limits the session import to the picked folders
-/// and runs it; "Do not import projects" limits it to none. With nothing listed the button only ends
-/// setup and saves nothing, so an agent found later still brings its sessions in. Settings → Threads
+/// Setup's "Bring your work along": the folders sessions of Claude Code and Codex ran in, grouped by
+/// repository, every one picked. "Bring in N projects" limits the session import to the picked folders
+/// and runs it; "Start empty" limits it to none. They are looked for from the first words on; with nothing
+/// found the step is passed over and nothing saved, so an agent found later still brings its sessions in. Settings → Threads
 /// shows the limit and imports every folder again. `folders.blood` draws it.
 namespace zlo.welcome.projects
 
@@ -72,7 +72,7 @@ pub fn skip_limit(scan: Option<Scan>) -> Option<zlo.client.inbox.ProjectSelectio
     }
 }
 
-pub fn skip_label(scan: Option<Scan>) -> str { if skip_limit(scan) is .Some(_) { "Do not import projects" } else { "Finish" } }
+pub fn skip_label(scan: Option<Scan>) -> str { if skip_limit(scan) is .Some(_) { "Start empty" } else { "Enter the garden" } }
 
 /// There is nothing to pick here.
 pub fn nothing(s: zlo.State) -> bool { skip_limit(s.welcome.projects.scan) is .None }
@@ -154,11 +154,11 @@ pub fn stale(mut s: zlo.State) {
     if s.welcome.projects.importing { return }
     s.welcome.projects.scan_turn += 1
     s.welcome.projects.scan = .None
-    if s.welcome.step is .Projects && s.conn is .Ready { scan(mut s) }
+    if s.conn is .Ready { scan(mut s) }
 }
 
-/// The step opened: the folders are listed, once.
-pub fn entered(mut s: zlo.State) {
+/// The folders are listed, once.
+pub fn look(mut s: zlo.State) {
     if !(s.welcome.projects.scan is .Some(.Ready(_))) { scan(mut s) }
 }
 
@@ -172,7 +172,11 @@ fn scan(mut s: zlo.State) {
 pub fn on(mut s: zlo.State, move m: Msg) {
     match move m {
         .Scan => scan(mut s)
-        .Scanned { turn, scan } => if s.welcome.projects.scan_turn == turn { s.welcome.projects.scan = .Some(move scan) }
+        .Scanned { turn, scan } => if s.welcome.projects.scan_turn == turn {
+            s.welcome.projects.scan = .Some(move scan)
+            // The person was waiting for a list, and there is none.
+            if zlo.welcome.shown(s) && s.welcome.step is .Work && nothing(s) { zlo.welcome.finish(mut s, zlo.welcome.Finish {}) }
+        }
         .Pick { paths, on } => {
             if s.welcome.projects.importing { return }
             let pick = picked(s.welcome.projects)

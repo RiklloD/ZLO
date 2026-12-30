@@ -224,6 +224,7 @@ pub fn open(mut s: zlo.State) {
     s.mission.bar.picked = .None
     zlo.mission.bar.follow(mut s)
     zlo.mission.bar.focus(mut s, "")
+    if zlo.providers.nova.stale(s) { zlo.providers.nova.read(mut s) }
     let id = thread(s)
     if id.is_empty() { find(mut s); return }
     zlo.mission.thread.open(mut s, id)

@@ -104,6 +104,32 @@ use ironclaw_orchestrator::engine::Engine;
 use ironclaw_product_contracts::operator_llm::NativeModelRoutes;
 use ironclaw_product_contracts::surface::ProductSurface;
 
+/// How long after a start the agent programs have been heard from, and how
+/// often a Nova without a model of her own is looked at again: her provider
+/// may still have to sign in.
+const NOVAS_MODEL_AFTER: std::time::Duration = std::time::Duration::from_secs(10);
+const NOVAS_MODEL_TRIES: u32 = 30;
+
+/// A Nova from before she had a model of her own keeps the one she runs on
+/// ([`Engine::keep_novas_models`]), also when nobody writes to her before
+/// another default is chosen.
+fn keep_novas_models(engine: &Arc<Engine>) {
+    let engine = Arc::downgrade(engine);
+    tokio::spawn(async move {
+        for n in 1..=NOVAS_MODEL_TRIES {
+            tokio::time::sleep(NOVAS_MODEL_AFTER * n).await;
+            let Some(engine) = engine.upgrade() else {
+                return;
+            };
+            match engine.keep_novas_models().await {
+                Ok(true) => return,
+                Ok(false) => {}
+                Err(error) => tracing::debug!(%error, "Nova's model not kept yet"),
+            }
+        }
+    });
+}
+
 /// Route threads through `engine`: IronClaw's agent loop becomes its runtime
 /// (acting on the undecorated `inner`, so automatic turns are not mistaken for
 /// user activity), the tick loop starts, and the orchestrating decorator is
@@ -165,6 +191,7 @@ pub fn orchestrate(
     );
     let scan_after = inbox::STARTUP_SCAN_AFTER;
     inbox::title_on_completion(engine, &surface, Some(inbox_hints), scan_after);
+    keep_novas_models(engine);
     nova_tools::care::Keeper::start(engine, &surface, Some(Arc::clone(&mission_hints)));
     outcomes::outcomes_on_completion(engine, &surface, workspace, Some(mission_hints));
     surface

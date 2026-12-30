@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::profiles::{ProfileOwner, parse_profile_slug};
+use ironclaw_product_contracts::nova_model::NovaModelChoice;
 use ironclaw_product_contracts::profiles::ProfileSettings;
 
 /// IronClaw's loop on a provider nobody signed in to here.
@@ -132,6 +133,11 @@ async fn an_update_rewrites_novas_profile() {
     let owner = ProfileOwner::from(&scope());
     let store = h.engine.store();
     let shipped = store.ensure_nova_profile(&owner).await.unwrap();
+    let hers = NovaModelChoice {
+        provider: "fake".into(),
+        model: Some("m2".into()),
+    };
+    store.set_nova_model(&owner, &hers).await.unwrap();
     let mut old = shipped.settings.clone();
     old.soul = "You are an older Nova.".into();
     let id = &shipped.profile_id;
@@ -145,6 +151,11 @@ async fn an_update_rewrites_novas_profile() {
         .unwrap()
         .unwrap();
     assert_eq!(now.settings, shipped.settings);
+    // The model is the person's, and outlives it.
+    assert_eq!(
+        restarted.store().nova_model(&owner).await.unwrap(),
+        Some(hers)
+    );
 }
 
 /// However it got there, a program that cannot switch its own tools off

@@ -1,0 +1,201 @@
+/// What Nova runs on: a setting of her own, which no profile's model and no default of ZLO's changes. It is
+/// asked of, and set on, the computer she runs on, whichever one that is. Settings → Providers, her
+/// conversation and setup show the same.
+namespace zlo.providers.nova
+
+pub struct Part {
+    /// As her computer says it; nothing until read, or from an engine without the setting.
+    pub now: Option<zlo.client.mission.NovaModelView> = .None
+    /// Her computer answered once, whatever it said.
+    pub asked: bool = false
+    pub open: bool = false
+    /// The one being set, while that is under way.
+    pub setting: Option<zlo.client.mission.NovaModelChoice> = .None
+    pub error: str = ""
+    turn: u64 = 0
+    /// The computer it was read from.
+    from: str = ""
+}
+
+pub enum Msg {
+    Read { turn: u64, got: Result<zlo.client.mission.NovaModelView, zlo.client.Failure> }
+    Fold
+    /// The setting, open, on its page.
+    Show
+    Choose { choice: zlo.client.mission.NovaModelChoice }
+    Chosen { turn: u64, got: Result<zlo.client.mission.NovaModelView, zlo.client.Failure> }
+}
+
+pub enum Job { Read { turn: u64 }, Choose { turn: u64, choice: zlo.client.mission.NovaModelChoice } }
+
+fn msg(move m: Msg) -> zlo.Msg { .Providers(.Nova(move m)) }
+
+/// Gives `job` to the computer Nova runs on. False when that one does not answer.
+fn hand(mut s: zlo.State, move job: Job) -> bool {
+    let .Some(at) = zlo.mission.peers.at(s, zlo.computers.devices.nova_key(s)) else { return false }
+    // The computer in use has no client of its own there: it is the one jobs go to anyway.
+    if at.client is .Some(c) { s.run_at(c, "nova-model", .Providers(.Nova(move job))) } else { s.run("nova-model", .Providers(.Nova(move job))) }
+    true
+}
+
+/// Not read yet, or she lives on another computer since.
+pub fn stale(s: zlo.State) -> bool { s.providers.nova.now is .None || s.providers.nova.from != zlo.computers.devices.nova_key(s) }
+
+/// Word came of where she lives: what was read of another computer is read of that one.
+pub fn follow(mut s: zlo.State) { if s.providers.nova.turn > 0 && s.providers.nova.from != zlo.computers.devices.nova_key(s) { read(mut s) } }
+
+pub fn read(mut s: zlo.State) {
+    if s.fixture || s.providers.nova.setting is .Some(_) { return }
+    let at = zlo.computers.devices.nova_key(s)
+    if s.providers.nova.from != at { s.providers.nova.now = .None; s.providers.nova.asked = false; s.providers.nova.from = at }
+    s.providers.nova.turn += 1
+    if !hand(mut s, .Read { turn: s.providers.nova.turn }) { s.providers.nova.asked = false }
+}
+
+/// From her next message on.
+pub fn choose(mut s: zlo.State, choice: zlo.client.mission.NovaModelChoice) {
+    s.providers.nova.error = ""
+    if s.fixture {
+        if s.providers.nova.now is .Some(n) { s.providers.nova.now = .Some(zlo.client.mission.NovaModelView { chosen: .Some(choice.clone()), standing_in: false, ..n.clone() }) }
+        return
+    }
+    s.providers.nova.turn += 1
+    if hand(mut s, .Choose { turn: s.providers.nova.turn, choice: choice.clone() }) { s.providers.nova.setting = .Some(choice.clone()) }
+    else { s.providers.nova.error = "The computer Nova runs on is not answering. Try again when it is back." }
+}
+
+pub fn on(mut s: zlo.State, move m: Msg) {
+    match move m {
+        .Read { turn, got } => {
+            if s.providers.nova.turn != turn { return }
+            s.providers.nova.asked = true
+            // An engine from before the setting has no such page: nothing is offered.
+            match move got { .Ok(v) => s.providers.nova.now = .Some(move v), .Err(f) => if f.is_not_found() { s.providers.nova.now = .None } }
+            zlo.welcome.think.heard(mut s)
+        }
+        .Fold => { s.providers.nova.open = !s.providers.nova.open; s.providers.nova.error = ""; if s.providers.nova.open { read(mut s) } }
+        .Show => { zlo.frame.on(mut s, .Show { page: .Providers }); s.providers.nova.open = true; s.providers.nova.error = "" }
+        .Choose { choice } => choose(mut s, choice)
+        .Chosen { turn, got } => {
+            if s.providers.nova.turn != turn { return }
+            s.providers.nova.setting = .None
+            match move got {
+                .Ok(v) => { s.providers.nova.now = .Some(move v); s.providers.nova.open = false; zlo.welcome.think.settled(mut s) }
+                .Err(f) => { s.providers.nova.error = f.message.clone(); zlo.welcome.think.refused(mut s) }
+            }
+        }
+    }
+}
+
+pub fn run(move job: Job, c: zlo.client.Client) -> Msg needs { zlo.client.Wire } {
+    match move job {
+        .Read { turn } => .Read { turn, got: try { .Ok(zlo.client.mission.nova_model(c)?) } catch { f => .Err(f) } }
+        .Choose { turn, choice } => .Chosen { turn, got: try { .Ok(zlo.client.mission.set_nova_model(c, choice)?) } catch { f => .Err(f) } }
+    }
+}
+
+// ── in words ─────────────────────────────────────────────────────────────
+
+pub fn options(s: zlo.State) -> Vec<zlo.client.mission.NovaModelOption> { if s.providers.nova.now is .Some(n) { n.options.clone() } else { [] } }
+
+/// "Claude Opus 5.6"; empty while she has none, or it is not known.
+pub fn name(s: zlo.State) -> str {
+    let .Some(n) = s.providers.nova.now else { return "" }
+    let .Some(c) = n.chosen else { return "" }
+    if c.model is .Some(m) { zlo.providers.catalog.pretty_model(m) } else { from(n.options, c.provider) }
+}
+
+/// What the provider `id` is called.
+fn from(all: [zlo.client.mission.NovaModelOption], id: str) -> str {
+    for o in all { if o.provider == id { return o.name.clone() } }
+    zlo.providers.catalog.display_name(id)
+}
+
+/// What each family of models is like at looking after everything, for one who does not know their names. The
+/// first word that is in a model's name counts. `rank`: the smaller, the sooner it is offered; the best is the
+/// one that is quick enough to talk to and careful enough to hand out work.
+priv struct Kind { word: str, says: str, rank: u32 }
+priv const KINDS: [Kind; 12] = [
+    Kind { word: "sonnet", says: "Quick and careful. A good match for Nova.", rank: 0 }
+    Kind { word: "opus", says: "Thinks harder, answers slower, uses more of your plan.", rank: 1 }
+    Kind { word: "fable", says: "The most thorough, and the slowest to answer.", rank: 3 }
+    Kind { word: "haiku", says: "The fastest. Can miss things when much is going on.", rank: 2 }
+    Kind { word: "nano", says: "The fastest. Can miss things when much is going on.", rank: 5 }
+    Kind { word: "mini", says: "Fast and light. Can miss things when much is going on.", rank: 2 }
+    Kind { word: "flash", says: "Fast and light. Can miss things when much is going on.", rank: 2 }
+    Kind { word: "codex", says: "Made for code more than for talking.", rank: 4 }
+    Kind { word: "pro", says: "Thinks harder, answers slower, uses more of your plan.", rank: 1 }
+    Kind { word: "gpt", says: "Quick and careful. A good match for Nova.", rank: 0 }
+    Kind { word: "gemini", says: "Quick and careful. A good match for Nova.", rank: 0 }
+    Kind { word: "glm", says: "Quick and careful. A good match for Nova.", rank: 0 }
+]
+
+priv fn kind(model: str) -> Option<Kind> {
+    let m = std.text.lower(model)
+    let words = m.replace("/", "-").replace("_", "-").replace(".", "-").split("-")
+    for k in KINDS { for w in words { if w == k.word || w.starts_with(k.word) && k.word == "gpt" { return .Some(Kind { word: k.word.clone(), says: k.says.clone(), rank: k.rank }) } } }
+    .None
+}
+
+/// One line on `model`; empty for a family nobody described.
+pub fn says(model: str) -> str { if kind(model) is .Some(k) { k.says.clone() } else { "" } }
+
+fn rank(model: str) -> u32 { if kind(model) is .Some(k) { k.rank } else { 3 } }
+
+/// The few worth offering first, the best of them first: of each provider its best, then what else is there,
+/// never two that read the same.
+pub fn suggested(all: [zlo.client.mission.NovaModelOption], most: u64) -> Vec<zlo.client.mission.NovaModelChoice> {
+    let out: Vec<zlo.client.mission.NovaModelChoice> = []
+    for tier in 0u32..6 {
+        for o in all {
+            for m in o.models {
+                if out.len() >= most { return out }
+                if rank(m) != tier || m == "default" { continue }
+                // One of a family from each provider: the first is its newest.
+                let line = says(m)
+                if out.any({ c => c.provider == o.provider && says(c.model ?? "") == line }) { continue }
+                out.push(zlo.client.mission.NovaModelChoice { provider: o.provider.clone(), model: .Some(m.clone()) })
+            }
+        }
+    }
+    // A provider that names no models runs on its own default.
+    for o in all { if o.models.is_empty() && out.len() < most { out.push(zlo.client.mission.NovaModelChoice { provider: o.provider.clone() }) } }
+    out
+}
+
+// ── on the page of providers ─────────────────────────────────────────────
+
+/// The setting's card, `room` wide inside.
+pub fn card(s: zlo.State, mut v: ui.View<zlo.Msg>, room: f32) {
+    let l = s.l
+    let n = s.providers.nova
+    let .Some(now) = n.now else { return }
+    let on = zlo.pages.card_fill(l.p, l.p.bg)
+    zlo.kit.plain.section(mut v, l, "Nova", 24.0)
+    zlo.pages.card(mut v, l, "nova", l.p.bg) { mut v =>
+        v.row("line", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center }) { mut v =>
+            v.col("words", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                zlo.kit.line_fill(mut v, l, "t", "Nova's model", l.sm().semibold())
+                zlo.pages.muted(mut v, l, "d", "Hers alone. Your profiles keep their own models, and changing those never changes hers.")
+            }
+            let label = if n.setting is .Some(_) { "Switching…" } else if name(s).is_empty() { "Choose" } else { name(s) }
+            zlo.pages.button(mut v, l, "model", zlo.pages.Press { label, look: .Outline, icon: if n.open { zlo.kit.glyphs.CHEVRON_UP.clone() } else { zlo.kit.glyphs.CHEVRON_DOWN.clone() }, on: .Some(on) }, msg(.Fold))
+        }
+        if now.standing_in && now.chosen is .Some(c) { zlo.pages.muted(mut v, l, "standing-in", "${from(now.options, c.provider)} is not signed in where Nova runs, so she is on another model until it is.") }
+        if !n.error.is_empty() { zlo.pages.error(mut v, l, n.error) }
+        if n.open {
+            v.col("choices", ui.Box { w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets { top: 8.0 }, style: v.style(l.wipe(ui.Style {})) }) { mut v =>
+                if now.options.is_empty() { zlo.pages.muted(mut v, l, "none", "Nothing she can run on is signed in there. She runs on Claude Code, on your ChatGPT plan, or on an API key.") }
+                for o in now.options {
+                    v.col("on-${o.provider}", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+                        zlo.kit.line_fill(mut v, l, "t", o.name, l.xs())
+                        let presses: Vec<zlo.pages.Press> = [zlo.pages.press.choice(zlo.providers.catalog.pretty_model(m), is_it(now.chosen, o.provider, m), on) for m in o.models]
+                        zlo.pages.press.line(mut v, l, "models", presses, room, 4.0, { i => msg(.Choose { choice: zlo.client.mission.NovaModelChoice { provider: o.provider.clone(), model: .Some(o.models[i].clone()) } }) })
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn is_it(now: Option<zlo.client.mission.NovaModelChoice>, provider: str, model: str) -> bool { now is .Some(c) && c.provider == provider && c.model == .Some(model.clone()) }

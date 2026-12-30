@@ -12,7 +12,7 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32) {
     let x = s.welcome.projects
     if x.scan is .None | .Some(.Pending) {
         v.col("projects-loading", ui.Box { w: .Fill, h: .Hug, min_h: 160.0 }) { mut v =>
-            zlo.kit.line_fill(mut v, l, "step-title", "Your projects", zlo.kit.Type { pt: 22.0, face: zlo.kit.SANS_SEMIBOLD, ink: p.text })
+            zlo.kit.line_fill(mut v, l, "step-title", "Bring your work along", zlo.kit.Type { pt: 22.0, face: zlo.kit.SANS_SEMIBOLD, ink: p.text })
             v.col("wait", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center, pad: ui.Insets.xy(0.0, 32.0) }) { mut v =>
                 zlo.kit.spinner(mut v, "spin", 16.0, p.muted)
                 zlo.kit.line(mut v, l, "t", "Looking for projects from Claude Code and Codex…", l.sm().tint(p.muted))
@@ -20,7 +20,7 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32) {
         }
         return
     }
-    zlo.welcome.parts.shell(s, mut v, "Import your projects", "What you did with Claude Code and Codex on this computer, with its conversations.")
+    zlo.welcome.parts.shell(s, mut v, "Bring your work along", "What you did with Claude Code and Codex on this computer. The conversations wait under Settled, ready to go on with; the files stay where they are.")
     let all = zlo.welcome.projects.listed(x)
     let pick = zlo.welcome.projects.picked(x)
     if !all.is_empty() { count(s, mut v, all, pick) }
@@ -159,5 +159,5 @@ pub fn foot(s: zlo.State, mut v: ui.View<zlo.Msg>) {
     // With nothing to bring in, the one button there is ends setup.
     if none || x.scan is .None | .Some(.Pending) { return }
     let n = zlo.welcome.projects.picked(x).len()
-    zlo.pages.button(mut v, l, "projects-import", zlo.welcome.parts.press(if x.importing { "Importing…" } else { "Import $n ${if n == 1 { "project" } else { "projects" }}" }, .Primary, on, x.importing || n == 0), msg(.Import))
+    zlo.pages.button(mut v, l, "projects-import", zlo.welcome.parts.press(if x.importing { "Bringing it in…" } else { "Bring in $n ${if n == 1 { "project" } else { "projects" }}" }, .Primary, on, x.importing || n == 0), msg(.Import))
 }

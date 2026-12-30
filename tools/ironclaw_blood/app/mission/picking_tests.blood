@@ -115,7 +115,7 @@ fn low(name: str, tall: f32) -> (zlo.State, ui.Scene<zlo.Msg>) needs { std.sys.R
 
 test "a wheel turns the list that stands over the garden, wherever the pointer is on it, and a press on it is no press on what is under it" {
     provide { std.sys.Random.Fixed } {
-        for (name, tall, list) in [("mission-sheet-decision", 480.0f32, "mc-sheet-scroll"), ("mission-drawer", 480.0f32, "mc-drawer-scroll"), ("mission-keys", 300.0f32, "mc-keys-scroll"), ("onboarding-agents-long", 560.0f32, "scroll-0")] {
+        for (name, tall, list) in [("mission-sheet-decision", 480.0f32, "mc-sheet-scroll"), ("mission-drawer", 480.0f32, "mc-drawer-scroll"), ("mission-keys", 300.0f32, "mc-keys-scroll"), ("onboarding-connect-long", 560.0f32, "scroll-0")] {
             let (s, w) = low(name, tall)
             let id = zlo.hand.find(w, [list.clone()])
             let r = w.rect_of(id) ?? ui.Rect.zero()

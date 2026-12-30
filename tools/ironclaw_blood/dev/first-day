@@ -74,20 +74,19 @@ def check():
         session(project, n)
 
     shot = lambda name: f"shot:{SHOTS}/{name}.png"
-    app = launch("sleep:4", shot("1-connect"), "click:1354,517", "sleep:4", shot("2-agents"),
-                 "click:1348,364", "sleep:.4", shot("2-installing"), "sleep:5", shot("2-installed"),
-                 "click:1345,364", "sleep:1.5", shot("2-terminal"), "click:1364,484", "sleep:4", shot("2-ready"),
-                 "click:1354,588", "sleep:2", shot("3-memory"),
-                 "click:1346,358", "sleep:.5", "click:1336,420", "sleep:3", shot("3-wiki"),
-                 "click:1354,512", "sleep:3", shot("4-projects"),
-                 "click:1340,407", "sleep:.3", shot("4-importing"), "sleep:7", shot("5-garden"), "sleep:200")
+    # Claude is installed and signed in to with one press, Nova's models come by themselves, and the best one is picked.
+    app = launch("sleep:4", shot("1-hello"), "click:720,826", "sleep:2", shot("2-connect"),
+                 "click:1346,235", "sleep:.4", shot("2-installing"), "sleep:12", shot("3-nova"),
+                 "click:1367,461", "sleep:4", shot("4-work"),
+                 "click:1355,340", "sleep:.3", shot("4-importing"), "sleep:7", shot("5-garden"), "sleep:200")
     if not say(bool(until(serving, 25)), "the first launch starts the engine"): return
     if not say(bool(until(lambda: (SHOTS / "5-garden.png").exists(), 70)), "it was driven to the garden"): return
     said = asked().splitlines()
     say("curl -fsSL https://claude.ai/install.sh" in said and not any("curl" in x and "claude.ai" not in x for x in said), "Claude Code is installed with its maker's installer, in the row")
     say(sum(x.startswith("osascript") for x in said) == 1 and "claude auth login" in said, "its sign-in is one line in a Terminal window, and runs after Enter")
-    say("open https://console.supermemory.ai" in said, "Supermemory's key is a page in the browser")
+    say(json.loads(ask("/api/webchat/v2/mission/nova/model")).get("chosen", {}).get("provider") == "claude-cli", "Nova has a model of her own")
     rows = json.loads(ask("/api/webchat/v2/inbox"))["rows"]
+    rows = [x for x in rows if x["profile_id"] != "nova"]
     say(sorted(x["title"] for x in rows) == ["Look at notes", "Look at site"] and all(x["state"] == "settled" for x in rows), "both projects' conversations wait in Settled")
     say(json.loads(ask("/api/webchat/v2/memory/wiki"))["initialized"], "the wiki is there")
     app.send_signal(signal.SIGTERM); ends(app, 12)

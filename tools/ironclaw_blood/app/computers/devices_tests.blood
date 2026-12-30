@@ -140,6 +140,23 @@ test "with two computers that stay on, only the person can say where she runs" {
     }
 }
 
+test "a computer that joins says where Nova lives on its last screen: where she is already, unless the person picks" {
+    provide { std.sys.Random.Fixed } {
+        for pick in ["", HERE] {
+            let s = garden(zlo.client.device_roles.DeviceRoles {})
+            zlo.mission.live.stand_in(mut s, "", "Tower", false, map_of(HERE, .Some(false), zlo.client.device_roles.DeviceRoles {}, .Some("nova-laptop")))
+            assert zlo.computers.devices.asks(s)
+            s.welcome.decision = .Wizard
+            s.welcome.step = .Joined
+            let w = zlo.hand.window(mut s)
+            assert zlo.hand.shows(w, "Where Nova lives")
+            if !pick.is_empty() { zlo.on(mut s, .Welcome(.NovaAt { id: pick.clone() })) }
+            zlo.hand.tap(mut s, mut w, "Enter the garden")
+            assert zlo.computers.devices.roles(s).coo == .Some(if pick.is_empty() { STUDIO.clone() } else { pick.clone() }) && s.welcome.decision is .App
+        }
+    }
+}
+
 test "words for Nova wait while her computer is away, and one press brings her here" {
     provide { std.sys.Random.Fixed } {
         let s = garden(nova_on(STUDIO, 1), true)

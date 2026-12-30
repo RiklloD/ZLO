@@ -1,0 +1,112 @@
+/// Setup on a computer that joins a garden the person has already: the other one is found on their network, or
+/// reached with a link or a code (`zlo.computers.add_view`). Profiles, settings, skills and keys then come over by
+/// themselves (`zlo.computers.syncing`), Nova stays where she is (`zlo.computers.devices`; while nobody said where
+/// that is, the last screen does, with the other computer picked), and all that is left to ask is whether agents
+/// should work on this computer too.
+namespace zlo.welcome.joining
+
+pub fn entered(mut s: zlo.State) {
+    s.computers.pair.error = ""
+    s.computers.pair.wants_code = zlo.computers.offer.nearby(s) is .None
+    if !s.fixture { zlo.computers.pairing.discover(mut s) }
+}
+
+/// "Join Studio" was pressed: that one is connected to at once, the step shows how it goes.
+pub fn at_once(mut s: zlo.State) {
+    let found = zlo.computers.offer.nearby(s)
+    zlo.welcome.go_to(mut s, .Join)
+    if found is .Some(o) { if s.welcome.step is .Join && !pairing(s) { zlo.computers.on(mut s, .Pair(.OneClick { origin: o.origin.clone(), label: o.label.clone() })) } }
+}
+
+/// Where Nova will be: the person's pick, else the computer that was joined, for she is there already.
+fn home(s: zlo.State) -> str { if !s.welcome.nova_at.is_empty() { s.welcome.nova_at.clone() } else if other(s) is .Some(e) { e.environment_id } else { "" } }
+
+/// "Enter the garden": where the screen says that Nova is, she is from now on.
+pub fn enter(mut s: zlo.State) {
+    let to = home(s)
+    if s.welcome.step is .Joined && !s.welcome.finishing && zlo.computers.devices.asks(s) && zlo.computers.devices.candidates(s).any({ c => c.id == to }) { zlo.computers.devices.on(mut s, .Nova { id: to }) }
+}
+
+/// A pairing is under way.
+pub fn pairing(s: zlo.State) -> bool { !s.computers.pair.busy.is_empty() }
+
+/// The computer that was joined; none while there is none.
+fn other(s: zlo.State) -> Option<zlo.client.environments.SavedEnvironment> { let all = s.computers.registry.environments; if all.is_empty() { .None } else { .Some(all[all.len() - 1].clone()) } }
+
+/// A computer was paired and saved.
+pub fn paired(mut s: zlo.State) { if zlo.welcome.shown(s) && s.welcome.step is .Join | .Hello { s.welcome.step = .Join; zlo.welcome.go_to(mut s, .Joined) } }
+
+pub fn join(s: zlo.State, mut v: ui.View<zlo.Msg>) {
+    zlo.welcome.parts.shell(s, mut v, "Join your other computer", "Your profiles, settings and keys come over from it. Files and conversations stay where they are, and you see all of them from here.")
+    v.col("join-form", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { top: 20.0 } }) { mut v => zlo.computers.add_view.with_error(s, mut v) }
+}
+
+// --- joined ---
+
+/// How far a part of joining is.
+priv enum Stand { Going, Done, Bad }
+
+priv fn line(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, title: str, words: str, how: Stand) {
+    let l = s.l
+    zlo.welcome.parts.row(s, mut v, key, title, words, { mut v =>
+        match how {
+            .Going => zlo.kit.spinner(mut v, "s", 16.0, l.p.muted)
+            .Done => zlo.kit.icon(mut v, "s", zlo.kit.glyphs.CHECK, 16.0, l.p.success)
+            .Bad => zlo.kit.icon(mut v, "s", zlo.kit.glyphs.TRIANGLE_ALERT, 16.0, l.p.danger)
+        }
+    }, { mut v => zlo.kit.gap_w(mut v, "none", 0.0) })
+}
+
+/// The settings on their way over.
+priv fn settings(s: zlo.State, id: str, label: str) -> (str, Stand) {
+    let .Some(row) = s.computers.sync.rows.lookup(id) else { return ("Reaching $label…", .Going) }
+    if row.running { return ("Coming over from $label…", .Going) }
+    match row.phase {
+        .Pending => ("Reaching $label…", .Going)
+        .Matches | .Synced(_) => ("The same here as on $label, from now on.", .Done)
+        .NeedsUpdate(_) => ("One of the two has an older ZLO. Update it, and they come over by themselves.", .Bad)
+        .Failed(why) => (why.clone(), .Bad)
+    }
+}
+
+/// Where Nova is, and what she thinks with.
+priv fn nova(s: zlo.State) -> (str, Stand) {
+    let r = zlo.computers.devices.roles(s)
+    let .Some(id) = r.coo else { return ("Finding out which computer she lives on…", .Going) }
+    let at = if zlo.computers.devices.who_of(s, id) == .Some("") { "this computer" } else { zlo.computers.devices.name_of(s, id) }
+    let with = zlo.providers.nova.name(s)
+    ("She lives on $at${if with.is_empty() { "" } else { " and thinks with $with" }}. You talk to her from here.", .Done)
+}
+
+/// The one thing only the person can say, for it widens what the computers may do to each other.
+priv fn lives(s: zlo.State, mut v: ui.View<zlo.Msg>, label: str) {
+    let to = home(s)
+    zlo.welcome.parts.section(s, mut v, "joined-home", "Where Nova lives", 18.0) { mut v =>
+        let all = zlo.computers.devices.candidates(s)
+        for i in 0..all.len() {
+            if i > 0 { zlo.welcome.parts.rule(s, mut v, "rule-$i") }
+            let name = if zlo.computers.here_id(s) == .Some(all[i].id.clone()) { "${all[i].label}, this computer" } else { all[i].label.clone() }
+            zlo.welcome.parts.line(s, mut v, "at-${all[i].id}", name, all[i].id == to, .Welcome(.NovaAt { id: all[i].id.clone() }))
+        }
+    }
+    zlo.welcome.parts.note(s, mut v, "joined-home-about", "She is on $label now. Best is one that stays on: she looks after your work on both from there, so the two get full access to each other.")
+}
+
+pub fn joined(s: zlo.State, mut v: ui.View<zlo.Msg>) {
+    let .Some(e) = other(s) else { return }
+    zlo.welcome.parts.shell(s, mut v, "${e.label} is here", "That is all. The rest goes on by itself, also when you go on.")
+    let asks = zlo.computers.devices.asks(s)
+    zlo.welcome.parts.section(s, mut v, "joined", "", 20.0) { mut v =>
+        let (words, how) = settings(s, e.environment_id, e.label)
+        line(s, mut v, "joined-settings", "Profiles and settings", words, how)
+        if !asks {
+            zlo.welcome.parts.rule(s, mut v, "rule")
+            let (words, how) = nova(s)
+            line(s, mut v, "joined-nova", "Nova", words, how)
+        }
+    }
+    if asks { lives(s, mut v, e.label) }
+    zlo.welcome.parts.section(s, mut v, "joined-here", "Agents on this computer", 18.0) { mut v => zlo.welcome.agents.programs(s, mut v) }
+    zlo.welcome.agents.panels(s, mut v)
+    zlo.welcome.parts.note(s, mut v, "joined-optional", "Only if you want work done here too. What needs ${e.label} runs there.")
+}

@@ -34,6 +34,12 @@ but the garden, one sentence and two quiet words.**
 - The Rune app has the history alone in this place, and up to three next steps in Nova's words, at rest and at a planet.
 - Scenes: `mission-time`, `-planet`, `-search`, `mission-could-come`, each with `-light`; `mission-ledger`, `-all`.
 
+## Setup, and Nova's own model
+
+Setup asks for an AI account and for the model Nova runs on, and finds or postpones the rest: [onboarding.md](onboarding.md).
+Her model is hers alone (Settings → Providers, *Nova's model*); the Rune app ran her on ZLO's default or on whatever the
+Default profile used. This computer's name is changed in Settings → Computers.
+
 ## Connecting apps
 
 - **One press on Connect** installs a plugin, opens its service's sign-in page in the browser and waits until the person is back

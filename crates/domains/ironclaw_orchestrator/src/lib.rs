@@ -52,6 +52,7 @@ mod migrate;
 pub mod mission_desk;
 pub mod mission_reads;
 pub mod model;
+pub mod nova_model;
 pub mod operator_vault;
 pub mod outcomes;
 pub mod peer;

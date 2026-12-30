@@ -70,8 +70,8 @@ pub use inbox::{session_import_projects, session_import_run, session_import_stat
 mod mission;
 pub use mission::{
     app_settings_answer, mission_attention, mission_attention_mark, mission_events, mission_keep,
-    mission_ledger, mission_map, mission_nova_thread, mission_present, mission_project_read,
-    mission_project_settle, mission_start,
+    mission_ledger, mission_map, mission_nova_model, mission_nova_model_set, mission_nova_thread,
+    mission_present, mission_project_read, mission_project_settle, mission_start,
 };
 mod run_artifact;
 pub use run_artifact::{

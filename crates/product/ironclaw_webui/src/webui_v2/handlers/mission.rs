@@ -15,6 +15,9 @@ use axum::response::{IntoResponse, Response};
 use futures::Stream;
 use ironclaw_product_contracts::app_settings::{APP_SETTINGS_ANSWER_COMMAND, AppSettingsAnswer};
 use ironclaw_product_contracts::mission::*;
+use ironclaw_product_contracts::nova_model::{
+    NOVA_MODEL_SET_COMMAND, NOVA_MODEL_VIEW, NovaModelChoice, NovaModelView,
+};
 use ironclaw_product_contracts::surface::{
     BoundProductSurface, ProductSurfaceCaller, ProductSurfaceStreamRequest,
     ProductSurfaceStreamResponse,
@@ -245,6 +248,34 @@ pub async fn mission_start(
 ) -> Result<Json<MissionStartResponse>, WebUiV2HttpError> {
     Ok(Json(
         invoke_product_command(state.services(), caller, MISSION_START_COMMAND, body).await?,
+    ))
+}
+
+/// `GET /api/webchat/v2/mission/nova/model`: what Nova runs on, and could.
+pub async fn mission_nova_model(
+    State(state): State<WebUiV2State>,
+    Extension(caller): Extension<ProductSurfaceCaller>,
+) -> Result<Json<NovaModelView>, WebUiV2HttpError> {
+    Ok(Json(
+        query_product_view(
+            state.services(),
+            caller,
+            NOVA_MODEL_VIEW.descriptor(),
+            serde_json::json!({}),
+            None,
+        )
+        .await?,
+    ))
+}
+
+/// `POST /api/webchat/v2/mission/nova/model`: from her next message on.
+pub async fn mission_nova_model_set(
+    State(state): State<WebUiV2State>,
+    Extension(caller): Extension<ProductSurfaceCaller>,
+    Json(body): Json<NovaModelChoice>,
+) -> Result<Json<NovaModelView>, WebUiV2HttpError> {
+    Ok(Json(
+        invoke_product_command(state.services(), caller, NOVA_MODEL_SET_COMMAND, body).await?,
     ))
 }
 

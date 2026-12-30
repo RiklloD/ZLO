@@ -201,12 +201,15 @@ fn light(mut s: zlo.State) {
 }
 
 /// Studio, found on the tailnet and never paired.
+pub fn near() -> zlo.client.tailnet.Discovery {
+    zlo.client.tailnet.Discovery {
+        peers: [machine("studio", true, "macOS")]
+        found: [zlo.client.tailnet.Found { peer: machine("studio", true, "macOS"), descriptor: descriptor("env-studio-offer", "Studio", "studio"), origin: "https://studio.tailabc123.ts.net" }]
+    }
+}
+
 fn offer(mut s: zlo.State, connecting: bool) {
     s.wall_ms = NOW
-    let d = descriptor("env-studio-offer", "Studio", "studio")
-    s.computers.pair.discovery = .Some(zlo.client.tailnet.Discovery {
-        peers: [machine("studio", true, "macOS")]
-        found: [zlo.client.tailnet.Found { peer: machine("studio", true, "macOS"), descriptor: d, origin: "https://studio.tailabc123.ts.net" }]
-    })
+    s.computers.pair.discovery = .Some(near())
     if connecting { s.computers.offer.connecting = "env-studio-offer" }
 }
