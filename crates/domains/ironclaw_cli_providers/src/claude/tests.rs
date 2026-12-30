@@ -19,13 +19,14 @@ use crate::slot::PrepGate;
 use crate::slot::test_support::finished;
 use crate::slot::test_support::{Recorder, marker_host, stop_before_launch, thread_and_input};
 
-/// Test seams of one runtime.
-#[derive(Default)]
-pub(super) struct Seams {
-    /// Holds a turn between admission and the CLI's launch.
-    pub(super) prep_gate: Option<Arc<PrepGate>>,
-    /// The turn's task panics at the CLI's first output line.
-    pub(super) fault_on_output: bool,
+tokio::task_local! {
+    /// Set around a turn's start: its task panics at the CLI's first output
+    /// line.
+    static FAULT_ON_OUTPUT: ();
+}
+
+pub(super) fn faults_on_output() -> bool {
+    FAULT_ON_OUTPUT.try_with(|()| ()).is_ok()
 }
 
 fn runtime(dir: &Path, binary: PathBuf, recorder: &Arc<Recorder>) -> ClaudeCliRuntime {
@@ -93,12 +94,14 @@ async fn a_panicking_turn_task_frees_the_thread_and_is_reported_failed() {
     let dir = tempfile::tempdir().unwrap();
     let (cli, pid_file) = hanging_cli(dir.path());
     let recorder = Arc::new(Recorder::default());
-    let mut rt = runtime(dir.path(), cli, &recorder);
-    rt.seams.fault_on_output = true;
+    let rt = runtime(dir.path(), cli, &recorder);
     let (thread, input) = thread_and_input(&rt).await;
 
-    let started = rt.start_turn(&thread, input.clone()).await.unwrap();
-    assert!(matches!(started, TurnAdmission::Started { .. }));
+    let start = FAULT_ON_OUTPUT.scope((), rt.start_turn(&thread, input.clone()));
+    assert!(matches!(
+        start.await.unwrap(),
+        TurnAdmission::Started { .. }
+    ));
     let outcomes = finished(&recorder, 1).await;
     assert_eq!(outcomes.len(), 1, "the panicked turn was never reported");
     assert_eq!(outcomes[0].status, TurnEndStatus::Failed);
@@ -115,7 +118,8 @@ async fn a_panicking_turn_task_frees_the_thread_and_is_reported_failed() {
     assert!(gone(tool).await, "the CLI's tool subprocess outlived it");
 
     // The thread takes its next turn (which the seam fails the same way).
-    let again = rt.start_turn(&thread, input).await.unwrap();
+    let again = FAULT_ON_OUTPUT.scope((), rt.start_turn(&thread, input));
+    let again = again.await.unwrap();
     assert!(matches!(again, TurnAdmission::Started { .. }));
     assert_eq!(finished(&recorder, 2).await.len(), 2);
     assert!(!rt.is_active(&thread.thread_id));
@@ -129,14 +133,15 @@ async fn a_start_racing_a_preparing_turn_is_busy() {
     let dir = tempfile::tempdir().unwrap();
     let (cli, marker) = marker_host(dir.path());
     let recorder = Arc::new(Recorder::default());
-    let mut rt = runtime(dir.path(), cli, &recorder);
+    let rt = runtime(dir.path(), cli, &recorder);
     let gate = Arc::new(PrepGate::default());
-    rt.seams.prep_gate = Some(Arc::clone(&gate));
     let rt = Arc::new(rt);
     let (thread, input) = thread_and_input(rt.as_ref()).await;
     let first = tokio::spawn({
         let (rt, thread, input) = (Arc::clone(&rt), thread.clone(), input.clone());
-        async move { rt.start_turn(&thread, input).await }
+        PrepGate::hold(Arc::clone(&gate), async move {
+            rt.start_turn(&thread, input).await
+        })
     });
     gate.reached.notified().await;
     assert!(rt.is_active(&thread.thread_id));
@@ -163,9 +168,8 @@ async fn stop_while_the_turn_prepares_never_launches_the_cli() {
     let dir = tempfile::tempdir().unwrap();
     let (cli, marker) = marker_host(dir.path());
     let recorder = Arc::new(Recorder::default());
-    let mut rt = runtime(dir.path(), cli, &recorder);
+    let rt = runtime(dir.path(), cli, &recorder);
     let gate = Arc::new(PrepGate::default());
-    rt.seams.prep_gate = Some(Arc::clone(&gate));
     stop_before_launch(Arc::new(rt), gate, recorder, &marker).await;
 }
 

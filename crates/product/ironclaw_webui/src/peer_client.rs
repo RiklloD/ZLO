@@ -380,15 +380,6 @@ impl HttpPeerLinkService {
         lock
     }
 
-    /// `(verified addresses, per-environment locks)` currently held.
-    #[cfg(test)]
-    pub(crate) fn registry_sizes(&self) -> (usize, usize) {
-        (
-            self.verified.lock().map_or(0, |verified| verified.0.len()),
-            self.link_locks.lock().map_or(0, |locks| locks.len()),
-        )
-    }
-
     async fn mark_revoked(&self, link: &PeerLinkSummary) {
         if link.revoked {
             return;
@@ -917,6 +908,16 @@ impl PeerLinkService for HttpPeerLinkService {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    impl HttpPeerLinkService {
+        /// `(verified addresses, per-environment locks)` currently held.
+        pub(crate) fn registry_sizes(&self) -> (usize, usize) {
+            (
+                self.verified.lock().map_or(0, |verified| verified.0.len()),
+                self.link_locks.lock().map_or(0, |locks| locks.len()),
+            )
+        }
+    }
 
     #[test]
     fn tokens_only_travel_encrypted_or_to_this_machine() {

@@ -173,8 +173,6 @@ pub struct ClaudeCliRuntime {
     idle_delay: Duration,
     /// How long one frame may take to go onto the CLI's stdin.
     write_timeout: Duration,
-    #[cfg(test)]
-    seams: tests::Seams,
 }
 
 /// What one turn's process is started with, besides the session.
@@ -260,8 +258,6 @@ impl ClaudeCliRuntime {
             idle_delay: compact::IDLE_DELAY,
             thinking_summaries: thinking::ThinkingSupport::probing(),
             catalog: tokio::sync::Mutex::new(models::Catalog::default()),
-            #[cfg(test)]
-            seams: tests::Seams::default(),
         })
     }
 
@@ -693,7 +689,7 @@ impl ClaudeCliRuntime {
         self.follow_session(&session_id, &plan.dir).await?;
         self.drop_empty_session(&session_id, &plan.dir).await?;
         #[cfg(test)]
-        crate::slot::PrepGate::pass(self.seams.prep_gate.as_ref()).await;
+        crate::slot::PrepGate::pass().await;
         let run_id = uuid::Uuid::new_v4().to_string();
         // A Stop while the turn prepared: the CLI is never launched.
         if claim.is_cancelled() {
@@ -840,7 +836,7 @@ impl ClaudeCliRuntime {
             "claude cli",
         );
         #[cfg(test)]
-        let fault = self.seams.fault_on_output;
+        let fault = tests::faults_on_output();
         tokio::spawn(async move {
             if let Some(sink) = sink.upgrade() {
                 sink.turn_started(&thread_id, Some(run.clone()), now_ms())

@@ -29,9 +29,8 @@ fn runtime(dir: &std::path::Path, recorder: &Arc<Recorder>) -> (CodexRuntime, st
 async fn stop_while_the_turn_prepares_never_launches_the_server() {
     let dir = tempfile::tempdir().unwrap();
     let recorder = Arc::new(Recorder::default());
-    let (mut rt, marker) = runtime(dir.path(), &recorder);
+    let (rt, marker) = runtime(dir.path(), &recorder);
     let gate = Arc::new(PrepGate::default());
-    rt.prep_gate = Some(Arc::clone(&gate));
     stop_before_launch(Arc::new(rt), gate, recorder, &marker).await;
 }
 

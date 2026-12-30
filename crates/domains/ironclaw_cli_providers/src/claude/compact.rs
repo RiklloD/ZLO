@@ -153,8 +153,6 @@ impl IdleArm {
             // Compaction never asks for thinking summaries.
             thinking_summaries: super::thinking::ThinkingSupport::settled(false),
             catalog: tokio::sync::Mutex::new(super::models::Catalog::default()),
-            #[cfg(test)]
-            seams: Default::default(),
         });
         Self {
             runtime,

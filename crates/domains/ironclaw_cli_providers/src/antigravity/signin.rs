@@ -460,22 +460,33 @@ mod tests {
         assert_eq!(parse_note("{}"), None);
     }
 
+    /// Writes `script` as a program at `tool`, by a process of its own: a
+    /// file this one has open for writing can leak into a program another
+    /// test starts just then, and Linux refuses to run it ("text file busy").
+    #[cfg(unix)]
+    fn fake_tool(tool: &Path, script: &str) {
+        let made = std::process::Command::new("sh")
+            .args(["-c", "printf %s \"$2\" > \"$1\" && chmod 755 \"$1\"", "sh"])
+            .arg(tool)
+            .arg(script)
+            .status()
+            .unwrap();
+        assert!(made.success());
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn the_keyring_lookup_never_asks_for_the_secret() {
         let dir = tempfile::tempdir().unwrap();
         let log = dir.path().join("args");
         let tool = dir.path().join("security");
-        std::fs::write(
+        fake_tool(
             &tool,
-            format!(
+            &format!(
                 "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\n[ \"$3\" = present ] && exit 0\nexit 44\n",
                 log.display()
             ),
-        )
-        .unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let entry = |service: &str| KeyringEntry {
             tool: tool.clone(),
             service: service.into(),
@@ -502,16 +513,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let log = dir.path().join("args");
         let tool = dir.path().join("security");
-        std::fs::write(
+        fake_tool(
             &tool,
-            format!(
+            &format!(
                 "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nexit 0\n",
                 log.display()
             ),
-        )
-        .unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let entry = KeyringEntry {
             tool,
             ..KeyringEntry::agy().unwrap_or(KeyringEntry {

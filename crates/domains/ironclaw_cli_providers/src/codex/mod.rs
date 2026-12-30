@@ -238,8 +238,6 @@ pub struct CodexRuntime {
     patience: Patience,
     /// MCP servers of the person's whose failed start was told.
     told_servers: Arc<notices::ToldServers>,
-    #[cfg(test)]
-    prep_gate: Option<Arc<crate::slot::PrepGate>>,
 }
 
 impl CodexRuntime {
@@ -269,8 +267,6 @@ impl CodexRuntime {
             efforts: Default::default(),
             patience: Patience::default(),
             told_servers: Arc::default(),
-            #[cfg(test)]
-            prep_gate: None,
         })
     }
 
@@ -370,7 +366,7 @@ impl CodexRuntime {
             },
         };
         #[cfg(test)]
-        crate::slot::PrepGate::pass(self.prep_gate.as_ref()).await;
+        crate::slot::PrepGate::pass().await;
         let run_id = uuid::Uuid::new_v4().to_string();
         // A Stop while the turn prepared: the app-server is never launched.
         if claim.is_cancelled() {

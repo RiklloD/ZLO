@@ -83,7 +83,9 @@ struct FrozenPathCount {
 // schedule. Two new paths, one field each.
 // 76 -> 75 (2026-11-22): `tool_disclosure.rs` left the inventory when the
 // promoted set (and its test-only `len`) was deleted with tools[] promotion.
-const WS0_PRODUCTION_STRUCT_DEBT_PATH_BASELINE: usize = 70;
+// 70 -> 66 (2026-12-30): the `prep_gate` fields became a task local in tests,
+// `loop_exit.rs` had lost its test-support methods, and one path was slack.
+const WS0_PRODUCTION_STRUCT_DEBT_PATH_BASELINE: usize = 66;
 // 269 -> 268 (2026-08-31/09-01): the delivery-coordinator handle on
 // `RebornRuntime` became an ungated production field (shutdown reads it);
 // its accessor stays test-support (integration harnesses wiring their own
@@ -95,21 +97,11 @@ const WS0_PRODUCTION_STRUCT_DEBT_PATH_BASELINE: usize = 70;
 // every admission path through the production runtime. No new path.
 // 259 -> 261 (2026-11-20): the two `prep_gate` fields above.
 // 261 -> 260 (2026-11-22): `PromotedSet::len` deleted with tools[] promotion.
-const WS0_PRODUCTION_STRUCT_DEBT_MEMBER_BASELINE: usize = 208;
+// 208 -> 190 (2026-12-30): the two `prep_gate` fields, those 14 methods and
+// two members of slack.
+const WS0_PRODUCTION_STRUCT_DEBT_MEMBER_BASELINE: usize = 190;
 
 const FROZEN_PATH_COUNTS: &[FrozenPathCount] = &[
-    FrozenPathCount {
-        category: "test-support",
-        item_kind: "field",
-        path: "crates/domains/ironclaw_cli_providers/src/antigravity/mod.rs",
-        count: 1,
-    },
-    FrozenPathCount {
-        category: "test-support",
-        item_kind: "field",
-        path: "crates/domains/ironclaw_cli_providers/src/muse/mod.rs",
-        count: 1,
-    },
     FrozenPathCount {
         category: "test-support",
         item_kind: "field",
@@ -518,12 +510,6 @@ const FROZEN_PATH_COUNTS: &[FrozenPathCount] = &[
         item_kind: "method",
         path: "crates/ironclaw_triggers/src/worker/ports.rs",
         count: 1,
-    },
-    FrozenPathCount {
-        category: "test-support",
-        item_kind: "method",
-        path: "crates/ironclaw_turns/src/loop_exit.rs",
-        count: 14,
     },
     FrozenPathCount {
         category: "test-support",

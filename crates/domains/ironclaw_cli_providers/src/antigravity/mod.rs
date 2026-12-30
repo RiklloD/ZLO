@@ -268,8 +268,6 @@ pub struct AntigravityRuntime {
     /// else their profile's folder), from their latest turn.
     work_dirs: Mutex<HashMap<ThreadId, PathBuf>>,
     efforts: crate::last_effort::LastEfforts,
-    #[cfg(test)]
-    prep_gate: Option<Arc<crate::slot::PrepGate>>,
 }
 
 impl AntigravityRuntime {
@@ -298,8 +296,6 @@ impl AntigravityRuntime {
             mcp_server: context::mcp_server_name().into(),
             work_dirs: Mutex::new(HashMap::new()),
             efforts: Default::default(),
-            #[cfg(test)]
-            prep_gate: None,
         })
     }
 
@@ -375,7 +371,7 @@ impl AntigravityRuntime {
             crate::workspace::resolve(&cwd_file_in(&self.config.state_dir, &key)).await?;
         let work_dir = imported_dir.unwrap_or_else(|| self.work_dir(&thread.thread_id));
         #[cfg(test)]
-        crate::slot::PrepGate::pass(self.prep_gate.as_ref()).await;
+        crate::slot::PrepGate::pass().await;
         let run_id = uuid::Uuid::new_v4().to_string();
         if claim.is_cancelled() {
             crate::slot::report_cancelled(
@@ -2127,7 +2123,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (host, marker) = marker_host(dir.path());
         let recorder = Arc::new(Recorder::default());
-        let mut rt = AntigravityRuntime::new(
+        let rt = AntigravityRuntime::new(
             AntigravityConfig {
                 runtime_id: "antigravity".into(),
                 display_name: "Antigravity".into(),
@@ -2152,7 +2148,6 @@ mod tests {
         )
         .unwrap();
         let gate = Arc::new(crate::slot::PrepGate::default());
-        rt.prep_gate = Some(Arc::clone(&gate));
         stop_before_launch(Arc::new(rt), gate, recorder, &marker).await;
     }
 

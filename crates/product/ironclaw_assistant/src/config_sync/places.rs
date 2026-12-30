@@ -85,7 +85,7 @@ pub(super) fn here(portable: &str, home: &Path, mac: bool) -> Option<Place> {
             None => home.join(drive.names().next()?).join(rest),
         };
         return Some(Place {
-            folder: folder.display().to_string(),
+            folder: written(&folder),
             drive: Some(root.is_some()),
         });
     }
@@ -99,9 +99,15 @@ pub(super) fn here(portable: &str, home: &Path, mac: bool) -> Option<Place> {
         return None;
     }
     Some(Place {
-        folder: home.join(format!("{to}{inner}")).display().to_string(),
+        folder: written(&home.join(format!("{to}{inner}"))),
         drive: None,
     })
+}
+
+/// `folder` as this system writes it: a shared path has `/`, Windows has `\`.
+fn written(folder: &Path) -> String {
+    let folder: PathBuf = folder.components().collect();
+    folder.display().to_string()
 }
 
 /// The drive `rest` (below the home folder) is on, and the folder in it.
@@ -245,7 +251,13 @@ mod tests {
     fn a_synced_drive_is_found_where_this_system_has_it() {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path();
-        let at = |p: &str| home.join(p).display().to_string();
+        let under = |home: &Path, p: &str| {
+            let folder = p
+                .split('/')
+                .fold(home.to_path_buf(), |at, name| at.join(name));
+            folder.display().to_string()
+        };
+        let at = |p: &str| under(home, p);
         assert_eq!(
             here(MAC_THESIS, home, false),
             Some(Place {
@@ -269,7 +281,7 @@ mod tests {
             here("$HOME/GoogleDrive/Thesis", mac.path(), true)
                 .unwrap()
                 .folder,
-            mac.path().join(mine).join("Thesis").display().to_string()
+            under(mac.path(), &format!("{mine}/Thesis"))
         );
         assert_eq!(
             here("$HOME/Movies/cuts", home, false).unwrap().folder,

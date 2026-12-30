@@ -89,9 +89,22 @@ pub(crate) struct PrepGate {
 }
 
 #[cfg(test)]
+tokio::task_local! {
+    /// The gate the current task's turn starts are held by. A task local, so
+    /// that no runtime carries a field only its tests use.
+    static PREP_GATE: Arc<PrepGate>;
+}
+
+#[cfg(test)]
 impl PrepGate {
-    pub(crate) async fn pass(gate: Option<&Arc<PrepGate>>) {
-        if let Some(gate) = gate {
+    /// Runs `start` with every turn it starts held at `gate`.
+    pub(crate) async fn hold<F: Future>(gate: Arc<PrepGate>, start: F) -> F::Output {
+        PREP_GATE.scope(gate, start).await
+    }
+
+    /// Waits at the gate the current task is held by, if any.
+    pub(crate) async fn pass() {
+        if let Ok(gate) = PREP_GATE.try_with(Arc::clone) {
             gate.reached.notify_one();
             gate.release.notified().await;
         }
@@ -493,7 +506,9 @@ pub(crate) mod test_support {
         let (thread, input) = thread_and_input(rt.as_ref()).await;
         let start = tokio::spawn({
             let (rt, thread) = (Arc::clone(&rt), thread.clone());
-            async move { rt.start_turn(&thread, input).await }
+            PrepGate::hold(Arc::clone(&gate), async move {
+                rt.start_turn(&thread, input).await
+            })
         });
         gate.reached.notified().await;
         // The Stop's first poll cancels the slot; only then is the turn let

@@ -576,9 +576,11 @@ async fn a_failed_turn_or_an_unproven_answer_is_a_failure_that_may_go_on() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn stop_is_cancelled_only_when_codex_confirmed_it() {
-    // SIGINT makes the CLI interrupt the Cloud turn, then exit 1.
+    // SIGINT makes the CLI interrupt the Cloud turn, then exit 1. Short
+    // sleeps in the foreground: whenever the signal lands, nothing is left
+    // that holds the output open.
     let confirmed =
-        "started $C; turn; trap 'kill $S; exit 1' INT; touch \"$D/up\"; sleep 30 & S=$!; wait $S";
+        "started $C; turn; trap 'exit 1' INT; touch \"$D/up\"; while :; do sleep 0.05; done";
     let b = bench(confirmed);
     let thread = b.thread().await;
     b.rt.start_turn(&thread, b.input("Do the work", TurnOrigin::UserPrompt))

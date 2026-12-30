@@ -162,8 +162,6 @@ pub struct MuseRuntime {
     /// steer restarts stay in the same folder.
     work_dirs: std::sync::Mutex<HashMap<ThreadId, PathBuf>>,
     efforts: crate::last_effort::LastEfforts,
-    #[cfg(test)]
-    prep_gate: Option<Arc<crate::slot::PrepGate>>,
 }
 
 impl MuseRuntime {
@@ -189,8 +187,6 @@ impl MuseRuntime {
             skills,
             work_dirs: std::sync::Mutex::new(HashMap::new()),
             efforts: Default::default(),
-            #[cfg(test)]
-            prep_gate: None,
         })
     }
 
@@ -273,7 +269,7 @@ impl MuseRuntime {
             .and_then(|m| m.get(&thread.thread_id).cloned())
             .unwrap_or_else(|| self.config.work_dir.clone());
         #[cfg(test)]
-        crate::slot::PrepGate::pass(self.prep_gate.as_ref()).await;
+        crate::slot::PrepGate::pass().await;
         let run_id = uuid::Uuid::new_v4().to_string();
         // A Stop while the turn prepared: the host is never launched.
         if claim.is_cancelled() {
@@ -1598,7 +1594,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (host, marker) = marker_host(dir.path());
         let recorder = Arc::new(Recorder::default());
-        let mut rt = MuseRuntime::new(
+        let rt = MuseRuntime::new(
             MuseConfig {
                 runtime_id: "muse-code".into(),
                 display_name: "Muse Code".into(),
@@ -1614,7 +1610,6 @@ mod tests {
         )
         .unwrap();
         let gate = Arc::new(crate::slot::PrepGate::default());
-        rt.prep_gate = Some(Arc::clone(&gate));
         stop_before_launch(Arc::new(rt), gate, recorder, &marker).await;
     }
 
