@@ -48,7 +48,7 @@ What is missing or different and known to be, for the whole app. A feature's own
 - **Formulas:** what Blood's `math.tex` does not know the app sets itself (`app/rich/math_parts.blood`). Of what the Rune app's
   engine knows, `\genfrac`, `{a \over b}`, `{n \choose k}`, `CD` diagrams, `\rule`, `\raisebox` and `\href` still stay as they were written, and so do about twenty rare signs the formulas' face has no glyph for.
   Chemistry (`\ce`) neither app draws.
-- **The mark of setup's current step** fades from one to the next where the Rune app's glides.
+- **Setup is another one** than the Rune app's: [onboarding.md](onboarding.md).
 - **The opening at launch** (`launch-*`) is Classic's and is not here; the garden opens with its own.
 
 ## macOS

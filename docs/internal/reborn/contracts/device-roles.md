@@ -70,8 +70,9 @@ An engine that knows nothing of roles has no `devices` in its map and no
    is not portable (no battery) becomes COO, exactly one portable becomes the
    shell, and the person is told in one line. It does so once, and only when
    that COO and every other computer hold `Full` links to each other
-   (`MapDevices.manages`). Otherwise Nova's pane asks, with the computers as
-   buttons. The computer a first choice is made at becomes the shell.
+   (`MapDevices.manages`). Otherwise the person says: on the last screen of setup
+   where a new computer just joined (the other one is picked, for she is there
+   already), else in Nova's pane, with the computers as buttons. The computer a first choice is made at becomes the shell.
 3. Later: Settings → Computers, "Nova runs on" and "You work from". A portable
    COO is allowed and says that Nova rests while it sleeps.
 
@@ -118,6 +119,20 @@ would be two Novas deciding on the same projects. Instead:
   settings.
 - One press, **Run Nova here**, moves the role (`term` + 1). The former COO
   hears of it from the first computer it reaches and stops.
+
+## Her model
+
+What Nova runs on is a setting of her own (`ironclaw_product_contracts::nova_model`), kept on the COO per person
+(`orch_meta`, no schema version). No profile's model and no default of ZLO's changes it, and it changes none of
+theirs. The app reads and sets it on the COO; agents through the setting `nova.model`.
+
+- Until one is chosen she runs where a thread of a bare profile would, and her first message makes that hers. A Nova
+  from before the setting keeps the one she ran on, fixed within a minute of the first start.
+- Her chat follows it before each message. When it cannot run (signed out, removed) something stands in; the choice
+  stays, and she is back on it as soon as it can.
+- Only runtimes that can hold her to ZLO's own tools are offered (`runs_host_tools_only`): Claude Code and ZLO's own
+  loop, on the ChatGPT plan or an API key.
+- It is no part of configuration sync. It goes with her chat (`ThreadMoveHeader.nova_model`).
 
 ## Moving Nova
 
