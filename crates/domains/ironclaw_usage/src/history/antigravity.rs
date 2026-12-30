@@ -770,8 +770,12 @@ fn is_concrete(model: &str) -> bool {
 /// The model a call is priced as: effort and routing variants share their
 /// base model's price.
 pub(super) fn rate_model(model: &str) -> String {
+    // `-b` and `-h` are variants only of Gemini models: elsewhere they are
+    // part of a name that has a price of its own (t3code #55235, #60029).
+    let gemini = ["-b", "-h"].iter().filter(|_| model.starts_with("gemini-"));
     let base = VARIANT_SUFFIXES
         .iter()
+        .chain(gemini)
         .filter_map(|s| model.strip_suffix(s))
         .min_by_key(|b| b.len())
         .unwrap_or(model);
