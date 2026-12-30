@@ -158,7 +158,7 @@ fn varint(bytes: &[u8], at: &mut usize) -> Option<u64> {
 
 /// The length-delimited fields of one protobuf message; varints and fixed
 /// values are skipped. `None` for a malformed message.
-fn fields(bytes: &[u8]) -> Option<Vec<(u64, &[u8])>> {
+pub(super) fn fields(bytes: &[u8]) -> Option<Vec<(u64, &[u8])>> {
     let mut out = Vec::new();
     let mut at = 0;
     while at < bytes.len() {
@@ -292,9 +292,9 @@ mod tests {
     /// table holding an oversized row beside the probe's reads ambiguous.
     #[tokio::test]
     async fn a_second_record_row_is_never_owned_even_when_oversized() {
-        let Some(sqlite) = sqlite::tool() else {
-            return; // no sqlite3 on this host
-        };
+        if sqlite::tool().is_none() {
+            return; // nothing on this host reads SQLite
+        }
         for (extra, owned) in [(None, true), (Some("zeroblob(1048577)"), false)] {
             let dir = tempfile::tempdir().unwrap();
             let profile = dir.path().join("profile");
@@ -316,14 +316,7 @@ mod tests {
                     "INSERT INTO trajectory_metadata_blob VALUES ({extra});"
                 ));
             }
-            assert!(
-                std::process::Command::new(&sqlite)
-                    .arg(conversations.join("s-1.db"))
-                    .arg(&sql)
-                    .status()
-                    .unwrap()
-                    .success()
-            );
+            sqlite::test_sql(&conversations.join("s-1.db"), &sql);
             assert_eq!(owned_by(&profile, "s-1", &cwd).await, owned, "{extra:?}");
         }
     }
