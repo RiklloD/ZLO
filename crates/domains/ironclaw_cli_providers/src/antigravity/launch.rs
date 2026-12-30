@@ -16,7 +16,7 @@ use tokio::process::Command;
 use super::AntigravityConfig;
 
 /// The `agy` release the native launch was checked against.
-pub const EXPECTED_CLI_VERSION: &str = "1.6.5";
+pub const EXPECTED_CLI_VERSION: &str = "1.6.6";
 
 /// The first `agy` release with an ACP server (`agy acp`); it also steers a
 /// running turn with the next `session/prompt`.
