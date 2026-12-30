@@ -357,6 +357,9 @@ fn names_normalise_and_variants_share_a_price() {
     assert_eq!(rate_model("gemini-3-flash-b"), "gemini-3.5-flash");
     assert_eq!(rate_model("gemini-3-flash"), "gemini-3-flash-preview");
     assert_eq!(rate_model("claude-opus-4-6"), "claude-opus-4-6");
+    assert_eq!(rate_model("gemini-4-neon-b"), "gemini-4-neon");
+    assert_eq!(rate_model("gemini-4-hydrogen-h"), "gemini-4-hydrogen");
+    assert_eq!(rate_model("glm-4.7-h"), "glm-4.7-h");
 }
 
 #[tokio::test]
