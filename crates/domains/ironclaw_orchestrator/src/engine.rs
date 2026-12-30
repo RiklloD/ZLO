@@ -1502,13 +1502,8 @@ impl TurnEventSink for Engine {
             // and never leaves an ended run "running".
             self.recover_first(thread_id).await;
             let settings = self.store.settings().await?;
-            let usage_armed = match outcome.usage_limit_resets_at {
-                Some(reset) if settings.resume_on_usage_limit => {
-                    self.arm_usage_limit(thread_id, reset, outcome.error.as_deref())
-                        .await?
-                }
-                _ => false,
-            };
+            let usage_armed =
+                settings.resume_on_usage_limit && self.arm_resume(thread_id, &outcome).await?;
             let mut restart_pending = false;
             if outcome.cut_by_restart && settings.continue_after_restart {
                 self.record_restart_intent(

@@ -6,14 +6,75 @@ use serde_json::{Value, json};
 use crate::engine::{Engine, Result};
 use crate::model::*;
 use crate::restart::{self, SkipReason};
-use crate::runtime::TurnOrigin;
+use crate::runtime::{TurnEndStatus, TurnOrigin, TurnOutcome};
 use crate::store::{Cols, LiveWork, TaskPatch, s};
 use crate::wake_backoff::WakePath;
 
 /// Accept reset times from one minute ago up to eight days ahead.
 const USAGE_RESET_WINDOW_MS: (i64, i64) = (60_000, 8 * 86_400_000);
 
+/// How long after a refused resume the next one goes out, when the provider
+/// names no later reset (T3 Code #33737). Then the person decides.
+const REFUSED_RESUME_WAITS_MS: [i64; 3] = [2 * 60_000, 5 * 60_000, 15 * 60_000];
+
 impl Engine {
+    /// The limit was reached (`outcome`): arm the thread's resume, at the
+    /// reset, or a little later when the resume itself was just refused:
+    /// providers let work through some minutes after the time they name.
+    pub(crate) async fn arm_resume(
+        &self,
+        thread: &ThreadId,
+        outcome: &TurnOutcome,
+    ) -> Result<bool> {
+        let error = outcome.error.as_deref();
+        if let Some(reset) = outcome.usage_limit_resets_at
+            && self.arm_usage_limit(thread, reset, error).await?
+        {
+            return Ok(true);
+        }
+        let limited = outcome.usage_limit_resets_at.is_some()
+            || error.is_some_and(|error| error.starts_with("usage_limit"));
+        if outcome.status != TurnEndStatus::Failed || !limited {
+            return Ok(false);
+        }
+        let now = now_ms();
+        let latest = self.store.recoveries_for(thread).await?.into_iter().next();
+        let Some(refused) = latest.filter(|r| {
+            r.kind == RecoveryKind::UsageLimit
+                && r.reset_at <= now
+                && matches!(r.status, RecoveryStatus::Fired | RecoveryStatus::Armed)
+        }) else {
+            return Ok(false);
+        };
+        // The person wrote since: this turn is theirs, not the resume.
+        let theirs = self
+            .store
+            .thread(thread)
+            .await?
+            .is_none_or(|t| t.last_user_at.unwrap_or(0) > refused.created_at);
+        let count = refused.detail["refused"].as_u64().unwrap_or(0);
+        let wait = usize::try_from(count)
+            .ok() // silent-ok: a count past any wait has no next one
+            .and_then(|count| REFUSED_RESUME_WAITS_MS.get(count));
+        let Some(wait) = wait.filter(|_| !theirs) else {
+            return Ok(false);
+        };
+        self.store
+            .insert_recovery(&RecoveryRecord {
+                id: RecoveryId::generate(),
+                thread_id: thread.clone(),
+                kind: RecoveryKind::UsageLimit,
+                reset_at: now + wait,
+                status: RecoveryStatus::Armed,
+                detail: json!({"error": error.map(|e| clip(e, 500)), "refused": count + 1}),
+                attempts: 0,
+                created_at: now,
+                fired_at: None,
+            })
+            .await?;
+        Ok(true)
+    }
+
     /// Arm (or re-arm, bounded) an automatic resume for a usage-limit
     /// failure. Returns whether a resume is armed.
     pub(crate) async fn arm_usage_limit(
