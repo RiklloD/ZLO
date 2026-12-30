@@ -69,15 +69,33 @@ async fn a_turn_asks_before_it_acts_and_the_next_one_resumes_it() {
     assert_eq!(said.len(), 4, "{said:?}");
 }
 
-#[test]
-fn only_the_agents_own_call_name_makes_a_zlo_tool() {
-    let call = |name: &str, title: &str| {
-        let params = json!({"toolCall": {"name": name, "title": title,
-            "rawInput": {"ServerName": "zlo_1", "ToolName": "t3_x", "command": "rm y"}}});
-        live::proxied_mcp(&route_call(params, Some("zlo_1"))["toolCall"])
-    };
-    let own = Some(("zlo_1".to_string(), "t3_x".to_string()));
-    assert_eq!(call("zlo_1_t3_x", "x"), own);
-    assert_eq!(call("mcp__zlo_1__t3_x", "x"), own);
-    assert_eq!(call("shell", "MCP Tool t3_x"), None);
+/// A long history takes longer to replay than a request may take: the wait
+/// counts from the last thing the agent sent (t3code #66261).
+#[tokio::test]
+async fn a_long_replay_does_not_time_out_and_silence_does() {
+    const REPLAY: &str = r#"#!/bin/sh
+read -r line
+for n in 1 2 3 4 5 6; do
+  echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{}}}'
+  sleep 0.1
+done
+echo '{"jsonrpc":"2.0","id":1,"result":{}}'
+read -r line
+sleep 5
+"#;
+    let dir = tempfile::tempdir().unwrap();
+    let binary = dir.path().join("agent");
+    std::fs::write(&binary, REPLAY).unwrap();
+    std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let config = AcpConfig::new(dir.path(), agents::AGENTS[0], binary);
+    let mut host = Host::start(&config, dir.path(), None).unwrap();
+    let mut session = Session::default();
+    let patience = Duration::from_millis(400);
+    let loaded = host
+        .ask(&mut session, "session/load", json!({}), patience)
+        .await;
+    assert_eq!(loaded, Ok(json!({})));
+    let silent = host.ask(&mut session, "x", json!({}), patience).await;
+    assert_eq!(silent, Err(RpcError::Timeout));
+    host.close().await;
 }

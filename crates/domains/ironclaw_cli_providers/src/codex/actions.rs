@@ -21,7 +21,7 @@ use tokio::sync::watch;
 
 use super::session;
 use super::{
-    COMMAND_TIMEOUT, Claim, CodexConfig, CodexRuntime, connect, open_session, saved_thread,
+    COMMAND_TIMEOUT, Claim, CodexConfig, CodexRuntime, OpenAs, connect, open_session, saved_thread,
     session_policy, spawn_app_server,
 };
 use crate::journal;
@@ -102,12 +102,20 @@ pub(super) async fn run_compaction(
         let deadline = tokio::time::sleep(COMPACT_TIMEOUT);
         tokio::pin!(deadline);
         // Compaction runs no commands: the sandbox it opens in never matters.
+        let open = OpenAs {
+            session,
+            cwd: &cwd,
+            model,
+            policy: session_policy(bridged, false),
+            mcp: None,
+            start_over: false,
+        };
         let opened = tokio::select! {
-            opened = open_session(&client, config, session, &cwd, model, session_policy(bridged, false), None) => opened,
+            opened = open_session(&client, config, &open) => opened,
             _ = cancelled.wait_for(|c| *c) => return Compacted::Cancelled,
         };
         let codex_thread = match opened {
-            Ok((id, _)) => id,
+            Ok(opened) => opened.id,
             Err(error) => return Compacted::Failed(error.label()),
         };
         let params = json!({"threadId": codex_thread});

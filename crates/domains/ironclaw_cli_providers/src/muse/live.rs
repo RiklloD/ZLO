@@ -8,6 +8,9 @@
 //! appends (`item/delta`); both update the item's text here, and only the
 //! part not shown yet becomes a step. A revision that rewrites shown text
 //! is not retracted (the durable reply replaces the live bubble).
+//!
+//! A call can start before its arguments are whole. Its row waits until they
+//! say what it is about, or something follows it.
 
 use std::collections::HashMap;
 
@@ -40,6 +43,12 @@ struct Item {
     /// How much of the rendered body / output is already shown.
     shown: usize,
     finished: bool,
+    /// The turn it belongs to.
+    turn: Option<String>,
+    /// A tool row not drawn yet: its name.
+    waiting: Option<String>,
+    /// A subagent that has no session of its own (yet).
+    unlaunched: bool,
 }
 
 impl Item {
@@ -73,6 +82,11 @@ pub(crate) struct MuseLive {
     /// one starts its own paragraph.
     text_item: Option<String>,
     thinking_item: Option<String>,
+    /// Tool rows not drawn yet, in order.
+    held: Vec<String>,
+    /// The row of a model request being retried, until the model speaks.
+    retry: Option<String>,
+    retries: usize,
 }
 
 impl MuseLive {
@@ -85,6 +99,8 @@ impl MuseLive {
                 self.item(&params["item"])
             }
             "item/delta" => self.delta(params),
+            "turn/retryScheduled" | "turn/modelRetryScheduled" if owned => self.retrying(params),
+            "turn/completed" => self.ended(s(params, "turnId")),
             _ => Vec::new(),
         }
     }
@@ -109,26 +125,43 @@ impl MuseLive {
             _ => Kind::Tool,
         };
         let mut steps = Vec::new();
-        let item = match self.items.get_mut(id) {
-            Some(item) => item,
-            None => {
-                if kind == Kind::Tool {
-                    let (name, subject) = tool_row(raw);
-                    steps.push(LiveStep::ToolStarted {
-                        call_id: id.to_string(),
-                        tool: name,
-                        subject,
-                    });
-                }
-                self.items.entry(id.to_string()).or_insert(Item {
+        if !self.items.contains_key(id) {
+            steps.extend(self.recovered());
+            // What was held came before this.
+            steps.extend(self.release());
+            if kind == Kind::Tool {
+                self.held.push(id.to_string());
+            }
+            self.items.insert(
+                id.to_string(),
+                Item {
                     kind,
                     text: String::new(),
                     parts: Vec::new(),
                     output: String::new(),
                     shown: 0,
                     finished: false,
-                })
+                    turn: s(raw, "turnId").map(str::to_string),
+                    waiting: (kind == Kind::Tool).then(|| tool_row(raw).0),
+                    unlaunched: kind_name == "subagent",
+                },
+            );
+        }
+        let Some(item) = self.items.get_mut(id) else {
+            return steps;
+        };
+        if s(raw, "childSessionId").is_some_and(|child| !child.is_empty()) {
+            item.unlaunched = false;
+        }
+        if item.waiting.is_some() {
+            let subject = tool_row(raw).1;
+            let has_more = status != "inProgress" || s(raw, "visibleOutput").is_some();
+            if subject.is_some() || has_more {
+                steps.extend(self.draw(id, subject));
             }
+        }
+        let Some(item) = self.items.get_mut(id) else {
+            return steps;
         };
         match kind {
             Kind::Message | Kind::Reasoning => {
@@ -147,6 +180,11 @@ impl MuseLive {
                 if let Some(output) = s(raw, "visibleOutput") {
                     item.output = output.to_string();
                 }
+                if item.output.is_empty()
+                    && let Some(reason) = s(raw, "failureReason")
+                {
+                    item.output = reason.to_string();
+                }
             }
         }
         steps.extend(self.flush(id));
@@ -164,6 +202,69 @@ impl MuseLive {
                 call_id: id.to_string(),
                 failed,
             });
+        }
+        steps
+    }
+
+    /// Draw the row of the held tool item `id`.
+    fn draw(&mut self, id: &str, subject: Option<String>) -> Option<LiveStep> {
+        self.held.retain(|held| held != id);
+        let tool = self.items.get_mut(id)?.waiting.take()?;
+        Some(LiveStep::ToolStarted {
+            call_id: id.to_string(),
+            tool,
+            subject,
+        })
+    }
+
+    /// Draw every held row as it stands.
+    fn release(&mut self) -> Vec<LiveStep> {
+        let held = std::mem::take(&mut self.held);
+        held.iter().filter_map(|id| self.draw(id, None)).collect()
+    }
+
+    /// The model's service refused a request and Muse tries again: one row
+    /// for the whole chain of tries (t3code #33151).
+    fn retrying(&mut self, params: &Value) -> Vec<LiveStep> {
+        if self.retry.is_some() {
+            return Vec::new();
+        }
+        self.retries += 1;
+        let id = format!("muse-retry-{}", self.retries);
+        self.retry = Some(id.clone());
+        // Muse's own reason can carry provider text; the status cannot.
+        let status = params.get("httpStatus").and_then(Value::as_u64);
+        let cause = status.map_or(String::new(), |status| format!(" (HTTP {status})"));
+        let mut steps = self.release();
+        steps.push(LiveStep::ToolStarted {
+            call_id: id,
+            tool: "retry".into(),
+            subject: Some(format!("Model request failed{cause}, trying again")),
+        });
+        steps
+    }
+
+    /// The model speaks again: Muse reports no end of a retry itself.
+    fn recovered(&mut self) -> Option<LiveStep> {
+        let call_id = self.retry.take()?;
+        Some(LiveStep::ToolFinished {
+            call_id,
+            failed: false,
+        })
+    }
+
+    /// Turn `turn` is over: a subagent of it that never launched failed,
+    /// and nothing will say so later (t3code #56799).
+    fn ended(&mut self, turn: Option<&str>) -> Vec<LiveStep> {
+        let mut steps = self.release();
+        for (id, item) in &mut self.items {
+            if item.unlaunched && !item.finished && item.turn.as_deref() == turn {
+                item.finished = true;
+                steps.push(LiveStep::ToolFinished {
+                    call_id: id.clone(),
+                    failed: true,
+                });
+            }
         }
         steps
     }
@@ -194,7 +295,9 @@ impl MuseLive {
             }
             _ => return Vec::new(),
         }
-        self.flush(id)
+        let mut steps: Vec<LiveStep> = self.draw(id, None).into_iter().collect();
+        steps.extend(self.flush(id));
+        steps
     }
 
     /// The unshown part of item `id` as one step.
@@ -225,9 +328,20 @@ impl MuseLive {
     }
 }
 
+/// The pages of a call that fetches several, without their queries.
+fn pages(args: &Value) -> Option<String> {
+    let urls: Vec<&str> = args["urls"]
+        .as_array()?
+        .iter()
+        .filter_map(Value::as_str)
+        .map(|url| url.split(['?', '#']).next().unwrap_or(url))
+        .collect();
+    (!urls.is_empty()).then(|| urls.join(", "))
+}
+
 /// A tool item's row name and subject: the command, the path, the query or
 /// URL, or a subagent's objective.
-fn tool_row(item: &Value) -> (String, Option<String>) {
+pub(super) fn tool_row(item: &Value) -> (String, Option<String>) {
     let args: Option<Value> = s(item, "args").and_then(|a| serde_json::from_str(a).ok()); // silent-ok: streamed model arguments may not be JSON yet
     let arg = |keys: &[&str]| {
         keys.iter()
@@ -256,6 +370,7 @@ fn tool_row(item: &Value) -> (String, Option<String>) {
                     "url",
                     "pattern",
                 ])
+                .or_else(|| args.as_ref().and_then(pages))
             });
             (name, subject)
         }
@@ -406,6 +521,77 @@ mod tests {
             json!({"tool": "write_todos"}),
         );
         assert!(live.push("item/completed", &todos, true).is_empty());
+    }
+
+    /// Arguments that arrive late name the row; pages fetched together are
+    /// all named; and what never ran does not look done.
+    #[test]
+    fn a_row_waits_for_what_its_call_is_about() {
+        let mut live = MuseLive::default();
+        let fetch = |args: &str| {
+            item(
+                "c1",
+                "toolCall",
+                "inProgress",
+                json!({"tool": "web_fetch", "args": args}),
+            )
+        };
+        assert!(
+            live.push("item/started", &fetch("{\"urls\":[\"ht"), true)
+                .is_empty()
+        );
+        let args = r#"{"urls":["https://a.ch/x?k=1","https://b.ch"]}"#;
+        let started = |id: &str, tool: &str, subject: Option<&str>| LiveStep::ToolStarted {
+            call_id: id.into(),
+            tool: tool.into(),
+            subject: subject.map(str::to_string),
+        };
+        assert_eq!(
+            live.push("item/updated", &fetch(args), true),
+            [started(
+                "c1",
+                "web_fetch",
+                Some("https://a.ch/x, https://b.ch")
+            )]
+        );
+        // Something follows a row that still says nothing: it is drawn first.
+        let vague = item("c2", "toolCall", "inProgress", json!({"tool": "list_dir"}));
+        assert!(live.push("item/started", &vague, true).is_empty());
+        let agent = item("a1", "subagent", "inProgress", json!({"objective": "Look"}));
+        assert_eq!(
+            live.push("item/started", &agent, true),
+            [
+                started("c2", "list_dir", None),
+                started("a1", "subagent", Some("Look"))
+            ]
+        );
+        let failed = |id: &str, failed: bool| LiveStep::ToolFinished {
+            call_id: id.into(),
+            failed,
+        };
+        let retry = json!({"turnId": "t1", "httpStatus": 529, "reason": "secret"});
+        let row = live.push("turn/modelRetryScheduled", &retry, true);
+        assert_eq!(
+            row,
+            [started(
+                "muse-retry-1",
+                "retry",
+                Some("Model request failed (HTTP 529), trying again")
+            )]
+        );
+        assert!(
+            live.push("turn/modelRetryScheduled", &retry, true)
+                .is_empty()
+        );
+        let reply = item("m1", "agentMessage", "inProgress", json!({}));
+        assert_eq!(
+            live.push("item/started", &reply, true),
+            [failed("muse-retry-1", false)]
+        );
+        assert_eq!(
+            live.push("turn/completed", &json!({"turnId": "t1"}), true),
+            [failed("a1", true)]
+        );
     }
 
     #[test]

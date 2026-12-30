@@ -11,6 +11,12 @@ use serde_json::{Value, json};
 
 use crate::attachments::{self, InlineMedia, MediaKind};
 
+/// The most media one prompt carries, before encoding. agy refuses a prompt
+/// with over 30 MiB of images and audio (t3code 5fe5051d1c), and a
+/// conversation whose media outgrow 24 MiB for good (34e6e0e058): a file
+/// past this stays a path the agent can read.
+const MAX_PROMPT_MEDIA: usize = 24 * 1024 * 1024;
+
 /// Which content blocks besides text the agent's prompts take.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct PromptMedia {
@@ -51,9 +57,15 @@ pub(crate) async fn blocks(root: Option<&Path>, media: PromptMedia, text: &str) 
     let Some(root) = root.filter(|_| media.any()) else {
         return Vec::new();
     };
+    let mut left = MAX_PROMPT_MEDIA;
     attachments::inline_media(root, text, |kind| media.takes(kind))
         .await
         .iter()
+        .filter(|file| {
+            let fits = left.checked_sub(file.base64.len() / 4 * 3);
+            left = fits.unwrap_or(left);
+            fits.is_some()
+        })
         .map(|file| block(media, file))
         .collect()
 }
@@ -148,6 +160,38 @@ mod tests {
             }
         );
         assert_eq!(PromptMedia::of(&json!({})), PromptMedia::default());
+    }
+
+    /// t3code 5fe5051d1c: a file past what agy takes in one prompt stays a
+    /// path; a smaller one after it still goes inline.
+    #[tokio::test]
+    async fn media_past_the_prompt_budget_stay_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("attachments");
+        std::fs::create_dir_all(&root).unwrap();
+        let mut text = String::new();
+        for (name, mib) in [("a.wav", 13), ("b.wav", 13), ("c.wav", 1)] {
+            let path = root.join(name);
+            let file = std::fs::File::create(&path).unwrap();
+            file.set_len(mib * 1024 * 1024).unwrap();
+            text.push_str(&format!(
+                "\n[Attached file \"{name}\" is saved at: {}]",
+                path.display()
+            ));
+        }
+        let media = PromptMedia {
+            embedded_context: true,
+            ..PromptMedia::default()
+        };
+        let sent = blocks(Some(&root), media, &text).await;
+        let uris: Vec<_> = sent
+            .iter()
+            .map(|b| b["resource"]["uri"].as_str().unwrap())
+            .collect();
+        assert!(
+            matches!(uris[..], [a, c] if a.ends_with("a.wav") && c.ends_with("c.wav")),
+            "{uris:?}"
+        );
     }
 
     #[tokio::test]

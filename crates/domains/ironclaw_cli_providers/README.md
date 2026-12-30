@@ -19,10 +19,35 @@ of `acp::agents::AGENTS` (program, arguments, how it is made to ask first), so
 another one is a row there and one in the app's `providers/catalog.blood`.
 Only agents that ask their client before they act belong in it: that request
 is the IronClaw approval. Messages sent mid-turn are queued. Checked live
-against OpenCode `2.6.7`; the others follow the ACP registry's launch commands
-and were not run (`live_smoke.rs`, `acp_agents_live`, runs what is installed).
+against OpenCode `2.6.7` (`tests/acp_agents.rs`, `opencode_live`); the others
+follow the ACP registry's launch commands and were not run (`live_smoke.rs`,
+`acp_agents_live`, runs what is installed). How a turn goes there:
 
-Codex (checked against codex-cli `0.166.0`, `codex::EXPECTED_CLI_VERSION`)
+- **Opening** (`open.rs`): the stored session is resumed. When the agent lost
+  it, a new one gets a recap; when the agent dies or hangs over it, that
+  happens in a new process. A sign-in, limit or network failure keeps the
+  session. A new session's id is saved once the agent works on the prompt, so
+  one that never got its recap is not resumed. A long replay does not time
+  out: the wait counts from the agent's last message.
+- **Tools:** an agent that takes no MCP servers opens without ZLO's, and is
+  told it has none of the T3 tools (`prompts/acp_no_tools.md`).
+- **Updates** (`updates.rs`): each call is kept whole across its updates, so
+  its row, its approval card and the history say what it runs or touches; a
+  non-zero exit code fails it. Only the call name the agent itself sets makes
+  a call one of ZLO's tools, never a title or an input.
+- **Questions** (`forms.rs`): with a bridge, `elicitation/create` forms are
+  question forms. One that cannot be shown whole is declined.
+- **Ends** (`failure.rs`): a failure is told by its kind (sign-in, limit with
+  its reset, credit, overload, network, too long, too old), never in the
+  agent's own words. A turn in which nothing moves, runs or waits for the
+  person for 30 minutes is ended. Stop withdraws open questions after
+  `session/cancel`. Kimi hides failures behind `end_turn`; its log is read.
+- **Compaction** (`compact.rs`): OpenCode, Copilot and Kimi, with their own
+  `/compact`, when the session lists it.
+- **OpenCode** reads the thread's own attachments without asking; its
+  scheduler and its own subagents are off.
+
+Codex (checked against codex-cli `0.180.0`, `codex::EXPECTED_CLI_VERSION`)
 also streams what its app-server reports while a turn runs: reply and
 reasoning-summary deltas (the thinking row), tool rows with a bounded,
 throttled, display-redacted tail of command output, and the turn's
@@ -41,6 +66,33 @@ app-server's process group and a report guard live in the turn's task, so a
 panicking or dropped turn task still frees the session, ends the server
 and is reported failed. Reverting a turn in Codex's session (`thread/revert`) is a
 follow-up: see the orchestrator README.
+
+What a Codex turn does with trouble (T3 Code's rules, `codex/failure.rs`,
+`tests/codex_troubles.rs`):
+
+- No capacity (`serverOverloaded`): the turn goes on by itself from Codex's
+  own history, with no input, up to five times (2 s, doubling to 30 s).
+  A message of the person's ends the wait; Stop ends the turn.
+- Codex says it reconnects (`willRetry`) and nothing follows for ten
+  minutes: the turn is interrupted and fails with the error it hit.
+- A failure is told in one redacted line. A 429 is the plan's limit only
+  when a window is full; a limit without a reset time asks
+  `account/rateLimits/read` for it, so the resume can be armed.
+- A saved thread Codex no longer has (`no rollout found`), or whose
+  encrypted history the model refuses: its pointer is kept as
+  `<session>.retired-<ms>` and a new thread starts with the session notes
+  and a recap of the journal.
+- An app-server that dies: exit status and the error line of its stderr.
+
+Every thread is opened with `tools.update_plan.enabled` (off by default in
+Codex 0.18x, and then there is no plan), a ten-second limit on the person's
+own MCP servers at the first prompt, and the person's
+`model_reasoning_summary`, else `auto`. A helper's turn names the default
+speed when the person's `config.toml` sets a fast one. A file approval shows
+the file and its change, taken from the patch's `item/started`; a request for
+more access (`item/permissions/requestApproval`) is granted for that turn
+only. A hook's warning and an MCP server that fails to start (once per
+thread) become rows of the transcript.
 
 - **Family / layer:** `domains` / `substrates` · **Package:** `ironclaw_cli_providers`
 - **Use this when:** you change how a CLI agent runs a turn: process spawn,
@@ -67,7 +119,14 @@ repeated on a blocked assistant frame (`api_error_params.rate_limit_info`,
 whose reset counts only while still ahead), or a limit-shaped error result
 becomes `usage_limit_resets_at`, and the error names the limit
 (`usage_limit: the Claude 5-hour limit is reached`; weekly, weekly Opus,
-weekly Sonnet, extra-usage). History reads the CLI's own session journal. The CLI child dies with the backend, so
+weekly Sonnet, extra-usage). A limit that only usage credits lift arms no
+later try, and a limit that extra usage carries on is none. Any other failure
+is told in Claude Code's own words (`claude/failure.rs`: one redacted line
+without paths, ids or response bodies). Stderr is only recognised (a launcher
+that is out of usage, a missing conversation, a partial install), never shown.
+A transcript without a conversation, left by a CLI that ended before it took
+its first prompt, is put aside and the session starts anew under its id.
+History reads the CLI's own session journal. The CLI child dies with the backend, so
 `reports_restart_cuts` stays off and the engine's live-work rows cover cuts.
 
 Wire types come from `claude-codes`, pinned to the checked CLI release
@@ -76,14 +135,22 @@ is logged at `debug`.
 
 `ZLO_CLAUDE_AUTOCOMPACT` (tokens, 100000 to 1000000) is passed as
 `--autocompact`: the CLI compacts at about that much context instead of its
-default. It does not change the model's window; out-of-range values are
+default, and the context meter measures against that point (or against
+`CLAUDE_CODE_AUTO_COMPACT_WINDOW`, `400k` and `1m` included) instead of the
+model's window, which the CLI keeps reporting. Out-of-range values are
 ignored. Idle compaction (below) is separate.
 
 ### Steering
 
 With the bridge, a message sent while a turn runs is written into its open
 stdin as a user message with `priority: "next"`: Claude reads it once the
-tool calls in flight finish, in the same turn. A call still waiting for
+tool calls in flight finish, in the same turn. While a shell command is one of
+them, the driver asks the CLI to move it to the background (`background_tasks`,
+up to five times, as the CLI refuses until it has listed the task), so Claude
+reads the message within seconds and the command runs on. (`priority: "now"`
+did neither on 2.1.358: it waited for the command and then dropped the request
+Claude was working on.) A delegated result reaches a running turn the same
+way. A call still waiting for
 approval is declined instead, the oldest one with the person's whole text
 as its PreToolUse deny reason (Claude hands it to the model as the call's
 result) and any others plainly; a question Claude asked is answered with
@@ -122,6 +189,9 @@ written (the prompt and every steer, by uuid) through the CLI's
   failed (a Stop stays cancelled) with an error that quotes each message
   and says it was not delivered.
 
+- a steer without a word from the CLI is looked up in the session journal,
+  which holds the messages Claude took mid-turn: one found there was read.
+
 A CLI without lifecycle frames or echoes keeps the old behaviour: stdin
 closes at the first result and every steer counts as read.
 
@@ -159,6 +229,25 @@ written and no answer came before the turn ended (kept with a notice, never
 requeued). Gate replies a steer answered carry a `bridge::Receipt`: the
 steer waits for them, and after its bound withdraws only replies the driver
 has not taken yet (they then go plain), so the words never arrive twice.
+
+### Background commands
+
+The process ends with the turn, and its background commands
+(`run_in_background`, Monitor, a command moved aside for a steer) with it. So
+once the result is in, the turn stays open while one runs, then until Claude
+has answered its end, which it does in a turn of its own (`claude/background.rs`
+follows `background_tasks_changed`, `task_notification` and the `origin` of
+each `result`). That answer joins the turn's text. A message sent meanwhile is
+a steer like any other, and a Stop keeps the answer already given. The wait
+ends after 10 minutes without a frame or new output, and after an hour in all;
+the turn's text then says that a command was stopped.
+`prompts/claude_background.md` tells Claude so.
+
+### Lines ahead of a tool call
+
+Models from 5.1 on write what they say ahead of a tool call as a second
+thinking block of the message. `claude/updates.rs` shows it as text, live and
+in the history.
 
 ### Task lists
 
@@ -291,7 +380,7 @@ through `TurnEventSink::turn_telemetry` and served by
 Runs Google's Antigravity agent over ACP: the native `agy` CLI's
 `agy acp` stdio server when the installed `agy` is 1.5 or later (found on
 `PATH`, then `~/.local/bin`; checked against `launch::EXPECTED_CLI_VERSION`,
-`1.5.23`), else the legacy one-file runtime (`agy_acp_server.par` beside
+`1.6.5`), else the legacy one-file runtime (`agy_acp_server.par` beside
 `localharness_external`, 1.3.0) where Hermes or T3 Code installed it
 (`~/.hermes/plugin-data/t3code/antigravity-acp`, then
 `~/.t3/tools/antigravity-acp`). The native launch is
@@ -312,9 +401,9 @@ is spoken directly over newline JSON-RPC (`src/rpc.rs`); the
   ambient cloud credentials and API keys never reach it, and `BROWSER` is
   `/usr/bin/true`: a missing sign-in fails the turn after `auth_timeout`
   instead of opening a browser. The user's global skills
-  (`~/.gemini/config/skills`, `~/.gemini/antigravity-cli/skills`) are
-  linked into the private profile; only a missing entry, an empty
-  placeholder folder or a link to exactly that target is replaced (a link
+  (`~/.gemini/config/skills`, `~/.gemini/antigravity-cli/skills`) and rules
+  (`~/.gemini/config/rules`, `AGENTS.md`, `GEMINI.md`) are linked into the
+  private profile; only a missing entry, an empty placeholder folder or a link to exactly that target is replaced (a link
   pointing elsewhere is the user's and stays), and nothing is changed when
   a folder on the way inside the profile is a symlink. Every folder ZLO
   creates in the profile is 0700, and ZLO's own profile and its `config`
@@ -348,7 +437,8 @@ is spoken directly over newline JSON-RPC (`src/rpc.rs`); the
   images as `image` blocks (`image`), audio as `audio` blocks (`audio`,
   1.5.27+) else embedded resources, video and PDFs as embedded resources
   (`embeddedContext`), on the first prompt and on steers
-  (`antigravity/media.rs`; 8 files, 20 MiB each, 32 MiB together).
+  (`antigravity/media.rs`; 8 files, 20 MiB each, 24 MiB together: agy
+  refuses more in one prompt, and for good once a conversation holds more).
 - **Turns:** one agent process per turn: `initialize`, `authenticate`,
   `session/new` on the first turn (the agent's session id is kept in
   `~/.ironclaw/antigravity/sessions/<key>`), then `session/resume`. The
@@ -374,7 +464,10 @@ is spoken directly over newline JSON-RPC (`src/rpc.rs`); the
   first and waits for that reply to be written. A requester that gives up
   waiting (10 s) withdraws its request under a ticket the drive loop must
   take before sending, so a steer reported refused (and queued) is never
-  also sent (`antigravity/steer.rs`). Once taken, the loop queues the
+  also sent (`antigravity/steer.rs`). A steer reads as read once the session
+  log shows agy took it and finished a model step after it, else when its
+  prompt is answered (`antigravity/steer_read.rs`); the end of a reply it
+  interrupted is not counted as its answer. Once taken, the loop queues the
   prompt with no I/O in between, under the session lock Stop also takes
   for its cancel (no prompt goes out after a cancel), and the requester
   waits for the frame's actual write: a closed stdin refuses it. The superseded
@@ -446,10 +539,22 @@ is spoken directly over newline JSON-RPC (`src/rpc.rs`); the
   is rejected with the provider's reason as feedback; the rest ask. A
   server agy loaded from the profile's settings cannot know the name, so
   one that borrows `ironclaw` (or any other name) always asks.
+  Since 1.5.26 agy hides a client's MCP tools behind `call_mcp_tool`; the
+  session names ZLO's server in `_meta.antigravity.eagerMcpServers`, so the
+  tools keep the names the note gives. Such a call is titled
+  `Run mcp_<server>_<tool>` and is read as the same route call
+  (`antigravity/mcp_call.rs`); a command with that title never is.
 - **Session log:** `agy`'s SQLite session log is read for upstream
   failures a clean `end_turn` or a silent prompt hides
-  (`antigravity/outcome.rs`, `sqlite.rs`).
-- **Not ported from T3 Code:** subscription usage windows (they need an
+  (`antigravity/outcome.rs`, `step_text.rs`), through `sqlite3` or, on a
+  Linux without it, `python3` (`sqlite.rs`). A dropped connection, a mid-turn
+  404 and an answer of only whitespace are asked for once more in the same
+  turn. Saved media the model can no longer be sent retire the session like
+  a lost signature. An agent that dies because the disk is full says so
+  (`disk_full.rs`, from agy's own log).
+- **Not ported from T3 Code:** the user's own MCP servers
+  (`~/.gemini/config/mcp_config.json`; the private profile keeps them out),
+  subscription usage windows (they need an
   HTTP call with the account's refresh token: `ironclaw_usage`'s job),
   detached subagent transcripts, managed downloads, and remote sign-in.
 
@@ -470,7 +575,11 @@ dependency: its facade has no `turn/interrupt`, `model/list` or
   `workflow`; subject from the command, path, query or objective) with its
   streamed `visibleOutput`, and `session/todoListChanged` as the thread's
   plan. Muse's own housekeeping calls (`write_todos`, `request_user_input`,
-  `workflow`) draw no row. The journal still keeps only prompt and answer.
+  `workflow`) draw no row. A row waits until the call's arguments say what
+  it is about, or something follows it; a refused model request that Muse
+  tries again is a `retry` row until the model speaks; a subagent that never
+  launched ends as failed. The journal names each call the same way.
+- **Pictures** attached to a message go along as `image` input parts.
 - **Steer:** `turn/steer` with `expectedTurnId` into the running turn
   (`steer_in_turn`), through the shared `SteerDoor` (see Steering above);
   a refused steer is queued by the engine, `SteerHow::Restart` restarts.
@@ -509,7 +618,7 @@ dependency: its facade has no `turn/interrupt`, `model/list` or
   paths and billing URLs): sign-in required; "does not exist or you lack
   access" (Muse lists models an account cannot use) names the model and
   asks for another; HTTP 402 / billing; otherwise `muse turn <terminal>
-  (<kind>)`.
+  (<kind>)`. A refused `session/start` or `turn/start` is told the same way.
 - **Limits:** a usage limit is `error.quota`, or a 429 whose text says
   quota or usage limit (credential proxies drop `quota`). It becomes a
   `usage_limit:` failure resuming at the latest future reset among
@@ -542,8 +651,7 @@ dependency: its facade has no `turn/interrupt`, `model/list` or
   session's approval mode like any other.
 - **Not ported:** update detection (t3code reads Meta's release channel
   over HTTP and drives the launcher's `MUSE_SYNC_UPDATE`; hosts here run
-  with `MUSE_NO_AUTO_UPDATE=1`), retry rows (`turn/retryScheduled`),
-  subagent child threads, and `view/gap` recovery (one host per turn).
+  with `MUSE_NO_AUTO_UPDATE=1`), subagent child threads, and `view/gap` recovery (one host per turn).
 
 ## Codex Cloud (`codex-cloud`)
 
@@ -661,7 +769,8 @@ terminal become ordinary threads on `claude-cli` / `codex` / `antigravity`, keye
 
 - **Claude Code** (`~/.claude/projects/<dir>/<session>.jsonl`,
   `claude/import.rs`): only id, folder, title (`ai-title`/`custom-title`/
-  `summary`, else the first prompt), times and a message count are read; the
+  `summary`, else the first request without what the CLI, an IDE or Claude
+  Desktop put around it, else the first command), times and a message count are read; the
   transcript stays the thread's history (`transcript::read`, now with each
   row's original time). `session_dir` resumes a session whose transcript
   lives in another project folder from the folder it recorded (`cwd`), so
@@ -685,7 +794,8 @@ terminal become ordinary threads on `claude-cli` / `codex` / `antigravity`, keye
   log's.
 - **Skipped:** native ids already on a thread, agy session ids a ZLO thread
   points at, Codex `originator: ironclaw`,
-  subagent sessions, sessions without a prompt, anything under `~/.ironclaw`.
+  subagent sessions, sessions without a prompt (or answered only by the
+  CLI's own error), anything under `~/.ironclaw`.
 - **Incremental and crash-safe:** the ledger keeps a checkpoint per file:
   the offset after the last complete line, the file's identity (device and
   inode) and a digest of the 4 KiB before the offset. The same file with the

@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use ironclaw_host_os::process;
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout};
 use tokio::sync::{mpsc, oneshot, watch};
 
@@ -71,6 +71,28 @@ type Outgoing = (String, Option<watch::Sender<Option<bool>>>);
 /// pipe for good and reports it ([`RpcClient::writer_failed`]), so the
 /// driver tears the turn down in bounded time.
 pub(crate) const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The longest message an agent may send. Past it the connection ends, as a
+/// line that never does would fill the memory.
+const MAX_MESSAGE_BYTES: usize = 128 * 1024 * 1024;
+
+/// The next line of `from` into `line`, without its end; `false` at the end
+/// of the stream. A line past `max` bytes is an error.
+async fn next_line<R: tokio::io::AsyncBufRead + Unpin>(
+    from: &mut R,
+    line: &mut Vec<u8>,
+    max: usize,
+) -> std::io::Result<bool> {
+    line.clear();
+    let limit = u64::try_from(max).unwrap_or(u64::MAX).saturating_add(1);
+    let read = (&mut *from).take(limit).read_until(b'\n', line).await?;
+    if line.last() == Some(&b'\n') {
+        line.pop();
+    } else if line.len() > max {
+        return Err(std::io::Error::other("message too long"));
+    }
+    Ok(read > 0)
+}
 
 /// Whether one frame reached the child's stdin (written and flushed).
 /// Cloneable: the requester and the turn's ledger can both follow it. It
@@ -178,11 +200,21 @@ impl RpcClient {
 
         let reader_pending = Arc::clone(&pending);
         tokio::spawn(async move {
-            let mut lines = BufReader::new(stdout).lines();
+            let mut stdout = BufReader::new(stdout);
+            let mut line = Vec::new();
             loop {
-                match lines.next_line().await {
-                    Ok(Some(line)) => route(&line, &reader_pending, &in_tx, name),
-                    Ok(None) => break,
+                // A line that is not UTF-8 (a wrapper's warning) costs only
+                // itself, never the connection.
+                match next_line(&mut stdout, &mut line, MAX_MESSAGE_BYTES).await {
+                    Ok(true) => {
+                        route(
+                            &String::from_utf8_lossy(&line),
+                            &reader_pending,
+                            &in_tx,
+                            name,
+                        );
+                    }
+                    Ok(false) => break,
                     Err(error) => {
                         tracing::debug!(%error, "{name}: stdout read failed");
                         break;
@@ -394,11 +426,7 @@ fn route(
             let result = match frame.get("error") {
                 Some(error) => Err(RpcError::Remote {
                     code: error.get("code").and_then(Value::as_i64).unwrap_or(0),
-                    message: error
-                        .get("message")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default()
-                        .to_string(),
+                    message: error_text(error),
                 }),
                 None => Ok(frame
                     .get_mut("result")
@@ -410,6 +438,24 @@ fn route(
         }
         (None, None) => tracing::debug!("{name}: frame without method or id"),
     }
+}
+
+/// A JSON-RPC error's message, with the cause ACP agents put beside a bare
+/// "Internal error" (`data.details`) and when a quota resets
+/// (`data.resetsAt`). Shown only
+/// redacted and in one line.
+fn error_text(error: &Value) -> String {
+    let word = |v: &Value| v.as_str().map(str::to_string);
+    let data = &error["data"];
+    [
+        word(&error["message"]),
+        word(&data["details"]),
+        word(&data["resetsAt"]).map(|at| format!("resets at {at}")),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>()
+    .join(": ")
 }
 
 /// How long Stop waits after SIGTERM before SIGKILL.
@@ -478,14 +524,14 @@ pub(crate) async fn end_tree(child: &mut Child, pgid: i32, grace: Duration) {
 
 /// Windows: none. A detached descendant is still in its ancestor's job.
 #[cfg(windows)]
-async fn descendant_groups(_root: i32) -> Vec<i32> {
+pub(crate) async fn descendant_groups(_root: i32) -> Vec<i32> {
     Vec::new()
 }
 
 /// The process groups of every descendant of `root`, other than its own.
 /// Empty when the process table cannot be read (traced).
 #[cfg(unix)]
-async fn descendant_groups(root: i32) -> Vec<i32> {
+pub(crate) async fn descendant_groups(root: i32) -> Vec<i32> {
     let listed = tokio::time::timeout(
         Duration::from_secs(2),
         tokio::process::Command::new("ps")
@@ -574,6 +620,35 @@ mod tests {
         let mut child = start(&mut command).expect("it is free again");
         assert!(child.wait().await.unwrap().success());
         closing.join().unwrap();
+    }
+
+    /// A line that is no JSON, or not even UTF-8, costs only itself; one that
+    /// never ends stops the reader (T3 Code #52479, #19733).
+    #[tokio::test]
+    async fn a_stray_line_is_skipped_and_an_endless_one_ends_the_stream() {
+        let mut child = tokio::process::Command::new("sh")
+            .args([
+                "-c",
+                r#"printf 'warning \377\376\n{"method":"hello","params":{"a":1}}\n'"#,
+            ])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let (stdin, stdout) = (child.stdin.take().unwrap(), child.stdout.take().unwrap());
+        let (_client, mut inbound) = RpcClient::start(stdin, stdout, "t");
+        let first = inbound.recv().await;
+        assert!(
+            matches!(&first, Some(Inbound::Notification { method, .. }) if method == "hello"),
+            "{first:?}"
+        );
+        assert!(inbound.recv().await.is_none());
+
+        let mut line = Vec::new();
+        let mut short = BufReader::new(&b"abcd\nabcde\n"[..]);
+        assert!(next_line(&mut short, &mut line, 4).await.unwrap());
+        assert_eq!(line, b"abcd");
+        assert!(next_line(&mut short, &mut line, 4).await.is_err());
     }
 
     /// Sol 8: a wait dropped unawaited (or given up) leaves no

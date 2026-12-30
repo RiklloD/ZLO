@@ -292,6 +292,63 @@ async fn usage_limit_parks_task_and_resumes_after_reset() {
     assert_eq!(t.usage.unwrap().input_tokens, 10);
 }
 
+/// The provider still refuses right after the reset it named: the resume is
+/// tried again after 2, 5 and 15 minutes, then the thread waits for the
+/// person. A message of theirs ends it at once.
+#[tokio::test]
+async fn a_resume_refused_after_the_reset_is_tried_again_a_few_times() {
+    let h = harness().await;
+    let store = h.engine.store();
+    store
+        .set_settings(&json!({"usage_limit_grace_ms": 0}))
+        .await
+        .unwrap();
+    let t = tid("t");
+    h.engine.ensure_thread(&t, &scope(), None).await.unwrap();
+    let limited = |resets_at| TurnOutcome {
+        usage_limit_resets_at: resets_at,
+        ..TurnOutcome::ended(
+            TurnEndStatus::Failed,
+            Some("usage_limit: the plan limit is reached".into()),
+        )
+    };
+    // A limit nobody named a reset for arms nothing.
+    finish(&h.engine, &t, limited(None)).await;
+    assert!(store.recoveries_for(&t).await.unwrap().is_empty());
+
+    finish(&h.engine, &t, limited(Some(now_ms()))).await;
+    for (n, minutes) in [2, 5, 15].into_iter().enumerate() {
+        h.engine.tick().await;
+        assert_eq!(h.rt.starts_on(&t).len(), n + 1);
+        // The next turn is refused too, its reset an hour gone by now.
+        finish(&h.engine, &t, limited(Some(now_ms() - 3_600_000))).await;
+        let armed = store
+            .armed_recovery(&t, RecoveryKind::UsageLimit)
+            .await
+            .unwrap()
+            .unwrap();
+        let wait = armed.reset_at - armed.created_at;
+        assert_eq!(wait, minutes * 60_000);
+        h.engine.tick().await;
+        assert_eq!(
+            h.rt.starts_on(&t).len(),
+            n + 1,
+            "not before the wait is over"
+        );
+        store
+            .exec(
+                "UPDATE orch_recoveries SET reset_at = ?1 WHERE id = ?2",
+                vec![now_ms().into(), armed.id.as_str().to_string().into()],
+            )
+            .await
+            .unwrap();
+    }
+    h.engine.tick().await;
+    finish(&h.engine, &t, limited(None)).await;
+    let armed = store.armed_recovery(&t, RecoveryKind::UsageLimit).await;
+    assert!(armed.unwrap().is_none(), "it stops after the third");
+}
+
 #[tokio::test]
 async fn fork_hands_off_context_and_merge_back_sends_the_delta() {
     let h = harness().await;

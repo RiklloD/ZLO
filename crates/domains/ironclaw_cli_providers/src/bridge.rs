@@ -1338,7 +1338,7 @@ impl CliBridge {
 /// The file a call of one of the common tools is about.
 fn file_of<'a>(tool_name: &str, input: &'a Value) -> Option<&'a str> {
     let field = match tool_name {
-        "Read" | "Write" | "Edit" | "MultiEdit" => "file_path",
+        "Read" | "Write" | "Edit" | "MultiEdit" | "apply_patch" => "file_path",
         "NotebookEdit" => "notebook_path",
         _ => return None,
     };

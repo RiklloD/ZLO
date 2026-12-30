@@ -58,6 +58,20 @@ pub(crate) async fn decide_tool_receipted(
     request: &PermissionRequest,
     claim: CallClaim,
 ) -> (ToolDecision, Receipt) {
+    let input = request.subject.clone().map_or(Value::Null, Value::String);
+    decide_input_receipted(bridge, thread, run_id, request, input, claim).await
+}
+
+/// [`decide_tool_receipted`] with the call's own `input` (the file and what
+/// changes in it), which the approval shows in place of the subject.
+pub(crate) async fn decide_input_receipted(
+    bridge: Option<&CliBridge>,
+    thread: &ThreadId,
+    run_id: &str,
+    request: &PermissionRequest,
+    input: Value,
+    claim: CallClaim,
+) -> (ToolDecision, Receipt) {
     let Some(bridge) = bridge else {
         tracing::debug!(
             runtime = %request.runtime,
@@ -69,7 +83,6 @@ pub(crate) async fn decide_tool_receipted(
             Receipt::none(),
         );
     };
-    let input = request.subject.clone().map_or(Value::Null, Value::String);
     bridge
         .decide_call_receipted(
             thread,

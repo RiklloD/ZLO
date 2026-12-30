@@ -92,9 +92,44 @@ fn injected(text: &str) -> bool {
 /// of it.
 fn request_text(text: &str) -> &str {
     const MARK: &str = "## My request for Codex:";
-    match text.split_once(MARK) {
-        Some((_, request)) => request.trim(),
-        None => text.trim(),
+    if let Some((_, request)) = text.split_once(MARK) {
+        return request.trim();
+    }
+    // Blocks Codex puts ahead of what the person typed (T3 Code's list).
+    const BLOCKS: [&str; 8] = [
+        "recommended_plugins",
+        "environment_context",
+        "user_instructions",
+        "INSTRUCTIONS",
+        "in-app-browser-context",
+        "external_codex_apps_open_page",
+        "image",
+        "user_action",
+    ];
+    let mut rest = text.trim();
+    'blocks: loop {
+        if rest.starts_with("# AGENTS.md instructions")
+            || rest.starts_with("Codex could not read the local image at ")
+        {
+            let Some((_, after)) = rest.split_once('\n') else {
+                return "";
+            };
+            rest = after.trim_start();
+            continue;
+        }
+        for tag in BLOCKS {
+            let open = rest
+                .strip_prefix('<')
+                .and_then(|r| r.strip_prefix(tag))
+                .filter(|r| r.starts_with(|c: char| c == '>' || c.is_whitespace()));
+            if let Some(open) = open
+                && let Some((_, after)) = open.split_once(&format!("</{tag}>"))
+            {
+                rest = after.trim_start();
+                continue 'blocks;
+            }
+        }
+        return rest;
     }
 }
 
@@ -201,8 +236,9 @@ impl Fold {
                 let hidden = injected(&text);
                 if !hidden {
                     self.out.last_user_at = at.or(self.out.last_user_at);
-                    if self.out.first_prompt.is_none() {
-                        self.out.first_prompt = Some(request_text(&text).to_string());
+                    let request = request_text(&text);
+                    if self.out.first_prompt.is_none() && !request.is_empty() {
+                        self.out.first_prompt = Some(request.to_string());
                     }
                 }
                 let mut m = journal::message(HistoryRole::User, text, Vec::new());
@@ -310,6 +346,30 @@ mod tests {
         r#"{"timestamp":"2026-10-01T10:00:07.000Z","type":"response_item","payload":{"type":"custom_tool_call","name":"apply_patch","input":"*** Begin Patch"}}"#,
         r#"{"timestamp":"2026-10-01T10:00:08.000Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"A snapshot test drifted; fixed."}]}}"#,
     ];
+
+    #[test]
+    fn a_title_starts_at_the_request() {
+        for (text, title) in [
+            (
+                "<environment_context>\n<cwd>/w</cwd>\n</environment_context>\n\nFix the login",
+                "Fix the login",
+            ),
+            (
+                "<image name=[Image #1]>\n</image>\n<user_action>\n<x/>\n</user_action>\nWhy?",
+                "Why?",
+            ),
+            (
+                "# In app browser:\n- x\n\n## My request for Codex:\nGo",
+                "Go",
+            ),
+            ("<image name=x></image>", ""),
+            // The person's own markup is their request.
+            ("<div> is not centred", "<div> is not centred"),
+            ("<images> tag broken", "<images> tag broken"),
+        ] {
+            assert_eq!(request_text(text), title);
+        }
+    }
 
     #[tokio::test]
     async fn a_rollout_folds_into_prompts_and_one_reply_per_turn() {

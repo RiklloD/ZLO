@@ -911,17 +911,7 @@ fn sqlite_tool() -> Option<PathBuf> {
 }
 
 fn sql(db: &Path, statements: &str) {
-    let tool = sqlite_tool().unwrap();
-    let out = std::process::Command::new(tool)
-        .arg(db)
-        .arg(statements)
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    crate::antigravity::sqlite::test_sql(db, statements);
 }
 
 /// An agy conversation log for `id`, run in `cwd`, holding `rows`.

@@ -3,9 +3,17 @@
 
 use std::time::Instant;
 
-use claude_codes::{ClaudeOutput, RateLimitInfo, RateLimitStatus, RateLimitWindow};
+use claude_codes::{ClaudeOutput, OverageStatus, RateLimitInfo, RateLimitStatus, RateLimitWindow};
 use ironclaw_orchestrator::runtime::{TurnEndStatus, TurnOutcome, TurnUsage};
 use ironclaw_orchestrator::telemetry::{TurnTelemetry, tokens_per_second};
+use serde_json::Value;
+
+use super::failure::{self, FailedStart};
+
+/// The CLI's own notices and errors arrive as replies of this "model".
+const SYNTHETIC_MODEL: &str = "<synthetic>";
+/// What a blocking Stop hook tells Claude opens with this.
+const STOP_HOOK_FEEDBACK: &str = "Stop hook feedback:";
 
 /// What one turn's frames add up to.
 #[derive(Debug, Default)]
@@ -33,6 +41,17 @@ pub(crate) struct TurnFold {
     /// The latest `unifiedWindows` reading (5-hour, weekly), as the CLI sent it.
     limit_windows: Option<serde_json::Value>,
     result: Option<ResultFold>,
+    /// The latest reply: its message, and its text so far.
+    reply: Option<(String, String)>,
+    /// Replies a Stop hook had Claude go on from; its `result` names only
+    /// the last one.
+    continued: Vec<String>,
+    /// The CLI compacts at this many tokens, short of the model's window.
+    compacts_at: Option<u64>,
+    /// How a CLI that never answered failed to start.
+    failed_start: Option<FailedStart>,
+    /// Background commands were still running when the turn stopped waiting.
+    left_running: bool,
 }
 
 #[derive(Debug)]
@@ -40,6 +59,12 @@ struct ResultFold {
     is_error: bool,
     subtype: String,
     text: Option<String>,
+    /// The CLI's own words about a failure (`errors`, else `result`).
+    reason: String,
+    api_status: Option<u16>,
+    /// It cannot be waited out: the model needs usage credits.
+    credits_required: bool,
+    conversation_missing: bool,
     /// Every non-empty reply of the turn, oldest first. A steer sent while
     /// the turn runs gets its own `result`; the answer to the original
     /// prompt (a delegated task's brief) must not be lost behind it.
@@ -49,13 +74,30 @@ struct ResultFold {
 }
 
 impl TurnFold {
+    /// The meter measures against `compacts_at`, when that is what fills up.
+    pub(crate) fn compacting_at(compacts_at: Option<u64>) -> Self {
+        Self {
+            compacts_at,
+            ..Self::default()
+        }
+    }
+
+    /// See [`failure::failed_start`].
+    pub(crate) fn failed_to_start(&mut self, how: Option<FailedStart>) {
+        self.failed_start = how;
+    }
+
+    pub(crate) fn left_commands_running(&mut self) {
+        self.left_running = true;
+    }
+
     pub(crate) fn push_line(&mut self, line: &str, now: Instant) {
         self.push_line_steered(line, now, false, false);
     }
 
     /// Fold one stream-json line, ignoring Claude's intermediate
     /// `aborted_streaming` / `aborted_tools` `result` emitted when a
-    /// `priority: "now"` steer interrupts in-flight work (matching T3 Code's
+    /// steer interrupts in-flight work (matching T3 Code's
     /// `isClaudeActiveSteeringAbortResult`).
     pub(crate) fn push_line_steered(
         &mut self,
@@ -76,14 +118,38 @@ impl TurnFold {
         {
             return;
         }
+        if line.contains(STOP_HOOK_FEEDBACK) {
+            self.stop_hook_continues(line);
+        }
         match ClaudeOutput::parse_json_tolerant(line) {
-            Ok(frame) => self.push(frame, now),
+            Ok(frame) => self.push(frame, line, now),
             Err(error) => tracing::debug!(%error, "claude cli: unparsed stream frame"),
         }
     }
 
-    fn push(&mut self, frame: ClaudeOutput, now: Instant) {
+    /// A blocking Stop hook makes Claude go on after its answer, which is
+    /// kept: the turn's `result` will hold only what Claude says next.
+    fn stop_hook_continues(&mut self, line: &str) {
+        // silent-ok: a line that is no JSON is reported by the caller
+        let Ok(frame) = serde_json::from_str::<Value>(line) else {
+            return;
+        };
+        let content = &frame["message"]["content"];
+        let said = content.as_str().or_else(|| content[0]["text"].as_str());
+        if frame["type"] == "user"
+            && frame["parent_tool_use_id"].is_null()
+            && frame["isSynthetic"] == true
+            && said.is_some_and(|text| text.starts_with(STOP_HOOK_FEEDBACK))
+            && let Some((_, answer)) = self.reply.take()
+        {
+            self.continued.push(answer);
+        }
+    }
+
+    fn push(&mut self, frame: ClaudeOutput, line: &str, now: Instant) {
         match frame {
+            // A forked skill's agent has a context and a model of its own.
+            ClaudeOutput::Assistant(msg) if msg.parent_tool_use_id.is_some() => {}
             ClaudeOutput::Assistant(msg) => {
                 // A refused call repeats its limit here on every retry; the
                 // CLI throttles the unchanged `rate_limit_event` (2.1.292+).
@@ -94,14 +160,15 @@ impl TurnFold {
                 {
                     self.refused_by(info, Some(now_secs()));
                 }
+                if msg.message.model == SYNTHETIC_MODEL {
+                    return;
+                }
                 self.model = Some(msg.message.model.clone());
-                if let Some(u) = msg.message.usage {
+                // silent-ok: the typed parse above took this very line
+                let raw: Value = serde_json::from_str(line).unwrap_or_default();
+                self.note_reply(&raw["message"]);
+                if self.note_prompt(&raw["message"]["usage"]) {
                     self.compacted = None;
-                    self.last_prompt = Some((
-                        u64::from(u.input_tokens),
-                        u64::from(u.cache_read_input_tokens),
-                        u64::from(u.cache_creation_input_tokens),
-                    ));
                 }
             }
             ClaudeOutput::System(sys) => {
@@ -109,7 +176,11 @@ impl TurnFold {
                     self.compacted = Some(boundary.compact_metadata.post_tokens);
                 }
             }
-            ClaudeOutput::StreamEvent(ev) => self.push_stream_event(&ev.event, now),
+            ClaudeOutput::StreamEvent(ev) => {
+                if ev.parent_tool_use_id.is_none() {
+                    self.push_stream_event(&ev.event, now);
+                }
+            }
             ClaudeOutput::RateLimitEvent(ev) => {
                 let info = ev.rate_limit_info;
                 if let Some(windows) = &info.unified_windows {
@@ -129,22 +200,43 @@ impl TurnFold {
                 let context_window = r.model_usage.as_ref().and_then(|m| {
                     self.model
                         .as_ref()
-                        .and_then(|name| m.get(name))
+                        .and_then(|name| {
+                            // A model on its long window is listed as `<id>[1m]`.
+                            m.get(name).or_else(|| m.get(&format!("{name}[1m]")))
+                        })
                         .map(|e| e.context_window)
                         .or_else(|| m.values().map(|e| e.context_window).max())
                         .filter(|w| *w > 0)
+                        .map(|w| self.compacts_at.map_or(w, |at| w.min(at)))
                 });
-                let mut replies = self.result.take().map(|f| f.replies).unwrap_or_default();
+                let earlier = self.result.take();
+                // Each `result` counts only its own part of the turn (a
+                // steer's, a background command's end).
+                let usage = add_usage(earlier.as_ref().and_then(|f| f.usage), usage);
+                let mut replies = earlier.map(|f| f.replies).unwrap_or_default();
+                replies.append(&mut self.continued);
+                self.reply = None;
                 if !r.is_error
                     && let Some(reply) =
                         r.result.as_deref().map(str::trim).filter(|t| !t.is_empty())
                 {
                     replies.push(reply.to_string());
                 }
+                let reason = if r.errors.is_empty() {
+                    r.result.clone().unwrap_or_default()
+                } else {
+                    r.errors.join("\n")
+                };
                 self.result = Some(ResultFold {
                     is_error: r.is_error,
                     subtype: format!("{:?}", r.subtype).to_lowercase(),
                     text: r.result.clone(),
+                    api_status: r.api_error_status,
+                    credits_required: r.api_error.as_deref()
+                        == Some("model_requires_usage_credits")
+                        || needs_credits(&reason),
+                    conversation_missing: reason.starts_with("No conversation found with session"),
+                    reason,
                     replies,
                     usage: usage.map(|u| TurnUsage {
                         context_window,
@@ -157,11 +249,44 @@ impl TurnFold {
         }
     }
 
+    /// Text of a reply comes in one frame per block.
+    fn note_reply(&mut self, message: &Value) {
+        let id = message["id"].as_str().unwrap_or_default();
+        for block in message["content"].as_array().into_iter().flatten() {
+            let Some(text) = block["text"].as_str().filter(|t| !t.trim().is_empty()) else {
+                continue;
+            };
+            match &mut self.reply {
+                Some((of, said)) if of == id => {
+                    said.push_str("\n\n");
+                    said.push_str(text.trim());
+                }
+                _ => self.reply = Some((id.to_string(), text.trim().to_string())),
+            }
+        }
+    }
+
+    /// The context a call read. Gateways send usage that is empty or comes
+    /// late: a frame without any says nothing about the context.
+    fn note_prompt(&mut self, usage: &Value) -> bool {
+        let prompt = prompt_tokens(usage);
+        self.last_prompt = prompt.or(self.last_prompt);
+        prompt.is_some()
+    }
+
     /// A rejected limit reading: the turn is limited until `resetsAt`. With
     /// `not_before` (a blocked call's record, which is never updated) a reset
     /// already past arms nothing.
     fn refused_by(&mut self, info: &RateLimitInfo, not_before: Option<u64>) {
-        if !matches!(info.status, RateLimitStatus::Rejected) {
+        // Extra usage carries the turn on, and a limit that only credits lift
+        // never resets.
+        let carried_on = matches!(info.overage_status, Some(OverageStatus::Allowed))
+            || info.is_using_overage == Some(true)
+            || info.overage_in_use == Some(true);
+        if !matches!(info.status, RateLimitStatus::Rejected)
+            || carried_on
+            || only_credits_lift(info)
+        {
             return;
         }
         self.rate_limited = true;
@@ -185,20 +310,13 @@ impl TurnFold {
                 if let Some(model) = msg.get("model").and_then(|m| m.as_str()) {
                     self.model = Some(model.to_string());
                 }
-                let u = &msg["usage"];
-                if u.is_object() {
-                    let n = |k: &str| u.get(k).and_then(|v| v.as_u64()).unwrap_or(0);
-                    self.last_prompt = Some((
-                        n("input_tokens"),
-                        n("cache_read_input_tokens"),
-                        n("cache_creation_input_tokens"),
-                    ));
-                }
+                self.note_prompt(&msg["usage"]);
             }
             Some("content_block_delta") => {
                 self.first_delta.get_or_insert(now);
             }
             Some("message_delta") => {
+                self.note_prompt(&event["usage"]);
                 if let Some(out) = event["usage"].get("output_tokens").and_then(|v| v.as_u64()) {
                     self.message_output = out;
                 }
@@ -247,8 +365,11 @@ impl TurnFold {
 
     /// The result is in and nothing more can be asked of the CLI: a Stop
     /// from here on only ends a slow exit, so the turn keeps its answer.
-    pub(crate) fn answered_before_stop(&mut self) {
-        self.answered = true;
+    ///
+    /// A turn that only waits for a background command has its answer too,
+    /// until another message is taken (`false`).
+    pub(crate) fn answered_before_stop(&mut self, answered: bool) {
+        self.answered = answered;
     }
 
     /// The turn's outcome once the process is gone.
@@ -257,38 +378,38 @@ impl TurnFold {
             return TurnOutcome::ended(TurnEndStatus::Cancelled, None);
         }
         let Some(result) = &self.result else {
-            let code = exit.map_or_else(|| "signal".to_string(), |c| c.to_string());
-            return TurnOutcome::ended(
-                TurnEndStatus::Failed,
-                Some(format!("claude cli exited without a result (exit {code})")),
-            );
+            return self.ended_without_result(exit);
         };
         if !result.is_error {
-            let text = if result.replies.len() > 1 {
+            let mut text = if result.replies.len() > 1 {
                 Some(result.replies.join("\n\n"))
             } else {
                 result.text.clone()
             };
+            if self.left_running {
+                text = Some(format!("{}\n\n{LEFT_RUNNING}", text.unwrap_or_default()));
+            }
             return TurnOutcome {
                 usage: result.usage,
                 ..TurnOutcome::completed(text)
             };
         }
-        let text = result.text.as_deref().unwrap_or_default();
+        let text = &result.reason;
         let resets_at = self
             .rate_limit_resets_at
             .or_else(|| legacy_limit_reset(text));
-        let limited = self.rate_limited || resets_at.is_some() || mentions_usage_limit(text);
-        // Raw CLI error text can carry paths or provider bodies; keep codes.
+        let limited = !result.credits_required
+            && (self.rate_limited || resets_at.is_some() || mentions_usage_limit(text));
         let error = if limited {
-            format!(
-                "usage_limit: the Claude {} limit is reached",
-                self.limit_window.unwrap_or("subscription")
-            )
+            self.limit_error()
         } else if mentions_sign_in(text) {
             SIGN_IN_REQUIRED.to_string()
+        } else if result.conversation_missing {
+            failure::CONVERSATION_MISSING.to_string()
+        } else if result.api_status == Some(OVERLOADED) {
+            "Claude is overloaded right now. Try again in a few minutes.".to_string()
         } else {
-            format!("claude cli error ({})", result.subtype)
+            failure::said(text).unwrap_or_else(|| format!("claude cli error ({})", result.subtype))
         };
         TurnOutcome {
             usage: result.usage,
@@ -296,6 +417,88 @@ impl TurnFold {
             ..TurnOutcome::ended(TurnEndStatus::Failed, Some(error))
         }
     }
+
+    fn limit_error(&self) -> String {
+        format!(
+            "usage_limit: the Claude {} limit is reached",
+            self.limit_window.unwrap_or("subscription")
+        )
+    }
+
+    fn ended_without_result(&self, exit: Option<i32>) -> TurnOutcome {
+        let (error, resets_at) = match &self.failed_start {
+            Some(FailedStart::OverQuota(resets_at)) => (self.limit_error(), *resets_at),
+            Some(FailedStart::Because(reason)) => ((*reason).to_string(), None),
+            None => {
+                let code = exit.map_or_else(|| "signal".to_string(), |c| c.to_string());
+                let error = format!("claude cli exited without a result (exit {code})");
+                (error, None)
+            }
+        };
+        TurnOutcome {
+            usage_limit_resets_at: resets_at,
+            ..TurnOutcome::ended(TurnEndStatus::Failed, Some(error))
+        }
+    }
+}
+
+/// The API's status for "too many people at once".
+const OVERLOADED: u16 = 529;
+
+/// Ends the answer of a turn that stopped background commands.
+const LEFT_RUNNING: &str =
+    "(A background command was still running when this turn ended, so it was stopped.)";
+
+/// `(fresh, read, write)` prompt tokens of `usage`; `None` when it has none.
+/// After an advisor's call the totals count the same context twice, so the
+/// model's own last pass counts.
+fn prompt_tokens(usage: &Value) -> Option<(u64, u64, u64)> {
+    let passes = usage["iterations"].as_array();
+    let own = passes.and_then(|p| p.iter().rfind(|pass| pass["type"] == "message"));
+    let usage = own.unwrap_or(usage);
+    let count = |key: &str| usage[key].as_u64().unwrap_or(0);
+    let tokens = (
+        count("input_tokens"),
+        count("cache_read_input_tokens"),
+        count("cache_creation_input_tokens"),
+    );
+    (tokens != (0, 0, 0)).then_some(tokens)
+}
+
+fn add_usage(earlier: Option<TurnUsage>, more: Option<TurnUsage>) -> Option<TurnUsage> {
+    let (Some(a), Some(b)) = (earlier, more) else {
+        return earlier.or(more);
+    };
+    Some(TurnUsage {
+        input_tokens: a.input_tokens.saturating_add(b.input_tokens),
+        output_tokens: a.output_tokens.saturating_add(b.output_tokens),
+        cache_read_tokens: a.cache_read_tokens.saturating_add(b.cache_read_tokens),
+        cache_creation_tokens: a
+            .cache_creation_tokens
+            .saturating_add(b.cache_creation_tokens),
+        context_window: b.context_window,
+    })
+}
+
+/// The extra-usage "limit" of an account that has none to use: no reset
+/// lifts it, so waiting for one would be for nothing.
+fn only_credits_lift(info: &RateLimitInfo) -> bool {
+    let reason = info
+        .overage_disabled_reason
+        .as_ref()
+        .and_then(|r| serde_json::to_value(r).ok()); // silent-ok: an unreadable reason is none
+    let reason = reason.as_ref().and_then(Value::as_str).unwrap_or_default();
+    matches!(info.rate_limit_type, Some(RateLimitWindow::Overage))
+        && (matches!(reason, "overage_not_provisioned" | "no_limits_configured")
+            || reason.ends_with("_disabled")
+            || reason.ends_with("_zero_credit_limit"))
+}
+
+/// The API refuses the call until the account has usage credits.
+fn needs_credits(reason: &str) -> bool {
+    let lower = reason.to_ascii_lowercase();
+    lower.contains("usage credits required for 1m context")
+        || lower.contains("usage credits are required for long context")
 }
 
 fn now_secs() -> u64 {
@@ -513,7 +716,7 @@ mod tests {
         );
     }
 
-    /// A `priority: "now"` steer interrupts streaming/tools with an intermediate
+    /// A steer can interrupt streaming/tools with an intermediate
     /// `aborted_streaming` or `aborted_tools` result. When steered and not
     /// user-cancelled, `TurnFold` ignores that intermediate abort so the turn
     /// stays open and completes cleanly with the steer's final result.
@@ -552,5 +755,62 @@ mod tests {
                 TurnEndStatus::Cancelled
             );
         }
+    }
+
+    /// The meter follows the main model's own calls: not the CLI's notices,
+    /// a forked skill's agent, an advisor's double count or a gateway's
+    /// empty usage. It measures against the point the CLI compacts at.
+    #[test]
+    fn the_context_meter_follows_the_main_model() {
+        let t = Instant::now();
+        let mut fold = TurnFold::compacting_at(Some(150_000));
+        fold.push_line(BIG_CALL, t);
+        for (from, to) in [
+            (r#""claude-haiku-5-5""#, r#""<synthetic>""#),
+            (
+                r#""session_id":"s""#,
+                r#""session_id":"s","parent_tool_use_id":"tu""#,
+            ),
+            ("170000", "0"),
+        ] {
+            let line = BIG_CALL.replace("\"input_tokens\":10", "\"input_tokens\":0");
+            fold.push_line(&line.replace(from, to), t);
+        }
+        fold.push_line(
+            r#"{"type":"stream_event","event":{"type":"message_delta","usage":{"input_tokens":20,"cache_read_input_tokens":340000,"output_tokens":9,"iterations":[{"type":"message","input_tokens":5,"cache_read_input_tokens":90000},{"type":"advisor_message","input_tokens":90000}]}},"session_id":"s","uuid":"u"}"#,
+            t,
+        );
+        fold.push_line(RESULT, t);
+        let seen = fold.telemetry("claude-cli").expect("telemetry");
+        assert_eq!(seen.model.as_deref(), Some("claude-haiku-5-5"));
+        assert_eq!(
+            (seen.context_used, seen.context_max),
+            (Some(90_005), Some(150_000))
+        );
+
+        // Every part of the turn counts towards what it used.
+        fold.push_line(RESULT, t);
+        let usage = fold.outcome(false, Some(0)).usage.expect("usage");
+        assert_eq!((usage.output_tokens, usage.input_tokens), (1_800, 20));
+    }
+
+    /// A Stop hook that makes Claude go on does not take its answer away.
+    #[test]
+    fn an_answer_before_a_stop_hook_is_kept() {
+        let t = Instant::now();
+        let mut fold = TurnFold::default();
+        fold.push_line(BIG_CALL, t);
+        fold.push_line(
+            r#"{"type":"user","isSynthetic":true,"message":{"role":"user","content":"Stop hook feedback:\n[lint]: run it"},"parent_tool_use_id":null,"session_id":"s","uuid":"h"}"#,
+            t,
+        );
+        fold.push_line(
+            &RESULT.replace(r#""result":"""#, r#""result":"Lint is clean.""#),
+            t,
+        );
+        assert_eq!(
+            fold.outcome(false, Some(0)).final_text.as_deref(),
+            Some("summary\n\nLint is clean.")
+        );
     }
 }

@@ -97,6 +97,15 @@ pub(super) fn bounded_prefix(text: &str, max: usize) -> (&str, bool) {
     (&text[..end], true)
 }
 
+/// What a row says its call is about: redacted, paths told from the turn's
+/// folder, bounded.
+fn shown_subject(here: &super::here::Here, subject: &str) -> String {
+    super::truncate_chars(
+        &ironclaw_safety::sanitize_display_text(&here.told(subject)),
+        super::TOOL_SUBJECT_MAX_CHARS,
+    )
+}
+
 impl CliBridge {
     /// A tool call the CLI reported itself (not through an approval):
     /// its row shows under the segment that led to it. A call the person
@@ -146,11 +155,22 @@ impl CliBridge {
             let Some(turn) = live.get_mut(thread).filter(|t| t.run_id == run_id) else {
                 return;
             };
-            if turn
+            if let Some((_, row)) = turn
                 .tools
-                .iter()
-                .any(|(id, _)| id.as_deref() == Some(call_id))
+                .iter_mut()
+                .find(|(id, _)| id.as_deref() == Some(call_id))
             {
+                // Told again: a call that started without saying what about
+                // (a web search) names it now.
+                let about = subject.filter(|s| !s.trim().is_empty());
+                if row.subject.as_deref().is_none_or(|s| s.trim().is_empty())
+                    && let Some(about) = about
+                {
+                    row.subject = Some(shown_subject(&turn.here, about));
+                    let row = row.clone();
+                    drop(live);
+                    self.emit_tools(thread, vec![row]);
+                }
                 return;
             }
             if let Some((id, _)) = turn.tools.iter_mut().find(|(id, t)| {
@@ -163,12 +183,7 @@ impl CliBridge {
                 invocation: uuid::Uuid::new_v4().to_string(),
                 run_id: run_id.to_string(),
                 tool_name: tool_name.to_string(),
-                subject: subject.map(|s| {
-                    super::truncate_chars(
-                        &ironclaw_safety::sanitize_display_text(&turn.here.told(s)),
-                        super::TOOL_SUBJECT_MAX_CHARS,
-                    )
-                }),
+                subject: subject.map(|s| shown_subject(&turn.here, s)),
                 state: ToolState::Running,
                 after_segment: None,
             };

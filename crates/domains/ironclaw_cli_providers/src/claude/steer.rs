@@ -23,13 +23,23 @@
 //! life: an unacknowledged steer is bounded by [`ACK_TIMEOUT`] from the
 //! result, and an acknowledged one by [`IDLE_TIMEOUT`] of silence with no
 //! tool call or hook answer in flight. Then input closes and every steer it
-//! never started is reported unread.
+//! never started is reported unread. Background work holds it too, with
+//! bounds of its own (`background.rs`).
+//!
+//! A steer goes in with `priority: "next"`: Claude reads it as soon as the
+//! calls in flight have returned. So that it need not wait for a long
+//! command, the driver has the CLI move that command to the background
+//! (`background_tasks`), where it runs on and Claude hears of its end.
+//! (`priority: "now"` waited for the command on 2.1.358 and then dropped the
+//! request Claude was working on.)
 
 use std::collections::HashSet;
 use std::time::Duration;
 
 use ironclaw_orchestrator::runtime::{SteerReadState, UnreadSteer};
 use serde_json::Value;
+
+use super::background::Background;
 
 /// After the turn's result, how long a written steer may go unacknowledged
 /// (no lifecycle frame at all) before stdin closes anyway. The CLI queues a
@@ -74,8 +84,8 @@ struct Steer {
     stage: Stage,
 }
 
-/// An intermediate `result` Claude emits when a `priority: "now"` steer
-/// interrupts in-flight streaming or tool execution (matches T3 Code's
+/// An intermediate `result` of a CLI that lets a steer interrupt in-flight
+/// streaming or tool execution (matches T3 Code's
 /// `isClaudeActiveSteeringAbortResult`). This aborts the interrupted step so
 /// Claude can immediately process the steer; it is not the turn's final
 /// outcome and must not close stdin.
@@ -99,8 +109,8 @@ pub(super) struct SteerLedger {
     tracked: bool,
     /// A result has arrived.
     settled: bool,
-    /// Input was closed on open steers: stop waiting for them.
-    abandoned: bool,
+    /// What runs beside the reply, and Claude's answers to its end.
+    pub(super) background: Background,
     /// Read and drop reports not handed to the engine yet, in order.
     events: Vec<(String, SteerReadState)>,
 }
@@ -162,6 +172,7 @@ impl SteerLedger {
 
     /// Fold one output frame in.
     pub(super) fn observe(&mut self, frame: &Value) {
+        self.background.observe(frame, self.settled);
         if let Some(uuids) = frame.get("user_message_uuids").and_then(Value::as_array) {
             self.tracked = true;
             for uuid in uuids.iter().filter_map(Value::as_str) {
@@ -198,7 +209,7 @@ impl SteerLedger {
                         self.open.remove(uuid);
                     }
                 }
-                // A `priority: "now"` steer aborts in-flight streaming/tools
+                // A steer can abort in-flight streaming/tools
                 // with an intermediate `aborted_streaming` / `aborted_tools`
                 // result before Claude starts the steer. Keep stdin open and
                 // wait for the steer's own result.
@@ -239,31 +250,67 @@ impl SteerLedger {
         }
     }
 
-    /// Whether stdin may close now: a result is in and nothing is open (or
-    /// the CLI does not say, as before).
-    pub(super) fn may_close(&self) -> bool {
+    /// Every command written has its answer (or the CLI does not say, as
+    /// before): a Stop from here on keeps it.
+    pub(super) fn answered(&self) -> bool {
         self.settled && (!self.tracked || self.open.is_empty())
+    }
+
+    /// Whether stdin may close now: all is answered, nothing runs in the
+    /// background and Claude owes no answer to something that did.
+    pub(super) fn may_close(&self) -> bool {
+        self.answered() && !self.background.runs() && !self.background.wakes()
     }
 
     /// A result is in and only steers the CLI never acknowledged keep stdin
     /// open: the read loop bounds that wait with [`ACK_TIMEOUT`].
     pub(super) fn waiting_for_ack(&self) -> bool {
-        !self.abandoned
-            && self.settled
+        self.settled
             && self.tracked
             && !self.open.is_empty()
             && self.open.iter().all(|u| !self.acked.contains(u))
     }
 
-    /// A result is in and commands the CLI acknowledged are still open: the
-    /// read loop bounds that wait by [`IDLE_TIMEOUT`] of silence.
+    /// A result is in, and commands the CLI acknowledged are still open or
+    /// it is to answer the end of a background command: the read loop bounds
+    /// that wait by [`IDLE_TIMEOUT`] of silence.
     pub(super) fn held_open(&self) -> bool {
-        !self.abandoned && self.settled && self.tracked && !self.open.is_empty()
+        self.settled && ((self.tracked && !self.open.is_empty()) || self.background.wakes())
     }
 
-    /// Input closed without them; they stay unread.
+    /// All is answered, but something still runs in the background.
+    pub(super) fn waiting_for_background(&self) -> bool {
+        self.answered() && self.background.runs() && !self.background.wakes()
+    }
+
+    /// Stop waiting for what is open; the steers among it stay unread.
     pub(super) fn abandon(&mut self) {
-        self.abandoned = true;
+        self.open.clear();
+        self.background.forget_wakes();
+    }
+
+    /// Commands to move to the background now: Claude reads a waiting steer
+    /// once the calls it waits on have returned.
+    pub(super) fn commands_in_the_way(&self) -> Vec<String> {
+        if self.steers.iter().any(|s| s.stage == Stage::Written) {
+            self.background.movable()
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// Steers written without a word about them so far.
+    pub(super) fn unproven(&self) -> Vec<String> {
+        self.steers
+            .iter()
+            .filter(|s| s.stage == Stage::Written)
+            .map(|s| s.held.uuid.clone())
+            .collect()
+    }
+
+    /// The session journal holds this steer: Claude read it.
+    pub(super) fn found_in_journal(&mut self, uuid: &str) {
+        self.read(uuid);
     }
 
     /// Settle the turn's steers from evidence, in the order they were
@@ -400,7 +447,7 @@ mod tests {
         assert!(!l.may_close());
         assert!(l.waiting_for_ack());
         l.abandon();
-        assert!(!l.waiting_for_ack(), "given up once");
+        assert!(l.may_close() && !l.waiting_for_ack(), "given up once");
         // Written, never a word: unconfirmed, not replayed.
         assert!(texts(&l).is_empty());
         assert_eq!(unconfirmed(&l), vec!["late".to_string()]);
@@ -422,7 +469,7 @@ mod tests {
         assert!(!l.waiting_for_ack(), "b was acknowledged");
         assert!(l.held_open());
         l.abandon();
-        assert!(!l.held_open(), "given up once");
+        assert!(l.may_close() && !l.held_open(), "given up once");
         assert!(texts(&l).is_empty());
         assert_eq!(
             unconfirmed(&l),
@@ -515,7 +562,7 @@ mod tests {
         assert!(texts(&l).is_empty());
     }
 
-    /// A `priority: "now"` steer interrupts in-flight streaming or tool calls
+    /// A steer that interrupts in-flight streaming or tool calls does so
     /// with an intermediate `aborted_streaming` / `aborted_tools` result:
     /// stdin must stay open so Claude can process the steer and emit its final
     /// result.

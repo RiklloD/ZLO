@@ -254,14 +254,14 @@ async fn probe_models(
     let (client, inbound) = RpcClient::start(stdin, stdout, "antigravity");
     let mut probe_session = None;
     let asked = async {
-        client
+        let init = client
             .request("initialize", initialize_params(), INIT_TIMEOUT)
             .await?;
         let attempt = now_ms();
         let authed = client
             .request(
                 "authenticate",
-                json!({"methodId": config.auth_method}),
+                json!({"methodId": launch::auth_method(&init, &config.auth_method)}),
                 config.auth_timeout,
             )
             .await;
@@ -394,16 +394,13 @@ mod tests {
         let blob =
             super::super::ownership::test_blob(&[&format!("file://{}", cwd.display())], Some(id));
         let hex: String = blob.iter().map(|b| format!("{b:02X}")).collect();
-        let ok = std::process::Command::new(super::super::sqlite::tool().unwrap())
-            .arg(path)
-            .arg(format!(
+        super::super::sqlite::test_sql(
+            path,
+            &format!(
                 "CREATE TABLE trajectory_metadata_blob (data blob); \
                  INSERT INTO trajectory_metadata_blob VALUES (X'{hex}');"
-            ))
-            .status()
-            .unwrap()
-            .success();
-        assert!(ok);
+            ),
+        );
     }
 
     /// Only the probe's own session goes: one whose record names the

@@ -10,6 +10,7 @@ use serde_json::Value;
 
 use ironclaw_orchestrator::model::now_ms;
 
+use super::step_text::details;
 use crate::journal;
 use crate::rpc::RpcError;
 
@@ -37,6 +38,19 @@ pub(crate) const INVALID_THINKING_SIGNATURE: [&str; 2] = [
     "Invalid `signature` in `thinking` block",
 ];
 
+/// Where the reply a steer interrupted ends. agy can finish it before it
+/// takes the steer up; the steer's answer is what comes after its closing
+/// `usage_update` (t3code e389f8cbcc).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum Cut {
+    #[default]
+    None,
+    /// The earlier reply is still being written.
+    AtUsage,
+    /// It ended: text that follows is the steer's answer.
+    AtText,
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct PromptFold {
     /// Assistant text after the last tool call: the turn's answer.
@@ -47,6 +61,14 @@ pub(crate) struct PromptFold {
     steps: Vec<journal::Step>,
     /// Calls that came inside `answer`'s open code: they follow it.
     held: Vec<(String, i64)>,
+    /// The answer a prompt settled with while work it started still ran,
+    /// once later tool calls moved it out of `answer`.
+    kept: Option<String>,
+    keep: bool,
+    /// The model step ended (a `usage_update`) and nothing came since.
+    closed: bool,
+    /// A steer came while a reply was being written.
+    cut: Cut,
     first_chunk: Option<Instant>,
     last_chunk: Option<Instant>,
     /// Latest ACP `usage_update`: tokens in context, window size.
@@ -60,12 +82,22 @@ impl PromptFold {
         match update.get("sessionUpdate").and_then(Value::as_str) {
             Some("agent_message_chunk") => {
                 if let Some(text) = update["content"].get("text").and_then(Value::as_str) {
+                    self.closed = false;
+                    if self.cut == Cut::AtText {
+                        self.cut = Cut::None;
+                        let at = self.answer_at.take().unwrap_or_else(now_ms);
+                        self.steps
+                            .push(journal::Step::Said(std::mem::take(&mut self.answer), at));
+                    }
                     self.answer_at.get_or_insert_with(now_ms);
                     self.answer.push_str(text);
                     self.mark_chunk(now);
                 }
             }
-            Some("agent_thought_chunk") => self.mark_chunk(now),
+            Some("agent_thought_chunk") => {
+                self.closed = false;
+                self.mark_chunk(now);
+            }
             Some("tool_call") => {
                 let title = ["name", "kind", "title"]
                     .iter()
@@ -90,6 +122,10 @@ impl PromptFold {
                     self.held.push((call, at));
                 } else {
                     let said = self.answer_at.take().unwrap_or(at);
+                    self.cut = Cut::None;
+                    if std::mem::take(&mut self.keep) {
+                        self.kept = Some(self.answer_text()).filter(|t| !t.is_empty());
+                    }
                     self.steps
                         .push(journal::Step::Said(std::mem::take(&mut self.answer), said));
                     self.steps.extend(
@@ -101,6 +137,14 @@ impl PromptFold {
                 }
             }
             Some("usage_update") => {
+                self.closed = true;
+                if self.cut == Cut::AtUsage {
+                    self.cut = if self.answer.trim().is_empty() {
+                        Cut::None
+                    } else {
+                        Cut::AtText
+                    };
+                }
                 let n = |k: &str| update.get(k).and_then(Value::as_u64);
                 if let (Some(used), Some(size)) = (n("used"), n("size")) {
                     self.context = Some((used, size));
@@ -135,10 +179,22 @@ impl PromptFold {
         journal::entries(steps)
     }
 
+    /// [`Self::take_partial`] for a steer: the model step it lands in may
+    /// still finish its own reply first.
+    pub(crate) fn steered(&mut self) -> Vec<ironclaw_orchestrator::runtime::HistoryMessage> {
+        let entries = self.take_partial();
+        if !self.closed {
+            self.cut = Cut::AtUsage;
+        }
+        entries
+    }
+
     /// What the agent said and ran before a steer, as transcript entries;
     /// the answer starts over under the steer.
     pub(crate) fn take_partial(&mut self) -> Vec<ironclaw_orchestrator::runtime::HistoryMessage> {
         let entries = self.entries();
+        self.cut = Cut::None;
+        (self.kept, self.keep) = (None, false);
         self.answer.clear();
         self.answer_at = None;
         self.steps.clear();
@@ -152,6 +208,24 @@ impl PromptFold {
                 .steps
                 .iter()
                 .any(|step| matches!(step, journal::Step::Ran(..)))
+    }
+
+    /// The prompt settled with work still running: its answer stays part of
+    /// the turn's even if that work goes on with tools (t3code 354d6cf6b6).
+    pub(crate) fn keep_answer(&mut self) {
+        self.keep = self.kept.is_none();
+    }
+
+    /// The turn's answer. A closing note about background work does not
+    /// stand in for a longer answer given before it.
+    pub(crate) fn final_text(&self) -> String {
+        let last = self.answer_text();
+        match &self.kept {
+            Some(kept) if kept.len() > last.len() => {
+                format!("{kept}\n\n{last}").trim_end().to_string()
+            }
+            _ => last,
+        }
     }
 
     /// The answer without the marker a native `/goal` run ends with.
@@ -236,7 +310,7 @@ impl PromptFold {
                 match result.get("stopReason").and_then(Value::as_str) {
                     Some("end_turn") => TurnOutcome {
                         usage,
-                        ..TurnOutcome::completed(Some(self.answer_text()))
+                        ..TurnOutcome::completed(Some(self.final_text()))
                     },
                     Some("cancelled") => TurnOutcome::ended(TurnEndStatus::Cancelled, None),
                     // The agent maps only a quota-exhausted model stop here.
@@ -330,28 +404,19 @@ pub(crate) fn reset_at(text: &str, now: i64) -> Option<i64> {
     if let Some(at) = reset_stamp(text) {
         return Some(at);
     }
-    let delay = reset_field(text, "quotaResetDelay:")
-        .or_else(|| reset_field(text, "retryDelay:"))
+    let delay = details(text, "quotaResetDelay")
+        .next()
+        .or_else(|| details(text, "retryDelay").next())
         .or_else(|| resets_in(text))?;
     go_duration_ms(delay)
         .filter(|ms| *ms > 0.0)
         .map(|ms| now.saturating_add(ms.round() as i64))
 }
 
-/// The value after `key`, up to the next delimiter.
-fn reset_field<'a>(text: &'a str, key: &str) -> Option<&'a str> {
-    let start = text.find(key)? + key.len();
-    let rest = &text[start..];
-    let end = rest
-        .find(|c: char| c.is_whitespace() || matches!(c, ']' | ',' | '"' | '}'))
-        .unwrap_or(rest.len());
-    Some(&rest[..end])
-}
-
 /// The provider's own `quotaResetTimeStamp` (RFC 3339), which needs no
 /// anchor: a failure read long after it happened keeps only this.
 pub(crate) fn reset_stamp(text: &str) -> Option<i64> {
-    let stamp = reset_field(text, "quotaResetTimeStamp:")?;
+    let stamp = details(text, "quotaResetTimeStamp").next()?;
     chrono::DateTime::parse_from_rfc3339(stamp)
         .ok() // silent-ok: an unparsable stamp falls back to the delay
         .map(|at| at.timestamp_millis())
@@ -651,6 +716,57 @@ mod tests {
 
     /// t3code #44638: a tool call inside open code does not cut the
     /// answer there; a call after the code closes still does.
+    /// t3code e389f8cbcc: the end of the reply a steer interrupted is not
+    /// the steer's answer; without a later reply it is.
+    #[test]
+    fn a_steers_answer_starts_after_the_reply_it_interrupted() {
+        let text =
+            |t: &str| json!({"sessionUpdate": "agent_message_chunk", "content": {"text": t}});
+        let usage = json!({"sessionUpdate": "usage_update", "used": 1, "size": 9});
+        let run = |updates: &[Value]| {
+            let mut fold = PromptFold::default();
+            fold.push_update(&text("Roses are "), Instant::now());
+            assert_eq!(fold.steered().len(), 1);
+            for update in updates {
+                fold.push_update(update, Instant::now());
+            }
+            (fold.final_text(), fold.entries().len())
+        };
+        let (red, banana) = (text("red."), text("BANANA"));
+        assert_eq!(
+            run(&[red.clone(), usage.clone(), banana.clone(), usage.clone()]),
+            ("BANANA".into(), 2)
+        );
+        // agy stopped the earlier reply at once, or answered in one reply.
+        assert_eq!(run(&[usage.clone(), banana.clone()]), ("BANANA".into(), 1));
+        assert_eq!(run(&[red, banana, usage]), ("red.BANANA".into(), 1));
+    }
+
+    /// t3code 354d6cf6b6: a short note after background work does not
+    /// replace the answer given before it; a longer one does.
+    #[test]
+    fn an_answer_outlives_the_note_on_its_background_work() {
+        let text =
+            |t: &str| json!({"sessionUpdate": "agent_message_chunk", "content": {"text": t}});
+        for (note, answer) in [
+            ("Done.", "The long report.\n\nDone."),
+            (
+                "The build passed, here is all of it.",
+                "The build passed, here is all of it.",
+            ),
+        ] {
+            let mut fold = PromptFold::default();
+            fold.push_update(&text("The long report."), Instant::now());
+            fold.keep_answer();
+            fold.push_update(
+                &json!({"sessionUpdate": "tool_call", "kind": "read"}),
+                Instant::now(),
+            );
+            fold.push_update(&text(note), Instant::now());
+            assert_eq!(fold.final_text(), answer);
+        }
+    }
+
     #[test]
     fn a_tool_call_inside_open_code_keeps_the_answer_whole() {
         let mut fold = PromptFold::default();

@@ -32,6 +32,34 @@ use crate::codex::{cwd_file_in, thread_file_in, transcript_in};
 /// Codex's `originator` for sessions this app started (its `clientInfo`).
 const OWN_ORIGINATOR: &str = "ironclaw";
 
+/// Where Codex keeps the names of its threads, one line per naming.
+const NAMES_FILE: &str = "session_index.jsonl";
+/// Only the newest part of a very long one is read.
+const NAMES_MAX_BYTES: u64 = 1 << 20;
+
+/// Codex's name for each thread that has one; the newest wins. No file, or
+/// an unreadable one, names nothing.
+async fn thread_names(index: &Path) -> HashMap<String, String> {
+    let read = async {
+        let mut file = tokio::fs::File::open(index).await?;
+        let from = file.metadata().await?.len().saturating_sub(NAMES_MAX_BYTES);
+        file.seek(std::io::SeekFrom::Start(from)).await?;
+        let mut bytes = Vec::new();
+        file.take(NAMES_MAX_BYTES).read_to_end(&mut bytes).await?;
+        std::io::Result::Ok(bytes)
+    };
+    let bytes = read.await.unwrap_or_default(); // silent-ok: the first prompt then titles the thread
+    String::from_utf8_lossy(&bytes)
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok()) // silent-ok: a torn line names nothing
+        .filter_map(|named| {
+            let name = named["thread_name"].as_str()?.trim();
+            (!name.is_empty())
+                .then(|| Some((named["id"].as_str()?.to_string(), name.to_string())))?
+        })
+        .collect()
+}
+
 /// Which folded messages a batch still has to write.
 pub(super) enum Dedupe {
     /// Same file, same generation: those after the highest source offset
@@ -286,8 +314,11 @@ impl SessionImporter {
             crate::workspace::record(&cwd_file_in(state, session), cwd).await?;
         }
         self.step(Step::Workspace)?;
+        let index = self.paths.codex_sessions.with_file_name(NAMES_FILE);
+        let names = pass.codex_names.get_or_init(|| thread_names(&index)).await;
+        let id = scan.id.as_ref().unwrap_or(session);
         let facts = SessionFacts {
-            title: scan.first_prompt.clone(),
+            title: names.get(id).cloned().or_else(|| scan.first_prompt.clone()),
             created: scan.started_at,
             last: scan.last_at,
             last_user: scan.last_user_at,
