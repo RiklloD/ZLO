@@ -635,17 +635,25 @@ async fn a_landed_thread_is_new_in_the_garden_and_the_garden_hears_of_it() {
     let told = surface.mission_hints.revision();
     part(0, false).await.unwrap();
     assert_eq!(surface.mission_hints.revision(), told, "half of it is here");
-    let landed = part(1, true).await.unwrap();
+    // Looked into while the rest was still on its way: what then lands is new.
+    let half = part(1, false).await.unwrap();
+    let id = half["thread_id"].as_str().unwrap().to_string();
+    let thread = ThreadId::new(id.clone()).unwrap();
+    let owner = ProfileOwner::from(&scope);
+    let store = f.engine.store();
+    let at = now_ms();
+    store
+        .inbox_mark(&owner, &thread, InboxAction::Visit, None, at)
+        .await
+        .unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    part(1, true).await.unwrap();
     assert_eq!(surface.mission_hints.revision(), told + 1);
-    let id = landed["thread_id"].as_str().unwrap().to_string();
     let there = project(id.clone()).await.expect("in the garden");
     assert_eq!(there["title"], "Cheap flats");
     assert_eq!(there["state"], "complete_unread", "{there}");
 
     // Opened once, it is read like any other.
-    let thread = ThreadId::new(id.clone()).unwrap();
-    let owner = ProfileOwner::from(&scope);
-    let store = f.engine.store();
     let at = now_ms() + 1;
     store
         .inbox_mark(&owner, &thread, InboxAction::Visit, None, at)

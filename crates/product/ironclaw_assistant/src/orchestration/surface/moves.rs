@@ -810,14 +810,18 @@ impl OrchestratedProductSurface {
             _ => {
                 let req: ThreadMoveDoneRequest = decode(input)?;
                 let thread_id = req.thread_id.clone();
-                let value = answer(self.move_done(req, scope).await)?;
+                let left = self.move_done(req, scope).await;
+                let gone = left.is_ok();
+                let value = answer(left)?;
                 self.inbox_hints
                     .notify_caller(caller, Some(thread_id.clone()));
-                self.mission_hints.notify_caller(
-                    caller,
-                    MissionHintKind::Structure,
-                    Some(thread_id),
-                );
+                if gone {
+                    self.mission_hints.notify_caller(
+                        caller,
+                        MissionHintKind::Structure,
+                        Some(thread_id),
+                    );
+                }
                 Ok(value)
             }
         }

@@ -252,10 +252,11 @@ impl Store {
         Ok(row.is_some())
     }
 
+    /// Every part landed: it arrived now, not when an earlier send began it.
     pub async fn complete_arrival(&self, thread: &ThreadId) -> Result<()> {
         self.exec(
-            "UPDATE orch_thread_arrivals SET complete = 1 WHERE thread_id = ?1",
-            vec![s(thread.as_str())],
+            "UPDATE orch_thread_arrivals SET complete = 1, created_at = ?2 WHERE thread_id = ?1",
+            vec![s(thread.as_str()), Value::Integer(now_ms())],
         )
         .await?;
         Ok(())

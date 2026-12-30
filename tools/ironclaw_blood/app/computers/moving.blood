@@ -123,7 +123,7 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
                     zlo.inbox.on(mut s, .Refresh)
                     zlo.computers.peers.refresh(mut s)
                     // The garden of both, too: an older engine does not say that a thread came or went.
-                    for key in [from, to] {
+                    for key in [from.clone(), to.clone()] {
                         let who = if key == s.computers.focus.key { "" } else { key.clone() }
                         if zlo.mission.live.answering(s).contains(who) { zlo.mission.live.schedule(mut s, who) }
                     }
