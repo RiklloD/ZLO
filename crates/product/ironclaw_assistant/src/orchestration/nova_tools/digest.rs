@@ -68,13 +68,18 @@ pub(super) async fn briefing(
         unattended,
     };
     match garden.look().await {
-        Ok(computers) => Some(page(&Page {
-            computers: &computers,
-            profile: None,
-            now: now_ms(),
-            unattended,
-            limit: TURN_BYTES,
-        })),
+        Ok(computers) => {
+            let (owed, acts) = garden.owes(&computers).await;
+            Some(page(&Page {
+                computers: &computers,
+                profile: None,
+                owed: &owed,
+                now: now_ms(),
+                unattended,
+                acts,
+                limit: TURN_BYTES,
+            }))
+        }
         Err(refusal) => {
             // Nova can still read it with her tool, and will say why not.
             tracing::debug!(why = %refusal.message, "Nova's turn runs without the state of things");
@@ -148,8 +153,12 @@ pub(super) struct Page<'a> {
     pub computers: &'a [Computer],
     /// Only this profile.
     pub profile: Option<&'a str>,
+    /// What Nova owes the person, a line each.
+    pub owed: &'a [String],
     pub now: Millis,
     pub unattended: bool,
+    /// ZLO just woke her for something of `owed`: she may do it.
+    pub acts: bool,
     pub limit: usize,
 }
 
@@ -216,10 +225,16 @@ impl Page<'_> {
              your tools; after @, the computer it is on.\n",
         );
         if self.unattended {
-            out.push_str(
-                "This message was NOT written by the person. Look, show and propose; nothing else \
-                 will work.\n",
-            );
+            out.push_str(match self.acts {
+                true => {
+                    "This message was NOT written by the person: ZLO woke you for what you owe \
+                     them. Do that, and nothing beyond it.\n"
+                }
+                false => {
+                    "This message was NOT written by the person. Look, show and propose; nothing \
+                     else will work.\n"
+                }
+            });
         }
         self.write_computers(&mut out);
         self.write_looked_at(&mut out);
@@ -254,6 +269,12 @@ impl Page<'_> {
         section(&mut out, "WAITS FOR THE PERSON, longest first", parts.waits);
         if asked {
             out.push_str(ANSWERED);
+        }
+        if !self.owed.is_empty() {
+            out.push_str("\nYOU OWE THE PERSON (ZLO wakes you when it is due)\n");
+            for one in self.owed.iter().take(rows.max(4)) {
+                out.push_str(&format!("- {one}\n"));
+            }
         }
         self.write_ahead(&mut out, &near, rows.max(6));
         section(&mut out, "BROKE, newest first", parts.broke);
@@ -661,7 +682,10 @@ impl Page<'_> {
             text.push_str(&format!(": {}", line(verb, chars)));
         }
         if is_hers(project) {
-            text.push_str(". You look after it until it is finished");
+            text.push_str(match project.nova.as_ref().is_some_and(|c| c.left) {
+                true => ". Finished and checked: it waits in line to be merged and pushed",
+                false => ". You look after it until it is finished",
+            });
         }
         // Of its own work; what its tasks are at is counted below.
         if let Some(plan) = &project.plan {

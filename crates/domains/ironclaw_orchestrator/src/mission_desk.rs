@@ -40,6 +40,10 @@ pub trait MissionDesk: Send + Sync {
     /// See how things are on the linked computers and remember it, so one
     /// that goes away is still known as it last was.
     async fn look_around(&self) {}
+
+    /// See whether something Nova owes the person is due, and wake her for
+    /// it (`crate::promises`).
+    async fn keep_promises(&self) {}
 }
 
 /// How often the linked computers are looked at with nobody asking.
@@ -53,6 +57,13 @@ impl Engine {
             reason = "first call wins by contract; a later wiring is ignored"
         )]
         let _ = self.mission_desk.set(desk);
+    }
+
+    /// [`MissionDesk::keep_promises`].
+    pub async fn keep_novas_promises(&self) {
+        if let Some(desk) = self.mission_desk.get() {
+            desk.keep_promises().await;
+        }
     }
 
     /// [`MissionDesk::look_around`], from time to time and beside the tick.

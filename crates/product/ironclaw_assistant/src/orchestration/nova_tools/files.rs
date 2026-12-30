@@ -20,12 +20,15 @@ use serde::Deserialize;
 use serde_json::json;
 
 use super::garden::{Garden, Refusal};
+use super::promises::FROM_ZLO;
 use crate::orchestration::cli_attachments::{safe_segment, saved_files};
 use crate::reborn_services::{ATTACHMENT_READ_COMMAND, TIMELINE_VIEW};
 use crate::scoped_fs::project_filesystem_reader::mime_for_path;
 
 /// Messages read back to find what the person sent.
 const LOOK_BACK: u64 = 40;
+/// Characters of the person's words kept beside what Nova makes of them.
+const WORDS_MAX: usize = 2_000;
 /// What a linked computer takes in one request, before base64 (its tool route
 /// holds 12 MiB).
 const LINK_BYTES: u64 = 8 * 1024 * 1024;
@@ -278,6 +281,31 @@ impl Garden<'_> {
     pub(super) async fn question(&self) -> Result<String, Refusal> {
         let (_, messages) = self.said_to_nova().await?;
         asked(messages)
+    }
+
+    /// [`Self::question`], to be kept beside what she makes of it. `None` when
+    /// ZLO woke her, or it cannot be read.
+    pub(super) async fn their_words(&self) -> Option<String> {
+        if self.unattended {
+            return None;
+        }
+        let messages = match self.said_to_nova().await {
+            Ok((_, messages)) => messages,
+            Err(refusal) => {
+                tracing::debug!(why = %refusal.message, "the person's own words not kept");
+                return None;
+            }
+        };
+        let since = messages.iter().rposition(|m| m.kind == "assistant");
+        let said: Vec<&str> = messages[since.map_or(0, |at| at + 1)..]
+            .iter()
+            .filter(|m| m.kind == "user")
+            .filter_map(|m| m.content.as_deref())
+            .map(|text| strip_context(text).unwrap_or(text).trim())
+            .filter(|text| !text.is_empty() && !text.starts_with(FROM_ZLO))
+            .collect();
+        let said: String = said.join("\n\n").chars().take(WORDS_MAX).collect();
+        (!said.is_empty()).then_some(said)
     }
 
     /// One file as a message carries it, and its size where it was read.

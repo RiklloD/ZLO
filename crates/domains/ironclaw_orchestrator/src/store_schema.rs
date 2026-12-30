@@ -29,7 +29,9 @@ use crate::store::{Result, SCHEMA, Store, s};
 /// `script_failures`), their runs (`orch_script_runs`) and what they keep
 /// (`orch_script_state`).
 /// 11: the projects Nova looks after (`orch_care`, `orch_care_steps`).
-pub(crate) const CURRENT_SCHEMA_VERSION: i64 = 11;
+/// 12: what Nova owes the person (`orch_promises`), what she passed on
+/// (`orch_nova_words`), finished work in line (`orch_care.state` ready).
+pub(crate) const CURRENT_SCHEMA_VERSION: i64 = 12;
 
 const SCHEMA_VERSION_KEY: &str = "schema_version";
 
@@ -111,6 +113,7 @@ impl Store {
                 crate::rules::RULES_SCHEMA,
                 crate::scripts::SCRIPTS_SCHEMA,
                 crate::care::CARE_SCHEMA,
+                crate::promises::PROMISES_SCHEMA,
             ] {
                 conn.execute_batch(schema).await?;
             }

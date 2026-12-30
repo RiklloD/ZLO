@@ -72,6 +72,7 @@ pub mod placement;
 pub mod profile_reach;
 pub mod profile_runtime;
 pub mod profiles;
+pub mod promises;
 mod recovery;
 mod repo;
 #[cfg(test)]

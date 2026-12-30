@@ -1568,6 +1568,7 @@ impl TurnEventSink for Engine {
         match result {
             Ok(Some((thread, _))) if completed => {
                 if let Some(asked) = asked {
+                    let asked = self.with_its_author(&thread.thread_id, asked).await;
                     let answer = self.final_text(&thread, &outcome).await;
                     self.turn_memory.capture(thread.clone(), asked, answer);
                 }

@@ -74,8 +74,10 @@ fn written(computers: &[Computer], limit: usize) -> String {
     page(&Page {
         computers,
         profile: None,
+        owed: &[],
         now: NOW,
         unattended: false,
+        acts: false,
         limit,
     })
 }

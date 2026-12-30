@@ -32,7 +32,7 @@ impl Agent {
         })
     }
 
-    fn last(&self) -> TurnInput {
+    pub(super) fn last(&self) -> TurnInput {
         self.turns.lock().unwrap().last().cloned().unwrap()
     }
 }

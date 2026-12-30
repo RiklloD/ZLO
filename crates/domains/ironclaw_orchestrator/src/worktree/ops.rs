@@ -485,8 +485,11 @@ impl Engine {
              {branch}, made from the newest main of {repo}. Other agents work on other branches \
              of it. Stay in this folder. Commit your work here in small commits as you go: only \
              what is committed can be brought into main later, together with other finished \
-             branches. Leave main alone and push nothing, unless you are asked to or the \
-             repository's own rules say otherwise. Files git ignores (dependencies, build output, \
+             branches. Leave main alone and push nothing by yourself: when the work is finished \
+             and checked, say so in your last message, and ZLO has it merged and pushed with \
+             the others, one push at a time. Do it at once only when you are asked to. A \
+             command that runs longer than your turn ends with it: wait for it, or let an \
+             automation (`t3_schedule` with a `script`) look and wake you. Files git ignores (dependencies, build output, \
              local settings) are not here.{setup}",
             path = binding.path.display(),
             branch = binding.branch,

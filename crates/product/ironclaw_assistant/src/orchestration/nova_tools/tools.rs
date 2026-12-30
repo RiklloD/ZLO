@@ -28,9 +28,9 @@ use super::words::{
     quote, span, word_ref,
 };
 use super::{
-    MISSION_KEEP_TOOL, MISSION_PRESENT_TOOL, MISSION_PROFILE_TOOL, MISSION_READ_TOOL,
-    MISSION_SCHEDULE_TOOL, MISSION_START_TOOL, MISSION_STOP_TOOL, MISSION_TELL_TOOL,
-    MISSION_TIDY_TOOL,
+    MISSION_KEEP_TOOL, MISSION_PRESENT_TOOL, MISSION_PROFILE_TOOL, MISSION_PROMISE_TOOL,
+    MISSION_READ_TOOL, MISSION_SCHEDULE_TOOL, MISSION_START_TOOL, MISSION_STOP_TOOL,
+    MISSION_TELL_TOOL, MISSION_TIDY_TOOL,
 };
 use crate::orchestration::ahead;
 use crate::orchestration::made::handed_over;
@@ -115,6 +115,7 @@ impl Garden<'_> {
             MISSION_TIDY_TOOL => self.tidy(arguments(input)?).await,
             MISSION_SCHEDULE_TOOL => self.schedule(arguments(input)?).await,
             MISSION_KEEP_TOOL => self.keep_this(arguments(input)?).await,
+            MISSION_PROMISE_TOOL => self.promise(arguments(input)?).await,
             MISSION_PROFILE_TOOL => self.profile(arguments(input)?).await,
             MISSION_PRESENT_TOOL => self.present(arguments(input)?).await,
             _ => Err(Refusal::new("unknown_tool", "There is no such tool.")),
@@ -154,13 +155,18 @@ impl Garden<'_> {
             None => None,
         };
         match args.what {
-            What::State => Ok(page(&Page {
-                computers: &computers,
-                profile: profile.as_deref(),
-                now,
-                unattended: self.unattended,
-                limit: FULL_BYTES,
-            })),
+            What::State => {
+                let (owed, acts) = self.owes(&computers).await;
+                Ok(page(&Page {
+                    computers: &computers,
+                    profile: profile.as_deref(),
+                    owed: &owed,
+                    now,
+                    unattended: self.unattended,
+                    acts,
+                    limit: FULL_BYTES,
+                }))
+            }
             What::Project => {
                 let reference = given(args.project).ok_or_else(|| missing("project"))?;
                 let (computer, project) = self.find(&computers, &reference)?;
@@ -598,6 +604,7 @@ impl Garden<'_> {
             goal: goal.clone(),
             effort: effort.clone(),
             own_worktree: args.own_worktree,
+            said: self.their_words().await,
             files,
         };
         let started = match self.ask::<MissionStartResponse>(computer, op).await {
@@ -629,6 +636,7 @@ impl Garden<'_> {
         };
         match started.thread_id {
             Some(id) => {
+                self.owes_word_of(computer, &id, &goal).await;
                 let place = opened.map(|name| format!("Opened {name}, which is new. "));
                 let mut carried = match (effort, &started.effort) {
                     (Some(asked), Some(got)) if asked == *got => String::new(),
@@ -697,6 +705,7 @@ impl Garden<'_> {
                     project: project.clone(),
                     message: message.clone(),
                     after: args.when == When::After,
+                    said: self.their_words().await,
                     files,
                 },
             )

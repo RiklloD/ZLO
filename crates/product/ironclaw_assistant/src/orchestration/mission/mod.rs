@@ -425,7 +425,7 @@ pub(in crate::orchestration) async fn mission_map(
     let looking = |root: &str| {
         cares
             .get(root)
-            .is_some_and(|c| c.state == CareState::Looking)
+            .is_some_and(|c| matches!(c.state, CareState::Looking | CareState::Ready))
     };
     attention.retain(|a| {
         whole
@@ -885,10 +885,12 @@ pub(in crate::orchestration) async fn mission_map(
                 state: match c.state {
                     CareState::Done => NovaCareState::Done,
                     CareState::HandedBack => NovaCareState::HandedBack,
-                    CareState::Looking | CareState::TakenBack => NovaCareState::Looking,
+                    CareState::Looking | CareState::Ready | CareState::TakenBack => {
+                        NovaCareState::Looking
+                    }
                 },
                 note: c.note.clone(),
-                left: c.is_left(),
+                left: c.is_left() || c.state == CareState::Ready,
             }),
             tasks: project_tasks,
         };

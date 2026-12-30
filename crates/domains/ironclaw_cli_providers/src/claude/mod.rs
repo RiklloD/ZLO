@@ -857,6 +857,9 @@ impl ClaudeCliRuntime {
             let mut quiet_from = tokio::time::Instant::now();
             // Since when the turn waits only for background commands.
             let mut waits_since: Option<tokio::time::Instant> = None;
+            // What they had computed when that was last looked at.
+            let mut computed: Option<background::Processes> = None;
+            let mut worked_at: Option<tokio::time::Instant> = None;
             loop {
                 // Nothing more can be asked of the CLI, so its exit is waited
                 // for only so long: the result is in and input is closed (or
@@ -913,13 +916,32 @@ impl ClaudeCliRuntime {
                     })
                 };
                 let next = if let Some(outputs) = background {
-                    let since = *waits_since.get_or_insert_with(tokio::time::Instant::now);
-                    let last = since + background_wait.total;
+                    let since = match waits_since {
+                        Some(since) => since,
+                        None => {
+                            computed = background::Processes::below(pgid).await;
+                            worked_at = None;
+                            *waits_since.insert(tokio::time::Instant::now())
+                        }
+                    };
+                    let last = (since + background_wait.total)
+                        .max(worked_at.map_or(since, |at| at + background_wait.quiet))
+                        .min(since + background_wait.total * background::AT_WORK);
                     let deadline = last.min(quiet_from + background_wait.quiet);
                     tokio::select! {
                         next = lines.next_line() => next,
                         Ok(()) = input_state.changed() => continue,
                         () = tokio::time::sleep_until(deadline) => {
+                            let now = background::Processes::below(pgid).await;
+                            let works = now.as_ref().is_some_and(|now| {
+                                now.worked_since(computed.as_ref(), background_wait.quiet)
+                            });
+                            computed = now;
+                            if works && deadline < since + background_wait.total * background::AT_WORK {
+                                quiet_from = tokio::time::Instant::now();
+                                worked_at = Some(quiet_from);
+                                continue;
+                            }
                             let written =
                                 background::last_written(outputs, background_wait.quiet).await;
                             if let Some(written) = written.filter(|_| deadline < last) {

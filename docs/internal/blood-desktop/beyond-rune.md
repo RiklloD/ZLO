@@ -303,8 +303,19 @@ The person starts a project and does not come back to it before it is finished: 
 or through Nova, she looks after it from its first message on (`orch_care`; `nova_tools/care.rs`, `prompts/looking_after.md`).
 
 - When its agent stops or asks something, her model gets what the person said, the last answer, what git says and what she did so far, and
-  decides one thing: tell it to go on, answer, wait, finished, or back to the person. Fifteen seconds pass first, and three minutes when
-  the person has just opened it: theirs is the first word. Her own conversation has none of it.
+  decides one thing: tell it to go on, answer, wait, bring it out, finished, or back to the person. Fifteen seconds pass first, and three
+  minutes when the person has just opened it: theirs is the first word.
+- What the person said and what Nova made of it are told apart (`orch_nova_words`), here and in memory: "do not push" in a brief of hers is
+  no wish of theirs.
+- She waits only for what ZLO can see: an automation that will wake the project, or for half an hour other work in its profile. Else the
+  project is told that nothing runs and goes on. A command left in the background keeps a Claude turn open while it prints, starts a
+  process or computes (`claude/background.rs`), six hours at most.
+- Finished work goes out in line (`nova_tools/shipping.rs`), one push at a time in a repository. The project that waited longest is told to
+  merge its branch and every other finished one, test once and push once, after ZLO looked with `gh` that nothing from an earlier push still
+  builds. One that was left out goes next. Nobody else is told to push.
+- What Nova owes the person is kept (`mission_promise`, `orch_promises`): something to do once a project is over, ZLO is updated, a
+  computer is back or a time came, and what came of every project she started. ZLO then wakes her in her conversation, and for half an
+  hour she may act without a new message, except to delete a profile or remove a routine.
 - She decides on the model she speaks with; where that cannot be asked, on the one that tells results.
 - What she calls finished while git shows it is not out goes on once more. After thirty words of hers it is the person's to look at.
 - Until then it is "Nova is seeing to it": no result, no question and no notice. At the end comes one result, in her words. What only

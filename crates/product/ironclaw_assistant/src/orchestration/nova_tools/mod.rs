@@ -11,6 +11,8 @@
 //! - [`files`]: the files of the person's message, handed on with work.
 //! - [`digest`]: the state of things put before each message.
 //! - [`routing`]: what speaks for each profile when work has to go somewhere.
+//! - [`promises`]: what she owes the person, and waking her for it.
+//! - [`care`], [`shipping`]: projects seen through, and brought out in line.
 //! - [`kept`]: how each linked computer last was, for when it is away.
 //!
 //! Boundaries:
@@ -18,7 +20,8 @@
 //! - Nothing here approves, signs in, answers a secret or resolves a gate.
 //! - What agents wrote is marked as a report once per block, and a profile
 //!   with `private_to_nova` gives up none of it.
-//! - A run the person did not start reads, shows and proposes. What the
+//! - A run the person did not start reads, shows and proposes, unless ZLO
+//!   woke her for something she owes them ([`promises`]). What the
 //!   person asks for in their own message runs as if they had done it
 //!   themselves, at the target profile's own access mode.
 
@@ -32,8 +35,10 @@ pub(super) mod digest;
 mod files;
 mod garden;
 mod kept;
+mod promises;
 mod routines;
 mod routing;
+mod shipping;
 mod tools;
 pub(super) mod words;
 
@@ -54,7 +59,7 @@ use ironclaw_loop_host::{
 };
 use ironclaw_orchestrator::efforts::NOVA_EFFORTS;
 use ironclaw_orchestrator::engine::Engine;
-use ironclaw_orchestrator::model::ThreadRecord;
+use ironclaw_orchestrator::model::{ThreadRecord, now_ms};
 use ironclaw_product_contracts::surface::{ProductSurface, ProductSurfaceCaller};
 use serde_json::{Value, json};
 
@@ -71,6 +76,7 @@ pub const MISSION_STOP_TOOL: &str = "mission_stop";
 pub const MISSION_TIDY_TOOL: &str = "mission_tidy";
 pub const MISSION_SCHEDULE_TOOL: &str = "mission_schedule";
 pub const MISSION_KEEP_TOOL: &str = "mission_keep";
+pub const MISSION_PROMISE_TOOL: &str = "mission_promise";
 pub const MISSION_PROFILE_TOOL: &str = "mission_profile";
 pub const MISSION_PRESENT_TOOL: &str = "mission_present";
 
@@ -165,7 +171,7 @@ pub(super) fn open_desk(engine: &Arc<Engine>, handle: &Arc<NovaSurfaceHandle>) {
 const MISSION_PRESENT_WORDS: &str = include_str!("../../../prompts/mission_present_tool.md");
 
 /// Each tool's name, description and input schema.
-pub(super) fn nova_tool_specs() -> [(&'static str, &'static str, Value); 9] {
+pub(super) fn nova_tool_specs() -> [(&'static str, &'static str, Value); 10] {
     let reference = "Its reference, as in the state of things: 3f2a9c1e or 3f2a9c1e@mac.";
     let effort = json!({"type": "string", "enum": NOVA_EFFORTS, "description": "How hard it thinks. Leave it out for medium, which fits most work; high or xhigh for hard work, such as a design, a stubborn bug or a decision with much at stake."});
     let files = json!({"type": "array", "items": {"type": "integer", "minimum": 1}, "description": "Which files (pictures too) of the person's message go with it, counted from 1 in the order they sent them. Leave it out and all of them go. [] sends none. With no files in this message, the numbers are of the last ones they sent."});
@@ -292,6 +298,24 @@ pub(super) fn nova_tool_specs() -> [(&'static str, &'static str, Value); 9] {
                     "what": {"type": "string", "description": "keep: what is on that day, as in a calendar, at most six words, with the time when they said one (Statistics exam, 9:00). Else what holds, in one sentence of their words, said to an agent that heard nothing of it (The club's texts are in German)."},
                     "known": {"type": "string", "description": "The reference of one that is kept, like d-1a2b3c or w-1a2b3c: the one to drop, or that this takes the place of."},
                     "computer": {"type": "string", "description": "keep: leave out unless the person named one."}
+                },
+                "required": ["action"],
+                "additionalProperties": false
+            }),
+        ),
+        (
+            MISSION_PROMISE_TOOL,
+            "What you owe the person. promise: you say you will do something once something else has happened; ZLO watches for that and wakes you, and you do it then, with no new message of theirs. Use it whenever you would otherwise tell them to ask you again. kept: it is done (what: what came of it). drop: they no longer want it. That you will say what came of a project you start is kept by itself.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "enum": ["promise", "kept", "drop"]},
+                    "what": {"type": "string", "description": "promise: what you will do then, complete in itself, in one sentence (Move Luft to the Games garden). kept: what came of it."},
+                    "once": {"type": "string", "enum": ["project_over", "updated", "computer_back", "at"], "description": "promise: what has to happen first. updated: ZLO itself runs a newer version here."},
+                    "project": {"type": "string", "description": format!("once=project_over. {reference}")},
+                    "computer": {"type": "string", "description": "once=computer_back: which one."},
+                    "at": {"type": "string", "description": "once=at: the time, as 2027-01-14 09:00."},
+                    "known": {"type": "string", "description": "kept, drop: its reference, like p-1a2b3c."}
                 },
                 "required": ["action"],
                 "additionalProperties": false
@@ -467,12 +491,24 @@ pub(super) async fn run_nova_tool(
     (name, input): (&str, &Value),
     unattended: bool,
 ) -> Result<String, Refusal> {
-    Garden {
+    let garden = Garden {
         engine,
         handle,
         thread,
         caller,
         unattended,
+    };
+    // ZLO woke her for something she owes: the person asked for it then.
+    let acts = unattended && engine.store().nova_acts(&garden.owner(), now_ms()).await?;
+    if acts && promises::takes_their_word(name, input) {
+        return Err(Refusal::new(
+            "not_the_persons_message",
+            "Nothing was done: this takes a message of the person's own. Say what you would do.",
+        ));
+    }
+    Garden {
+        unattended: unattended && !acts,
+        ..garden
     }
     .run(name, input)
     .await

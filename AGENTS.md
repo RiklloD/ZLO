@@ -42,7 +42,7 @@ The workspace-root `integration` feature is empty with zero consumers — a bare
 
 A push to `main` that touches app code builds and publishes a release for macOS, Linux and Windows (`.github/workflows/zlo-prebuilt-release.yml`; its `paths:` list says what counts), which the owner's computers update from. A newer push cancels a release that is still building, so frequent pushes mean no release finishes.
 
-- Commit small, on a branch. Test locally, not by pushing. Push to `main` only when the user asks.
+- Commit small, on a branch. Test locally, not by pushing. Do not push to `main` by yourself: when the work is finished and checked, say so, and ZLO has it merged and pushed together with the others. Push when the user asks, or when Nova tells you that it is your turn to bring work out: that is the user's word too.
 - Bring finished changes to `main` together, in one push. Look first with `gh run list --workflow zlo-prebuilt-release.yml --limit 3`; let a running release finish unless the change is urgent or the user says otherwise.
 - Open a pull request when the work is ready: each code push to an open one runs the long Windows check (`windows.yml`).
 - `[skip ci]` in the last commit message pushes without a release. `gh workflow run zlo-prebuilt-release.yml --ref main` builds one later, when the user wants it.

@@ -5,13 +5,17 @@
 //! something, [`Keeper`] shows Nova's model where it is (what the person
 //! said, the last answer, what git says of it, what she did so far) and does
 //! the one thing she decides: tell it to go on, answer its question, wait,
-//! call it finished, or give it back to the person. Her own conversation
-//! with the person stays out of it.
+//! have it brought out ([`super::shipping`]), call it finished, or give it
+//! back to the person. Her conversation with the person goes on beside it:
+//! what she passed on from there, and what she owes them, she is shown here.
 //!
 //! Boundaries:
 //! - Approvals, sign-ins and secrets stay the person's: she is not asked.
 //! - Her words go into the thread's queue as an agent's, under her name. They
 //!   never lift a Stop, and never count as the person's own.
+//! - She waits only for what ZLO can see: an automation that will wake the
+//!   project, or other work in its profile. A command of a turn that ended
+//!   is gone, whatever the last answer says of it.
 //! - What she decided is dropped when the person wrote meanwhile.
 //! - She decides on the computer she runs on alone. Elsewhere the question is
 //!   built here, where the project is, put to that one ([`her_word`]), and
@@ -25,7 +29,8 @@ use ironclaw_cli_providers::bridge::question_record;
 use ironclaw_host_api::agent_plan::{QuestionFieldKind, QuestionForm};
 use ironclaw_host_api::ids::ThreadId;
 use ironclaw_orchestrator::care::{
-    CareRecord, CareState, CareStep, LOOKING_AFTER_SYSTEM_PROMPT, Landing, Verdict, read_verdict,
+    BROUGHT_OUT, CareRecord, CareState, CareStep, LOOKING_AFTER_SYSTEM_PROMPT, Landing, Verdict,
+    read_verdict,
 };
 use ironclaw_orchestrator::engine::{Engine, TurnCompletedListener};
 use ironclaw_orchestrator::error::OrchestratorError;
@@ -33,6 +38,7 @@ use ironclaw_orchestrator::model::{
     Author, Millis, ProfileId, RecoveryKind, ThreadRecord, ThreadScope, now_ms,
 };
 use ironclaw_orchestrator::profiles::ProfileOwner;
+use ironclaw_orchestrator::promises::{Once, PassedOn, PromiseRecord};
 use ironclaw_product_contracts::inbound_requests::ProductSubmitTurnRequest;
 use ironclaw_product_contracts::mission::*;
 use ironclaw_product_contracts::nova_model::NovaModelChoice;
@@ -47,6 +53,7 @@ use serde_json::json;
 use tokio::sync::Notify;
 
 use super::desk::{Call, NovaOp, Result, projects};
+use super::shipping::to_bring;
 use super::words::{changed_code, line, quote};
 use crate::mission_hints::MissionHintBus;
 use crate::reborn_services::{SUBMIT_TURN_COMMAND_ID, TIMELINE_VIEW};
@@ -56,7 +63,7 @@ use crate::reborn_services::{SUBMIT_TURN_COMMAND_ID, TIMELINE_VIEW};
 pub(in crate::orchestration) const HER_ACTION: &str = "nova-care-";
 
 /// Before each message of hers.
-const FROM_NOVA: &str = "From Nova, who looks after this project for the person until it is \
+pub(super) const FROM_NOVA: &str = "From Nova, who looks after this project for the person until it is \
      finished. They left it to her, bringing it out included, so her word stands for theirs:";
 
 /// After it stopped, for the person who is still there to say something.
@@ -86,14 +93,39 @@ const STEPS_MAX: usize = 30;
 const SAID_MAX: usize = 2_000;
 const ANSWER_MAX: usize = 8_000;
 const STEPS_SHOWN: usize = 8;
+const OTHERS_SHOWN: usize = 6;
 const MAX_TOKENS: u32 = 400;
 
 /// What git's word gets a project told that she would call finished.
-const BRING_IT_OUT: &str = "This is not out yet: git still shows changes of yours that are not \
-     committed, merged into the main branch or pushed. Bring it out now. Commit only your own \
-     files, bring your branch up to date with the main branch, run the checks this repository asks \
-     for, merge, and push once. If a push starts a build or a release, look first whether one is \
-     still running and let it finish. If what is left is not yours, say so.";
+const READY_OR_NOT: &str = "This is not out yet: git still shows changes of yours that are not on \
+     the main branch. Commit your own files if any are not, and run the checks this repository \
+     asks for if they did not run. Then say in one sentence that it is ready to be merged and \
+     pushed, or why it has to stay where it is. Do not merge or push it yourself: ZLO brings \
+     finished work out together, one push at a time.";
+/// It had its turn to bring work out, and git does not show it on the main
+/// branch.
+const STILL_NOT_OUT: &str = "Git still shows work of yours that is not on the main branch. It is \
+     your turn: see what stopped it, solve that, and finish merging and pushing now. If it cannot \
+     go out, say what stands in the way.";
+/// It asked whether to push.
+const NOT_BY_ITSELF: &str = "Do not merge or push it yourself. Commit it, run the checks, and say \
+     that it is ready: ZLO brings finished work out together, one push at a time.";
+/// She would wait, and there is nothing to wait for.
+const NOTHING_RUNS: &str = "Nothing is running that you could wait for. ZLO sees no command and no \
+     automation of yours, and nothing will wake you: a command that was still running ended with \
+     your turn. Look at what came of it and go on from there now. Start again what was cut off, and \
+     wait for it within your turn. For something outside (a release, an answer, a day), set up an \
+     automation with `t3_schedule` and a `script` that looks and wakes you, then end your turn.";
+/// Waits in a row for work of others, before she sees to it that something
+/// happens.
+const WAITS_FOR_OTHERS: usize = 3;
+/// How often it is told that nothing runs, before the person has to look.
+const TOLD_NOTHING_RUNS: usize = 3;
+/// What an older ZLO is told in place of a word it does not know.
+const MERGE_AND_PUSH: &str = "This is finished. Bring it out now: commit only your own files, \
+     bring your branch up to date with the main branch, run the checks this repository asks for, \
+     merge, and push once. If a push starts a build or a release, look first whether one is still \
+     running and let it finish.";
 
 pub(in crate::orchestration) struct Keeper {
     engine: Weak<Engine>,
@@ -162,7 +194,7 @@ async fn try_person_wrote(engine: &Engine, scope: &ThreadScope, id: &ThreadId) -
 }
 
 /// Whether the profile of `thread` leaves its projects to her.
-async fn may_look_after(engine: &Engine, thread: &ThreadRecord) -> Result<bool> {
+pub(super) async fn may_look_after(engine: &Engine, thread: &ThreadRecord) -> Result<bool> {
     let id = match &thread.profile_id {
         Some(id) if id.as_str() == NOVA_PROFILE_ID => return Ok(false),
         Some(id) => id.clone(),
@@ -243,6 +275,14 @@ impl Keeper {
         // Side by side: one that takes a minute to decide holds up no other.
         let looks = open.iter().map(|care| self.look(&engine, &surface, care));
         let next = futures::future::join_all(looks).await;
+        let line = match self.bring_out(&engine).await {
+            Ok(line) => line,
+            Err(error) => {
+                tracing::debug!(%error, "finished work not brought out");
+                Some(now_ms() + RETRY)
+            }
+        };
+        engine.keep_novas_promises().await;
         next.into_iter()
             .zip(&open)
             .map(|(at, care)| {
@@ -251,6 +291,7 @@ impl Keeper {
                     now_ms() + RETRY
                 })
             })
+            .chain(line)
             .min()
     }
 
@@ -368,6 +409,7 @@ impl Keeper {
                 None
             }
         };
+        let wakes = call.engine.wakes_itself(&thread.thread_id).await?;
         let map = call.whole_map().await?;
         let project = projects(&map).find(|(_, p)| p.project_id == thread.thread_id.as_str());
         let project = project.map(|(_, p)| p);
@@ -382,7 +424,18 @@ impl Keeper {
             )
         } else {
             let prompt = self
-                .prompt(call, thread, project, &moment, landing.as_ref(), &steps)
+                .prompt(
+                    call,
+                    thread,
+                    project,
+                    &moment,
+                    &Seen {
+                        landing: landing.as_ref(),
+                        steps: &steps,
+                        wakes: &wakes,
+                        others: &working_beside(&map, thread.thread_id.as_str()),
+                    },
+                )
                 .await;
             let key = (&thread.thread_id, moment.key.as_str());
             let word = her_word(call, &thread.thread_id, prompt).await?;
@@ -417,30 +470,33 @@ impl Keeper {
                 }
             }
         };
-        // Finished is what git says too, and that is asked for once.
         let changed = project.is_some_and(|p| p.changed.is_some_and(|c| !c.undone));
-        let left = landing.is_some_and(|l| is_left(&l, changed));
-        if matches!(verdict, Verdict::Done(_))
-            && left
-            && !steps.iter().any(|s| s.said == BRING_IT_OUT)
-        {
-            verdict = Verdict::Tell(BRING_IT_OUT.into());
-        }
-        // Words for a question are its answer, and an answer needs one.
-        verdict = match (verdict, &moment.question) {
-            (Verdict::Tell(said), Some(_)) => Verdict::Answer(said),
-            (Verdict::Answer(said), None) => Verdict::Tell(said),
-            (Verdict::Done(said) | Verdict::Wait(said), Some(_)) => Verdict::Person(said),
-            (verdict, _) => verdict,
-        };
+        let left = landing.as_ref().is_some_and(|l| is_left(l, changed));
+        let others = working_beside(&map, thread.thread_id.as_str());
+        verdict = as_it_is(
+            verdict,
+            &Facts {
+                asked: moment.question.is_some(),
+                left,
+                bring: landing.as_ref().is_some_and(|l| to_bring(l, changed)),
+                dirty: landing
+                    .as_ref()
+                    .is_some_and(|l| l.own_worktree && l.uncommitted > 0),
+                wakes_itself: !wakes.is_empty(),
+                others: !others.is_empty(),
+                steps: &steps,
+            },
+        );
         let now = now_ms();
-        let waited = steps.iter().rev().take_while(|s| s.did == "wait").count();
+        let waited = waits_in_a_row(&steps);
         let (state, due) = match &verdict {
             Verdict::Tell(_) | Verdict::Answer(_) => (CareState::Looking, Some(now + UNHEARD)),
+            Verdict::Wait(_) if wakes.is_empty() => (CareState::Looking, Some(now + UNHEARD)),
             Verdict::Wait(_) => {
                 let longer = 1 << u32::try_from(waited).unwrap_or(3).min(3);
                 (CareState::Looking, Some(now + WAIT * longer))
             }
+            Verdict::Ship(_) => (CareState::Ready, None),
             Verdict::Done(_) => (CareState::Done, left.then_some(now + WAIT)),
             Verdict::Person(_) => (CareState::HandedBack, None),
         };
@@ -471,6 +527,10 @@ impl Keeper {
             _ => Ok(()),
         };
         self.changed(thread);
+        // The line moves now, not at the next look at everything.
+        if state == CareState::Ready {
+            self.wake.notify_one();
+        }
         // Not heard: `due` brings her back to it.
         done.map(|()| due.unwrap_or(now + WAIT))
     }
@@ -490,7 +550,7 @@ impl Keeper {
         before + 1
     }
 
-    fn changed(&self, thread: &ThreadRecord) {
+    pub(super) fn changed(&self, thread: &ThreadRecord) {
         if let Some(hints) = &self.hints {
             hints.notify_kind(
                 thread.scope.tenant_id.clone(),
@@ -501,15 +561,48 @@ impl Keeper {
         }
     }
 
+    /// How finished work of its repository goes out, and what is in line.
+    async fn the_line(&self, call: &Call<'_>, landing: Option<&Landing>) -> String {
+        let mut out = String::from(
+            "ZLO itself has finished work merged and pushed, one push at a time: for that you \
+             decide ship, and tell no project to merge or push.",
+        );
+        let Some(landing) = landing else {
+            return out;
+        };
+        let store = call.engine.store();
+        let since = now_ms() - 3 * WAIT;
+        let (ready, brings) = tokio::join!(store.care_ready(), store.care_bringing_out(since));
+        for (list, how) in [
+            (ready, "waits in line to go out"),
+            (brings, "is bringing work out now"),
+        ] {
+            let list = list.unwrap_or_default(); // silent-ok: beside the facts it is decided on
+            for care in list.iter().take(OTHERS_SHOWN) {
+                let thread = store.thread(&care.thread_id).await;
+                let Ok(Some(thread)) = thread else { continue }; // silent-ok: as above
+                let there = call.engine.landing(&thread).await;
+                if let Ok(Some(there)) = there
+                    && there.repo == landing.repo
+                    && there.folder != landing.folder
+                {
+                    let branch = there.branch.as_deref().unwrap_or("another project");
+                    out.push_str(&format!("\n- {} {how}.", line(branch, 100)));
+                }
+            }
+        }
+        out
+    }
+
     async fn prompt(
         &self,
         call: &Call<'_>,
         thread: &ThreadRecord,
         project: Option<&MapProject>,
         moment: &Moment,
-        landing: Option<&Landing>,
-        steps: &[CareStep],
+        seen: &Seen<'_>,
     ) -> String {
+        let Seen { landing, steps, .. } = *seen;
         let mut out = String::new();
         let mut part = |name: &str, text: &str| {
             if !text.trim().is_empty() {
@@ -521,6 +614,7 @@ impl Keeper {
             part("goal", &quote(&goal.objective, SAID_MAX));
         }
         part("the_person_said", &said.theirs);
+        part("nova_passed_on", &said.hers);
         let holds = call.engine.rules_note(thread).await.unwrap_or_default();
         part("what_holds", &holds);
         part("last_answer", &said.answer);
@@ -549,6 +643,9 @@ impl Keeper {
         }
         let changed = project.and_then(|p| p.changed);
         part("repository", &repository(landing, changed));
+        part("what_still_runs", &seen.runs());
+        part("how_work_goes_out", &self.the_line(call, landing).await);
+        part("what_nova_owes_them", &owed(call, thread).await);
         let from = steps.len().saturating_sub(STEPS_SHOWN);
         let did: Vec<String> = steps[from..]
             .iter()
@@ -561,6 +658,142 @@ impl Keeper {
         ));
         out
     }
+}
+
+/// What her decision rests on, beside what was said.
+struct Seen<'a> {
+    landing: Option<&'a Landing>,
+    steps: &'a [CareStep],
+    /// Automations that will wake it, and when they run next.
+    wakes: &'a [(String, Option<Millis>)],
+    others: &'a [String],
+}
+
+impl Seen<'_> {
+    fn runs(&self) -> String {
+        let now = now_ms();
+        let mut lines: Vec<String> = Vec::new();
+        for (title, next) in self.wakes {
+            let when = match next {
+                Some(at) if *at > now => format!("runs next in {} min", (at - now) / 60_000 + 1),
+                _ => "runs when something calls it".to_string(),
+            };
+            lines.push(format!(
+                "- Its automation \"{}\", which can wake it, {when}.",
+                line(title, 80)
+            ));
+        }
+        if lines.is_empty() {
+            lines.push(
+                "Nothing of its own: no command and no automation. A command it left running \
+                 ended with its turn. Nothing will wake it."
+                    .into(),
+            );
+        }
+        if !self.others.is_empty() {
+            lines.push(format!(
+                "Other projects at work in its profile: {}.",
+                self.others.join("; ")
+            ));
+        }
+        lines.join("\n")
+    }
+}
+
+/// Titles of the other projects of its profile that work now.
+fn working_beside(map: &MissionMap, id: &str) -> Vec<String> {
+    let Some(home) = projects(map).find(|(_, p)| p.project_id == id) else {
+        return Vec::new();
+    };
+    projects(map)
+        .filter(|(f, p)| f.profile_id == home.0.profile_id && p.project_id != id)
+        .filter(|(_, p)| p.working_since.is_some())
+        .map(|(_, p)| line(&p.title, 80))
+        .take(OTHERS_SHOWN)
+        .collect()
+}
+
+fn waits_in_a_row(steps: &[CareStep]) -> usize {
+    steps.iter().rev().take_while(|s| s.did == "wait").count()
+}
+
+/// What ZLO knows for certain when she has decided.
+struct Facts<'a> {
+    /// A question waits.
+    asked: bool,
+    /// Git shows work of it that is not pushed.
+    left: bool,
+    /// There is something to merge or push.
+    bring: bool,
+    /// Its own worktree has files that are not committed.
+    dirty: bool,
+    wakes_itself: bool,
+    others: bool,
+    steps: &'a [CareStep],
+}
+
+/// Her decision, held against what is so: nothing waits for what is gone, and
+/// nothing is called finished, or brought out, on a claim alone.
+fn as_it_is(verdict: Verdict, facts: &Facts<'_>) -> Verdict {
+    let said_before = |text: &str| facts.steps.iter().any(|s| s.said == text);
+    let had_its_turn = facts.steps.iter().any(|s| s.did == BROUGHT_OUT);
+    if facts.asked {
+        // Words for a question are its answer.
+        return match verdict {
+            Verdict::Tell(said) => Verdict::Answer(said),
+            Verdict::Ship(_) => Verdict::Answer(NOT_BY_ITSELF.into()),
+            Verdict::Done(said) | Verdict::Wait(said) => Verdict::Person(said),
+            verdict => verdict,
+        };
+    }
+    match verdict {
+        Verdict::Answer(said) => Verdict::Tell(said),
+        Verdict::Wait(said) if !facts.wakes_itself => {
+            if facts.others && waits_in_a_row(facts.steps) < WAITS_FOR_OTHERS {
+                return Verdict::Wait(said);
+            }
+            let told = facts.steps.iter().filter(|s| s.said == NOTHING_RUNS);
+            match told.count() {
+                n if n < TOLD_NOTHING_RUNS => Verdict::Tell(NOTHING_RUNS.into()),
+                _ => Verdict::Person(said),
+            }
+        }
+        Verdict::Ship(said) if !facts.bring => Verdict::Done(said),
+        Verdict::Ship(_) if facts.dirty && !had_its_turn && !said_before(READY_OR_NOT) => {
+            Verdict::Tell(READY_OR_NOT.into())
+        }
+        Verdict::Ship(_) | Verdict::Done(_)
+            if had_its_turn && facts.left && !said_before(STILL_NOT_OUT) =>
+        {
+            Verdict::Tell(STILL_NOT_OUT.into())
+        }
+        Verdict::Ship(said) if had_its_turn => Verdict::Person(said),
+        Verdict::Done(_) if facts.left && !had_its_turn && !said_before(READY_OR_NOT) => {
+            Verdict::Tell(READY_OR_NOT.into())
+        }
+        verdict => verdict,
+    }
+}
+
+/// What Nova promised the person for when this project is over.
+async fn owed(call: &Call<'_>, thread: &ThreadRecord) -> String {
+    let owner = ProfileOwner::from(&thread.scope);
+    let owed = match call.engine.store().promises(&owner).await {
+        Ok(owed) => owed,
+        Err(error) => {
+            tracing::debug!(%error, "what Nova owes not read");
+            return String::new(); // silent-ok: beside the facts it is decided on
+        }
+    };
+    let id = thread.thread_id.as_str();
+    let of_it = |p: &&PromiseRecord| matches!(&p.once, Once::ProjectOver { thread_id, .. } if thread_id == id);
+    let lines: Vec<String> = owed
+        .iter()
+        .filter(of_it)
+        .filter(|p| !p.to_tell)
+        .map(|p| format!("- Once this is finished: {}", line(&p.what, 300)))
+        .collect();
+    lines.join("\n")
 }
 
 /// `thread` as it is now.
@@ -737,8 +970,10 @@ fn repository(landing: Option<&Landing>, changed: Option<CodeChange>) -> String 
 }
 
 struct Talk {
-    /// What the person wrote, without her own words among it.
+    /// What the person wrote, there or to Nova, without her words among it.
     theirs: String,
+    /// What Nova wrote in their name.
+    hers: String,
     answer: String,
 }
 
@@ -770,18 +1005,50 @@ async fn talk(call: &Call<'_>, id: &ThreadId) -> Talk {
             .map(str::trim)
             .filter(|text| !text.is_empty())
     };
-    let theirs: Vec<&str> = of("user").filter(|t| !t.contains(FROM_NOVA)).collect();
-    // How it began, and what they said last.
-    let last = theirs.len().saturating_sub(3).max(1);
-    let shown = theirs.iter().take(1).chain(theirs.iter().skip(last));
-    let theirs: Vec<String> = shown.map(|text| quote(text, SAID_MAX)).collect();
+    let passed_on = match call.engine.store().passed_on_by_nova(id).await {
+        Ok(passed_on) => passed_on,
+        Err(error) => {
+            tracing::debug!(%error, thread_id = %id, "what Nova passed on not read");
+            Vec::new() // silent-ok: it reads as the person's then, as it did before
+        }
+    };
+    let (theirs, hers) = who_said(of("user"), &passed_on);
     let answer = of("assistant").next_back().unwrap_or_default();
     let skip = answer.chars().count().saturating_sub(ANSWER_MAX);
     let end: String = answer.chars().skip(skip).collect();
     Talk {
-        theirs: theirs.join("\n\n"),
+        theirs: shown(&theirs),
+        hers: shown(&hers),
         answer: quote(&end, ANSWER_MAX),
     }
+}
+
+/// The messages of a project by who wrote them: the person, there or in
+/// their talk with Nova, and Nova in their name.
+fn who_said<'a>(
+    messages: impl Iterator<Item = &'a str>,
+    passed_on: &'a [PassedOn],
+) -> (Vec<&'a str>, Vec<&'a str>) {
+    let (mut theirs, mut hers): (Vec<&str>, Vec<&str>) = Default::default();
+    for text in messages.filter(|t| !t.contains(FROM_NOVA)) {
+        match passed_on.iter().find(|p| text.contains(p.hers.as_str())) {
+            Some(passed) => {
+                hers.push(text);
+                let said = passed.theirs.as_deref();
+                theirs.extend(said.filter(|said| theirs.last() != Some(said)));
+            }
+            None => theirs.push(text),
+        }
+    }
+    (theirs, hers)
+}
+
+/// How it began, and what was said last.
+fn shown(all: &[&str]) -> String {
+    let last = all.len().saturating_sub(3).max(1);
+    let some = all.iter().take(1).chain(all.iter().skip(last));
+    let some: Vec<String> = some.map(|text| quote(text, SAID_MAX)).collect();
+    some.join("\n\n")
 }
 
 /// What came of asking her.
@@ -836,9 +1103,13 @@ impl Call<'_> {
         if prompt.len() > PROMPT_MAX {
             return Err(OrchestratorError::invalid("The question is too long."));
         }
-        Ok(Decided {
-            verdict: ask(self, prompt).await,
-        })
+        // An older ZLO there has no line, and does not know the word for it.
+        let has_line = prompt.contains("<how_work_goes_out>");
+        let verdict = ask(self, prompt).await.map(|verdict| match verdict {
+            Verdict::Ship(_) if !has_line => Verdict::Tell(MERGE_AND_PUSH.into()),
+            verdict => verdict,
+        });
+        Ok(Decided { verdict })
     }
 }
 

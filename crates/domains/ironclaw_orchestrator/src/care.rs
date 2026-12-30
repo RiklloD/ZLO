@@ -5,6 +5,9 @@
 //! (`ironclaw_assistant::orchestration::nova_tools`).
 
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
 
 use ironclaw_host_api::ids::ThreadId;
 use libsql::Value;
@@ -15,6 +18,7 @@ use crate::error::OrchestratorError;
 use crate::model::{Millis, ThreadRecord};
 use crate::profiles::ProfileOwner;
 use crate::store::{Cols, Result, Store, s};
+use crate::worktree::HostCommand;
 
 pub(crate) const CARE_SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS orch_care (
@@ -45,6 +49,9 @@ const SAY_MAX: usize = 1_500;
 pub enum CareState {
     /// Nova sees it through.
     Looking,
+    /// Finished and checked: it waits its turn to be merged and pushed
+    /// ([`Store::care_ready`]).
+    Ready,
     /// She saw it finished.
     Done,
     /// Only the person can go on from here.
@@ -57,6 +64,7 @@ impl CareState {
     fn as_str(self) -> &'static str {
         match self {
             Self::Looking => "looking",
+            Self::Ready => "ready",
             Self::Done => "done",
             Self::HandedBack => "handed_back",
             Self::TakenBack => "taken_back",
@@ -66,6 +74,7 @@ impl CareState {
     fn parse(raw: &str) -> Result<Self> {
         Ok(match raw {
             "looking" => Self::Looking,
+            "ready" => Self::Ready,
             "done" => Self::Done,
             "handed_back" => Self::HandedBack,
             "taken_back" => Self::TakenBack,
@@ -116,6 +125,8 @@ pub enum Verdict {
     Tell(String),
     Answer(String),
     Wait(String),
+    /// Finished and checked; only merging and pushing is left.
+    Ship(String),
     Done(String),
     Person(String),
 }
@@ -126,6 +137,7 @@ impl Verdict {
             Self::Tell(_) => "tell",
             Self::Answer(_) => "answer",
             Self::Wait(_) => "wait",
+            Self::Ship(_) => "ship",
             Self::Done(_) => "done",
             Self::Person(_) => "person",
         }
@@ -136,6 +148,7 @@ impl Verdict {
             Self::Tell(said)
             | Self::Answer(said)
             | Self::Wait(said)
+            | Self::Ship(said)
             | Self::Done(said)
             | Self::Person(said) => said,
         }
@@ -176,11 +189,15 @@ pub fn read_verdict(answer: &str) -> Option<Verdict> {
         "tell" => Verdict::Tell(said),
         "answer" => Verdict::Answer(said),
         "wait" => Verdict::Wait(said),
+        "ship" => Verdict::Ship(said),
         "done" => Verdict::Done(said),
         "person" => Verdict::Person(said),
         _ => return None,
     })
 }
+
+/// The step of a project whose turn it is to bring work out.
+pub const BROUGHT_OUT: &str = "bring out";
 
 const COLS: &str = "c.thread_id, c.state, c.since, c.updated_at, c.seen, c.due_at, c.note";
 
@@ -254,6 +271,77 @@ impl Store {
             read_row,
         )
         .await
+    }
+
+    /// What is finished and waits to be brought out, the longest first.
+    pub async fn care_ready(&self) -> Result<Vec<CareRecord>> {
+        self.rows(
+            &format!(
+                "SELECT {COLS} FROM orch_care c WHERE c.state = 'ready' ORDER BY c.updated_at"
+            ),
+            vec![],
+            read_row,
+        )
+        .await
+    }
+
+    /// Projects told since `since` to bring work out, and still at it.
+    pub async fn care_bringing_out(&self, since: Millis) -> Result<Vec<CareRecord>> {
+        self.rows(
+            &format!(
+                "SELECT {COLS} FROM orch_care c WHERE c.state = 'looking' AND EXISTS \
+                 (SELECT 1 FROM orch_care_steps p WHERE p.thread_id = c.thread_id \
+                  AND p.did = '{BROUGHT_OUT}' AND p.at >= ?1)"
+            ),
+            vec![Value::Integer(since)],
+            read_row,
+        )
+        .await
+    }
+
+    /// `of` waited in line, and now goes from there to `state`. `false`: it
+    /// left the line meanwhile.
+    pub async fn care_from_line(
+        &self,
+        of: &CareRecord,
+        state: CareState,
+        step: Option<&CareStep>,
+        now: Millis,
+    ) -> Result<bool> {
+        let due = (state == CareState::Looking).then_some(now + 10 * 60_000);
+        let kept = self
+            .exec(
+                "UPDATE orch_care SET state = ?3, updated_at = ?4, due_at = ?5 \
+                 WHERE thread_id = ?1 AND since = ?2 AND state = 'ready'",
+                vec![
+                    s(of.thread_id.as_str()),
+                    Value::Integer(of.since),
+                    s(state.as_str()),
+                    Value::Integer(now),
+                    due.map_or(Value::Null, Value::Integer),
+                ],
+            )
+            .await?;
+        if kept > 0
+            && let Some(step) = step
+        {
+            self.care_step(&of.thread_id, step).await?;
+        }
+        Ok(kept > 0)
+    }
+
+    async fn care_step(&self, thread: &ThreadId, step: &CareStep) -> Result<()> {
+        self.exec(
+            "INSERT INTO orch_care_steps (thread_id, at, did, said) VALUES (?1, ?2, ?3, ?4)",
+            vec![
+                s(thread.as_str()),
+                Value::Integer(step.at),
+                s(&step.did),
+                s(&step.said),
+            ],
+        )
+        .await?;
+        Ok(())
     }
 
     /// Finished ones whose work was not out, to look at again by `now`.
@@ -336,16 +424,7 @@ impl Store {
         if kept == 0 {
             return Ok(false);
         }
-        self.exec(
-            "INSERT INTO orch_care_steps (thread_id, at, did, said) VALUES (?1, ?2, ?3, ?4)",
-            vec![
-                s(of.thread_id.as_str()),
-                Value::Integer(step.at),
-                s(&step.did),
-                s(&step.said),
-            ],
-        )
-        .await?;
+        self.care_step(&of.thread_id, step).await?;
         Ok(true)
     }
 
@@ -371,6 +450,10 @@ impl Store {
 /// How far the work of a thread is out, as git on this computer knows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Landing {
+    /// What all worktrees of one repository share.
+    pub repo: PathBuf,
+    /// The folder looked at.
+    pub folder: PathBuf,
     pub branch: Option<String>,
     /// The branch it has to end up on, as the remote has it (`origin/main`),
     /// or the local one of a repository without a remote.
@@ -445,7 +528,11 @@ impl Engine {
             })
             .take(ELSEWHERE_MAX)
             .collect();
+        let args = ["rev-parse", "--path-format=absolute", "--git-common-dir"];
+        let shared = git.capture(dir, &args, SMALL).await?;
         Ok(Some(Landing {
+            repo: PathBuf::from(shared.text().trim()),
+            folder: dir.to_path_buf(),
             uncommitted: git.dirty_files(dir).await?.len(),
             ahead: git.count(dir, &main, "HEAD").await?,
             own_worktree: self.store().worktree(&thread.thread_id).await?.is_some(),
@@ -454,6 +541,54 @@ impl Engine {
             remote,
             elsewhere,
         }))
+    }
+}
+
+/// A build that a push to the main branch started, as GitHub tells it. A
+/// computer's background service may not have the folders `gh` is in.
+const RUNS: &str = "PATH=\"$PATH:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin\" \
+    gh run list --event push --limit 20 --json status,headBranch \
+    --jq '.[] | select(.status != \"completed\") | .headBranch'";
+
+impl Engine {
+    /// Whether something that a push to `main` started still builds. `None`:
+    /// it cannot be seen here (no `gh`, not signed in, not on GitHub).
+    pub async fn main_is_building(&self, folder: &Path, main: &str) -> Option<bool> {
+        let runner = Arc::clone(&self.worktree_host.get()?.runner);
+        let command = HostCommand {
+            line: RUNS.to_string(),
+            workdir: folder.to_path_buf(),
+            timeout: Duration::from_secs(20),
+        };
+        let out = match runner.run(command).await {
+            Ok(out) if out.success() => out.output,
+            Ok(out) => {
+                tracing::debug!(exit = out.exit_code, "builds of a repository not read");
+                return None; // silent-ok: whoever pushes is told to look
+            }
+            Err(error) => {
+                tracing::debug!(%error, "builds of a repository not read");
+                return None; // silent-ok: whoever pushes is told to look
+            }
+        };
+        let main = main.strip_prefix("origin/").unwrap_or(main);
+        Some(out.lines().any(|branch| branch.trim() == main))
+    }
+
+    /// What will wake `thread` by itself: its automations that are on, each
+    /// with when it runs next.
+    pub async fn wakes_itself(&self, thread: &ThreadId) -> Result<Vec<(String, Option<Millis>)>> {
+        self.store()
+            .rows(
+                "SELECT title, next_run_at FROM orch_schedules WHERE thread_id = ?1 \
+                 AND enabled = 1 AND (new_thread = 0 OR script IS NOT NULL) ORDER BY next_run_at",
+                vec![s(thread.as_str())],
+                |r| {
+                    let mut c = Cols::new(r);
+                    Ok((c.text()?, c.oint()?))
+                },
+            )
+            .await
     }
 }
 
@@ -475,6 +610,10 @@ mod tests {
         assert_eq!(
             read("Thinking about it.\n**Do:** Answer.\n**Say:** Seedlings"),
             Some(Verdict::Answer("Seedlings".into()))
+        );
+        assert_eq!(
+            read("Do: ship\nSay: Fixed and tested."),
+            Some(Verdict::Ship("Fixed and tested.".into()))
         );
         assert_eq!(
             read("do: DONE\nsay: Out."),

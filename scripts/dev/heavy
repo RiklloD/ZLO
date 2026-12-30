@@ -34,7 +34,7 @@ owed_mb() { # what Blood runs under way will still take before they are at their
 room_mb() { echo $(($(awk '/^MemAvailable/{print int($2/1024)}' "$meminfo") - $(owed_mb))); }
 
 exec 9>>"${HEAVY_LOCK:-${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}/zlo-heavy.$(id -u).lock}"
-flock -n 9 || { echo "heavy: waiting for another heavy command to end" >&2; flock 9; }
+flock -n 9 || { echo "heavy: waiting for another heavy command to end" >&2; until flock -w 60 9; do :; done; }
 
 need=${HEAVY_NEED_MB:-6000} until=$((SECONDS + ${HEAVY_WAIT_S:-600})) told=
 while room=$(room_mb); [ "$room" -lt "$need" ] && [ $SECONDS -lt $until ]; do

@@ -5,7 +5,9 @@
 //! open while one runs, and then until Claude has answered its end: the CLI
 //! starts that turn itself (checked against 2.1.358: `task_notification`,
 //! then a `result` whose `origin` is the notification's run). Both waits
-//! are bounded: a server never ends.
+//! are bounded: a server never ends. What tells a long build from a server
+//! is what its processes do ([`Processes`]): a test run whose output goes
+//! through `tail`, or one that waits in line for its turn, prints nothing.
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -17,8 +19,13 @@ use tokio::time::Instant;
 /// How long background work may stay quiet (no frame, no new output) before
 /// the turn ends without it. A quiet server costs this much once.
 pub(super) const QUIET: Duration = Duration::from_secs(10 * 60);
-/// How long an answered turn waits for background work at all.
+/// How long an answered turn waits for background work that only prints.
 pub(super) const TOTAL: Duration = Duration::from_secs(60 * 60);
+/// How long it waits, in multiples of the total, for work that is seen to
+/// compute.
+pub(super) const AT_WORK: u32 = 6;
+/// Work uses at least this share of one processor; a server at rest does not.
+const BUSY_SHARE: u32 = 100;
 
 /// The two bounds of a wait on background work.
 #[derive(Debug, Clone, Copy)]
@@ -179,6 +186,89 @@ impl Background {
     }
 }
 
+/// The processes below a CLI: what they have computed so far, and when the
+/// latest was started.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Processes {
+    cpu: Duration,
+    youngest: Option<Duration>,
+}
+
+impl Processes {
+    /// Those below the process `root` now; `None` where they cannot be read.
+    pub(super) async fn below(root: i32) -> Option<Self> {
+        if !cfg!(unix) {
+            return None;
+        }
+        let listed = tokio::process::Command::new("ps")
+            .args(["-Ao", "pid=,ppid=,etime=,time="])
+            .env("LC_ALL", "C")
+            .kill_on_drop(true)
+            .output();
+        let listed = match tokio::time::timeout(Duration::from_secs(5), listed).await {
+            Ok(Ok(listed)) => listed,
+            Ok(Err(error)) => {
+                tracing::debug!(%error, "claude cli: processes not listed");
+                return None; // silent-ok: its output alone tells then
+            }
+            Err(_elapsed) => return None,
+        };
+        Some(Self::of(root, &String::from_utf8_lossy(&listed.stdout)))
+    }
+
+    fn of(root: i32, listed: &str) -> Self {
+        let rows: Vec<(i32, i32, Duration, Duration)> = listed
+            .lines()
+            .filter_map(|row| {
+                let mut words = row.split_whitespace();
+                let pid = words.next()?.parse().ok()?; // silent-ok: not a row
+                let parent = words.next()?.parse().ok()?; // silent-ok: not a row
+                Some((pid, parent, clock(words.next()?)?, clock(words.next()?)?))
+            })
+            .collect();
+        let mut found = Self {
+            cpu: Duration::ZERO,
+            youngest: None,
+        };
+        let mut below = vec![root];
+        let mut seen = HashSet::from([root]);
+        while let Some(parent) = below.pop() {
+            for (pid, _, age, cpu) in rows.iter().filter(|(_, of, ..)| *of == parent) {
+                if seen.insert(*pid) {
+                    below.push(*pid);
+                    found.cpu += *cpu;
+                    found.youngest = Some(found.youngest.map_or(*age, |y| y.min(*age)));
+                }
+            }
+        }
+        found
+    }
+
+    /// Whether something was done in the last `span`, `before` being how it
+    /// was at its start: a process was started, or time was computed.
+    pub(super) fn worked_since(&self, before: Option<&Self>, span: Duration) -> bool {
+        let started = self.youngest.is_some_and(|age| age < span);
+        // Processes that ended took their time with them.
+        let computed = before.is_some_and(|b| self.cpu.saturating_sub(b.cpu) >= span / BUSY_SHARE);
+        started || computed
+    }
+}
+
+/// `[[days-]hours:]minutes:seconds`, as `ps` writes a time on Linux and
+/// macOS (there with hundredths).
+fn clock(text: &str) -> Option<Duration> {
+    let (days, rest) = match text.split_once('-') {
+        Some((days, rest)) => (days.parse::<u64>().ok()?, rest), // silent-ok: not a time
+        None => (0, text),
+    };
+    let mut seconds = 0u64;
+    for part in rest.split(':') {
+        let whole = part.split('.').next()?;
+        seconds = seconds * 60 + whole.parse::<u64>().ok()?; // silent-ok: not a time
+    }
+    Some(Duration::from_secs(days * 86_400 + seconds))
+}
+
 /// When one of `outputs` was last written to, if that is less than `quiet`
 /// ago: a build that prints is at work although the CLI says nothing.
 pub(super) async fn last_written(outputs: Vec<PathBuf>, quiet: Duration) -> Option<Instant> {
@@ -196,4 +286,50 @@ pub(super) async fn last_written(outputs: Vec<PathBuf>, quiet: Duration) -> Opti
     }
     let age = newest.filter(|age| *age < quiet)?;
     Instant::now().checked_sub(age)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_silent_build_is_at_work_and_a_server_at_rest_is_not() {
+        let ps = |cpu: &str, age: &str| {
+            format!(
+                "  10   1 01:00:00 00:05:00\n  11  10 50:00 00:00:01\n \
+                 12  11 {age} {cpu}\n  99   1 00:01 09:00:00\n"
+            )
+        };
+        let ten = Duration::from_secs(600);
+        let before = Processes::of(10, &ps("0:00.40", "20:00"));
+        assert_eq!(
+            before.cpu,
+            Duration::from_secs(1),
+            "the CLI's own is no work"
+        );
+        // Nothing started, nothing computed: a server.
+        let server = Processes::of(10, &ps("0:03.10", "30:00"));
+        assert!(!server.worked_since(Some(&before), ten));
+        let build = Processes::of(10, &ps("00:04:00", "30:00"));
+        assert!(build.worked_since(Some(&before), ten));
+        assert!(!build.worked_since(None, ten), "not known since when");
+        // A script that looks once a minute whether it is its turn.
+        let in_line = Processes::of(10, &ps("00:00:00", "00:40"));
+        assert!(in_line.worked_since(Some(&before), ten));
+        assert_eq!(clock("2-01:00:05"), Some(Duration::from_secs(176_405)));
+        assert_eq!(clock("-"), None);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_processes_below_are_found() {
+        let mut child = tokio::process::Command::new("sleep")
+            .arg("20")
+            .spawn()
+            .unwrap();
+        let me = i32::try_from(std::process::id()).unwrap();
+        let seen = Processes::below(me).await.unwrap();
+        assert!(seen.worked_since(None, Duration::from_secs(60)), "{seen:?}");
+        child.kill().await.unwrap();
+    }
 }

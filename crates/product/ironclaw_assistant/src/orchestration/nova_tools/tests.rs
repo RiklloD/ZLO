@@ -2287,6 +2287,8 @@ async fn nova_cannot_act_on_her_own_conversation_or_a_gate() {
 #[path = "own_work_tests.rs"]
 mod own_work_tests;
 // arch-exempt: large_file, only the house the tests share; the new ones are in care_tests.rs, plan #0000
+#[path = "agentic_tests.rs"]
+mod agentic;
 #[path = "care_tests.rs"]
 mod care;
 #[path = "routing_tests.rs"]

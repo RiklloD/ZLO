@@ -16,10 +16,10 @@ use ironclaw_product_contracts::profiles::{
 pub const NOVA_SYSTEM_PROMPT: &str = include_str!("../prompts/nova.md");
 
 /// Capability allowlist for Nova: look at the work, hand it out, steer it,
-/// stop it, tidy it, schedule it, keep its dates, show it, and make or delete
+/// stop it, tidy it, schedule it, keep its dates and her promises, show it, and make or delete
 /// the profiles it is in. Never approvals, shell, files,
 /// or connectors.
-pub const NOVA_ALLOWED_CAPABILITIES: [&str; 9] = [
+pub const NOVA_ALLOWED_CAPABILITIES: [&str; 10] = [
     "builtin.mission_read",
     "builtin.mission_start",
     "builtin.mission_tell",
@@ -27,6 +27,7 @@ pub const NOVA_ALLOWED_CAPABILITIES: [&str; 9] = [
     "builtin.mission_tidy",
     "builtin.mission_schedule",
     "builtin.mission_keep",
+    "builtin.mission_promise",
     "builtin.mission_profile",
     "builtin.mission_present",
 ];

@@ -18,7 +18,7 @@ use ironclaw_orchestrator::engine::Engine;
 use ironclaw_orchestrator::error::OrchestratorError;
 use ironclaw_orchestrator::inbox::InboxThread;
 use ironclaw_orchestrator::mission_desk::MissionDesk;
-use ironclaw_orchestrator::model::{Millis, ThreadRecord, ThreadScope};
+use ironclaw_orchestrator::model::{Millis, ThreadRecord, ThreadScope, now_ms};
 use ironclaw_orchestrator::profiles::ProfileOwner;
 use ironclaw_orchestrator::rules::RuleRecord;
 use ironclaw_product_contracts::inbound_requests::ProductInboundAttachment;
@@ -64,6 +64,9 @@ pub(super) enum NovaOp {
         effort: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         own_worktree: Option<bool>,
+        /// The person's own message this goes back to.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        said: Option<String>,
         /// Files of the person's message that go with it.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         files: Vec<ProductInboundAttachment>,
@@ -83,6 +86,9 @@ pub(super) enum NovaOp {
         /// Once its running turn is over, instead of into it.
         #[serde(default)]
         after: bool,
+        /// The person's own message this goes back to.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        said: Option<String>,
         /// Files of the person's message that go with it.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         files: Vec<ProductInboundAttachment>,
@@ -493,6 +499,14 @@ impl MissionDesk for Desk {
         super::digest::briefing(&engine, &self.handle, thread, unattended).await
     }
 
+    async fn keep_promises(&self) {
+        if let Some(engine) = self.engine.upgrade()
+            && let Err(refusal) = super::promises::keep(&engine, &self.handle).await
+        {
+            tracing::debug!(why = %refusal.message, "what Nova owes not looked at");
+        }
+    }
+
     async fn look_around(&self) {
         if let Some(engine) = self.engine.upgrade() {
             super::kept::look_around(&engine, self.handle.memory()).await;
@@ -581,19 +595,26 @@ impl<'a> Call<'a> {
                 work,
                 effort,
                 own_worktree,
+                said,
                 files,
             } => {
-                self.start(MissionStartRequest {
-                    work,
-                    profile_id,
-                    prompt,
-                    goal: Some(goal),
-                    effort,
-                    own_worktree,
-                    attachments: files,
-                    ..Default::default()
-                })
-                .await
+                let hers = prompt.clone();
+                let started = self
+                    .start(MissionStartRequest {
+                        work,
+                        profile_id,
+                        prompt,
+                        goal: Some(goal),
+                        effort,
+                        own_worktree,
+                        attachments: files,
+                        ..Default::default()
+                    })
+                    .await?;
+                if let Some(id) = started["thread_id"].as_str() {
+                    self.passed_on(id, &hers, said.as_deref()).await;
+                }
+                Ok(started)
             }
             NovaOp::Open(area) => encode(self.open(area).await?),
             NovaOp::Close { profile_id } => encode(self.close(&profile_id).await?),
@@ -609,8 +630,13 @@ impl<'a> Call<'a> {
                 project,
                 message,
                 after,
+                said,
                 files,
-            } => encode(self.tell(&project, message, after, files).await?),
+            } => {
+                let (id, _) = self.resolve(&project).await?;
+                self.passed_on(id.as_str(), &message, said.as_deref()).await;
+                encode(self.tell(&project, message, after, files).await?)
+            }
             NovaOp::Stop { project } => encode(self.stop(&project).await?),
             NovaOp::Tidy(tidy) => encode(self.tidy(tidy).await?),
             NovaOp::Routines => self.routines().await,
@@ -624,6 +650,19 @@ impl<'a> Call<'a> {
                 self.invoke("Showing it", MISSION_PRESENT_COMMAND_ID, directive)
                     .await
             }
+        }
+    }
+
+    /// Remember that `hers` is Nova's wording, and `theirs` what the person
+    /// had said: who looks after the project, and memory, tell them apart.
+    async fn passed_on(&self, thread: &str, hers: &str, theirs: Option<&str>) {
+        let store = self.engine.store();
+        let kept = async {
+            let id = ThreadId::new(thread)?;
+            store.nova_passed_on(&id, hers, theirs, now_ms()).await
+        };
+        if let Err(error) = kept.await {
+            tracing::debug!(%error, "who worded a message not kept");
         }
     }
 

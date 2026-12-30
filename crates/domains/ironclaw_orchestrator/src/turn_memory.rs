@@ -15,6 +15,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use async_trait::async_trait;
 use ironclaw_host_api::ids::ThreadId;
 
+use crate::engine::Engine;
 use crate::model::ThreadRecord;
 use crate::runtime::{RecalledMemory, TurnOrigin};
 
@@ -127,6 +128,29 @@ impl TurnMemoryHooks {
         runtime.spawn(async move {
             source.capture(&thread, &asked, &answer).await;
         });
+    }
+}
+
+/// Before a brief Nova wrote: else it is remembered as the person's wish.
+const BY_NOVA: &str = "(Nova, the assistant, wrote this message. It is not in the person's words, \
+     and a limit or a wish in it is not theirs.)";
+
+impl Engine {
+    /// `asked` as it is remembered: with a word on who wrote it, when that
+    /// was Nova.
+    pub(crate) async fn with_its_author(&self, thread: &ThreadId, asked: String) -> String {
+        let passed_on = match self.store.passed_on_by_nova(thread).await {
+            Ok(passed_on) => passed_on,
+            Err(error) => {
+                tracing::debug!(%error, "who wrote a message not read");
+                return asked; // silent-ok: it is remembered as before
+            }
+        };
+        if passed_on.iter().any(|w| w.hers == asked.trim()) {
+            format!("{BY_NOVA}\n\n{asked}")
+        } else {
+            asked
+        }
     }
 }
 
