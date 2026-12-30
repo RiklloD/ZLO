@@ -630,7 +630,11 @@ async fn profile_soul_skills_and_folder_reach_the_cli() {
                 &dir.path().join("work"),
             ));
     std::fs::create_dir_all(&shared).unwrap();
-    std::fs::write(shared.join(format!("{session}.jsonl")), "").unwrap();
+    std::fs::write(
+        shared.join(format!("{session}.jsonl")),
+        "{\"type\":\"user\",\"message\":{\"content\":\"hi\"}}\n",
+    )
+    .unwrap();
     let profile_for_worktree = profile.clone();
     let mut turn = input();
     turn.profile = Some(profile);
@@ -1307,10 +1311,9 @@ async fn a_steer_is_read_in_turn_and_a_dropped_one_comes_back_unread() {
     assert_eq!(answers.len(), 2, "{answers:?}");
     assert!(answers[0].contains(r#""request_id":"h0""#) && answers[0].contains("allow"));
     assert!(answers[1].contains(r#""request_id":"h2""#) && answers[1].contains("allow"));
-    // A steer uses `priority: "now"` (matching T3 Code) to interrupt in-flight
-    // streaming/tools so Claude reads it immediately.
+    // A steer waits for the calls in flight, and cancels none of them.
     let steer = std::fs::read_to_string(dir.path().join("input.log")).unwrap();
-    assert!(steer.contains(r#""priority":"now""#), "{steer}");
+    assert!(steer.contains(r#""priority":"next""#), "{steer}");
 
     let outcome = sink.finished.lock().unwrap()[0].clone();
     assert_eq!(outcome.status, TurnEndStatus::Completed);
@@ -1620,7 +1623,7 @@ async fn a_steer_before_the_prompt_is_written_joins_the_turn_or_comes_back_unrea
             assert_eq!(lines.len(), 2, "{log}");
             assert!(!lines[0].contains("early words"), "prompt first: {log}");
             assert!(lines[1].contains("early words"), "{log}");
-            assert!(lines[1].contains(r#""priority":"now""#), "{log}");
+            assert!(lines[1].contains(r#""priority":"next""#), "{log}");
             assert!(sink.unread.lock().unwrap().is_empty());
             assert_eq!(outcome.status, TurnEndStatus::Completed);
             assert_eq!(outcome.final_text.as_deref(), Some("first\n\nsteered"));
@@ -2813,4 +2816,373 @@ async fn a_native_fork_resumes_a_copy_of_its_parents_session() {
     wait_for(|| sink.finished.lock().unwrap().len() == 1).await;
     let args = std::fs::read_to_string(&log).unwrap();
     assert!(args.contains(&format!("--resume {fork_session}")), "{args}");
+}
+
+// ── Background commands, steers and failures as T3 Code handles them ────────
+
+/// The 2.1.358 frames around a command (its call and its task).
+const TASKS: &str = r#"
+call() { echo "{\"type\":\"assistant\",\"message\":{\"id\":\"m1\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-opus-5-6\",\"content\":[{\"type\":\"tool_use\",\"id\":\"$1\",\"name\":\"Bash\",\"input\":{\"command\":\"make\"}}]},\"parent_tool_use_id\":null,\"session_id\":\"s\",\"uuid\":\"u1\"}"; }
+started() { echo "{\"type\":\"system\",\"subtype\":\"task_started\",\"task_id\":\"$1\",\"run_id\":\"r-$1\",\"tool_use_id\":\"$2\",\"description\":\"d\",\"is_backgrounded\":$3,\"task_type\":\"local_bash\",\"uuid\":\"u\",\"session_id\":\"s\"}"; }
+running() { echo "{\"type\":\"system\",\"subtype\":\"background_tasks_changed\",\"tasks\":[$1],\"uuid\":\"u\",\"session_id\":\"s\"}"; }
+returned() { echo "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"$1\",\"content\":\"In the background.\"}]},\"parent_tool_use_id\":null,\"session_id\":\"s\",\"uuid\":\"u\",\"tool_use_result\":{\"backgroundTaskId\":\"$2\",\"backgroundOutputPath\":\"@DIR@/$2.output\"}}"; }
+ended() { echo "{\"type\":\"system\",\"subtype\":\"task_notification\",\"task_id\":\"$1\",\"run_id\":\"r-$1\",\"status\":\"completed\",\"output_file\":\"\",\"summary\":\"done\",\"uuid\":\"u\",\"session_id\":\"s\"}"; }
+woke() { echo "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"duration_ms\":5,\"duration_api_ms\":5,\"num_turns\":1,\"result\":\"$2\",\"session_id\":\"s\",\"total_cost_usd\":0,\"usage\":{\"input_tokens\":3,\"output_tokens\":4},\"origin\":{\"kind\":\"task-notification\",\"runId\":\"r-$1\"}}"; }
+moved() { echo "{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":\"ironclaw-move:$1\",\"response\":{\"backgrounded\":$2}}}"; }
+"#;
+
+/// A steer arrives while a command runs: the CLI is asked to move that
+/// command aside (again when it cannot yet), Claude reads the steer, and the
+/// turn stays open until the command ended and Claude answered that, with
+/// its tool calls still approved.
+#[tokio::test]
+async fn a_steer_moves_the_running_command_aside_and_the_turn_waits_for_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let sink = Arc::new(Recorder::default());
+    let bridge = CliBridge::new(Duration::from_secs(10));
+    let binary = fixture(
+        dir.path(),
+        &format!(
+            r#"{TASKS}
+call tu1; started t1 tu1 false
+read -r steer; echo "$steer" >> @DIR@/input.log
+b=$(uuid_of "$steer"); life "$b" queued
+read -r move; echo "$move" >> @DIR@/input.log; moved tu1 false
+read -r move; echo "$move" >> @DIR@/input.log
+running '{{"task_id":"t1","run_id":"r-t1"}}'; moved tu1 true; returned tu1 t1
+life "$b" started
+result "$a" "Four, and the build runs on."
+life "$a" completed; life "$b" completed
+sleep 0.6
+ended t1; running ""
+sleep 0.3
+hook h9 "ls out"
+read -r answer; echo "$answer" >> @DIR@/input.log
+returned h9 none
+sleep 0.3
+woke t1 "The build passed."
+read -r _eof && echo open >> @DIR@/input.log
+"#
+        ),
+    );
+    let rt = bridged_runtime(dir.path(), binary, &sink, Some(Arc::clone(&bridge)));
+    let thread = thread(&rt).await;
+    let mut events = bridge.subscribe();
+    rt.start_turn(&thread, input()).await.unwrap();
+    steer_when_ready(&rt, &thread, dir.path(), "/usr/bin/env, what is it?").await;
+    wait_for(|| {
+        let log = std::fs::read_to_string(dir.path().join("input.log"));
+        log.is_ok_and(|log| log.lines().count() == 3)
+    })
+    .await;
+    follow_turn(
+        &bridge,
+        &mut events,
+        &thread.thread_id,
+        Some(GateAnswer::Approve),
+    )
+    .await;
+    wait_for(|| sink.finished.lock().unwrap().len() == 1).await;
+
+    let log = std::fs::read_to_string(dir.path().join("input.log")).unwrap();
+    let sent: Vec<serde_json::Value> = log
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(sent.len(), 4, "{log}");
+    assert_eq!(sent[0]["priority"], "next");
+    assert_eq!(sent[0]["client_composed"], true, "a path is no command");
+    for request in &sent[1..3] {
+        assert_eq!(request["request"]["subtype"], "background_tasks");
+        assert_eq!(request["request"]["tool_use_id"], "tu1");
+    }
+    assert!(
+        sent[3]
+            .to_string()
+            .contains(r#""permissionDecision":"allow""#)
+    );
+    let outcome = sink.finished.lock().unwrap()[0].clone();
+    assert_eq!(outcome.status, TurnEndStatus::Completed);
+    assert_eq!(
+        outcome.final_text.as_deref(),
+        Some("Four, and the build runs on.\n\nThe build passed.")
+    );
+    assert!(sink.unread.lock().unwrap().is_empty());
+}
+
+/// A server never ends: once it has been quiet for the bound (its output
+/// counts as life) the turn ends with its answer and says what it stopped.
+/// A Stop while the turn only waits for it keeps the answer too.
+#[tokio::test]
+async fn a_background_server_holds_the_turn_only_so_long() {
+    for stop in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let sink = Arc::new(Recorder::default());
+        let bridge = CliBridge::new(Duration::from_secs(10));
+        let binary = fixture(
+            dir.path(),
+            &format!(
+                r#"{TASKS}
+call tu1; running '{{"task_id":"t1"}}'; started t1 tu1 true; returned tu1 t1
+result "$a" "The server is up."
+life "$a" completed
+touch @DIR@/answered
+for i in 1 2 3 4 5; do echo line >> @DIR@/t1.output; sleep 0.3; done
+touch @DIR@/silent
+read -r _eof
+sleep 20
+"#
+            ),
+        );
+        let quiet = Duration::from_millis(if stop { 30_000 } else { 800 });
+        let rt = bridged_runtime(dir.path(), binary, &sink, Some(Arc::clone(&bridge)))
+            .with_background_wait(quiet, Duration::from_secs(30))
+            .with_exit_grace(Duration::from_millis(300));
+        let thread = thread(&rt).await;
+        rt.start_turn(&thread, input()).await.unwrap();
+        wait_for(|| dir.path().join("answered").exists()).await;
+        if stop {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            rt.cancel(&thread, "stop").await.unwrap();
+        }
+        wait_for(|| sink.finished.lock().unwrap().len() == 1).await;
+        assert_eq!(dir.path().join("silent").exists(), !stop, "output is life");
+        let outcome = sink.finished.lock().unwrap()[0].clone();
+        assert_eq!(outcome.status, TurnEndStatus::Completed);
+        let text = outcome.final_text.unwrap();
+        assert!(text.starts_with("The server is up."), "{text}");
+        assert_eq!(text.contains("was stopped"), !stop, "{text}");
+    }
+}
+
+/// Claude took a steer into the conversation and was stopped before it said
+/// so: its journal is the evidence, and the steer does not come back.
+#[tokio::test]
+async fn a_steer_the_journal_holds_was_read_although_the_turn_was_stopped() {
+    let dir = tempfile::tempdir().unwrap();
+    let sink = Arc::new(Recorder::default());
+    let bridge = CliBridge::new(Duration::from_secs(10));
+    let folder = ironclaw_cli_providers::claude::project_dir_name(&dir.path().join("work"));
+    let projects = dir.path().join("projects").join(folder);
+    std::fs::create_dir_all(&projects).unwrap();
+    let binary = fixture(
+        dir.path(),
+        r#"read -r one; read -r two
+b=$(uuid_of "$one")
+echo "{\"type\":\"attachment\",\"attachment\":{\"type\":\"queued_command\",\"commandMode\":\"prompt\",\"prompt\":\"read me\",\"source_uuid\":\"$b\"}}" >> @DIR@/journal.jsonl
+touch @DIR@/taken
+sleep 20
+"#,
+    );
+    let rt = bridged_runtime(dir.path(), binary, &sink, Some(Arc::clone(&bridge)));
+    let thread = thread(&rt).await;
+    let session = thread.native_session_id.clone().unwrap();
+    std::os::unix::fs::symlink(
+        dir.path().join("journal.jsonl"),
+        projects.join(format!("{session}.jsonl")),
+    )
+    .unwrap();
+    rt.start_turn(&thread, input()).await.unwrap();
+    steer_when_ready(&rt, &thread, dir.path(), "read me").await;
+    steer_when_ready(&rt, &thread, dir.path(), "never seen").await;
+    wait_for(|| dir.path().join("taken").exists()).await;
+    rt.cancel(&thread, "stop").await.unwrap();
+    wait_for(|| sink.finished.lock().unwrap().len() == 1).await;
+    assert_eq!(*sink.unread.lock().unwrap(), ["never seen"]);
+}
+
+/// A failed turn says why in Claude Code's own words, or in ours when only
+/// the way it failed is known; what stderr holds is never shown. Only a
+/// limit that resets arms a later try.
+#[tokio::test]
+async fn a_failed_turn_says_why() {
+    let failed = |fields: &str| {
+        format!(
+            r#"echo '{{"type":"result","is_error":true,"duration_ms":5,"duration_api_ms":0,"num_turns":0,"session_id":"s","total_cost_usd":0,{fields}}}'"#
+        )
+    };
+    let blocked = r#"echo '{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","rateLimitType":"overage","overageDisabledReason":"org_level_disabled","resetsAt":4000000000},"session_id":"s","uuid":"u"}'
+"#;
+    let credits = failed(
+        r#""subtype":"success","api_error_status":429,"result":"API Error: Usage credits required for 1M context""#,
+    );
+    let cases = [
+        (
+            failed(
+                r#""subtype":"error_during_execution","errors":["Invalid settings in /home/ada/.claude/settings.json"]"#,
+            ),
+            "Claude Code: Invalid settings in a file",
+            None,
+        ),
+        (
+            failed(
+                r#""subtype":"success","api_error_status":529,"result":"API Error: 529 {\"type\":\"error\"}""#,
+            ),
+            "Claude is overloaded right now. Try again in a few minutes.",
+            None,
+        ),
+        (
+            failed(
+                r#""subtype":"error_during_execution","errors":["No conversation found with session ID: 5513404b"]"#,
+            ),
+            "Claude Code can no longer open this conversation. Start a new thread to go on.",
+            None,
+        ),
+        (
+            format!("{blocked}{credits}"),
+            "Claude Code: API Error: Usage credits required for 1M context",
+            None,
+        ),
+        (
+            "echo 'rotate: refusing to start: usage limit reached, resets at 2096-10-02T07:06:40Z' >&2; exit 1".to_string(),
+            "usage_limit: the Claude subscription limit is reached",
+            Some(4_000_000_000_000),
+        ),
+        (
+            "echo 'secret-host: boom' >&2; exit 3".to_string(),
+            "claude cli exited without a result (exit 3)",
+            None,
+        ),
+    ];
+    for (body, error, resets_at) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        let sink = Arc::new(Recorder::default());
+        let binary = script(
+            dir.path(),
+            "claude",
+            &format!("#!/bin/sh\nread -r _line\n{body}\n"),
+        );
+        let rt = runtime(dir.path(), binary, &sink);
+        let thread = thread(&rt).await;
+        rt.start_turn(&thread, input()).await.unwrap();
+        wait_for(|| sink.finished.lock().unwrap().len() == 1).await;
+        let outcome = sink.finished.lock().unwrap()[0].clone();
+        assert_eq!(outcome.status, TurnEndStatus::Failed);
+        assert_eq!(outcome.error.as_deref(), Some(error));
+        assert_eq!(outcome.usage_limit_resets_at, resets_at, "{error}");
+    }
+
+    // A program that is gone, and a script whose interpreter is.
+    let dir = tempfile::tempdir().unwrap();
+    let orphan = script(dir.path(), "claude", "#!/no/such/node\n");
+    for (binary, why) in [
+        (dir.path().join("gone"), "no longer where ZLO found it"),
+        (orphan, "such as node"),
+    ] {
+        let sink = Arc::new(Recorder::default());
+        let rt = runtime(dir.path(), binary, &sink);
+        let thread = thread(&rt).await;
+        let error = rt.start_turn(&thread, input()).await.unwrap_err();
+        assert!(error.to_string().contains(why), "{error}");
+    }
+}
+
+/// The CLI ended before it took the first prompt and left a transcript with
+/// only bookkeeping: it can be neither resumed nor started again, so the
+/// next turn puts it aside and starts anew.
+#[tokio::test]
+async fn a_session_without_a_conversation_starts_anew() {
+    let dir = tempfile::tempdir().unwrap();
+    let sink = Arc::new(Recorder::default());
+    let rt = runtime(
+        dir.path(),
+        script(
+            dir.path(),
+            "claude",
+            &format!(
+                "#!/bin/sh\necho \"$@\" > {}/args.log\nread -r _line\n",
+                dir.path().display()
+            ),
+        ),
+        &sink,
+    );
+    let thread = thread(&rt).await;
+    let session = thread.native_session_id.clone().unwrap();
+    let folder = ironclaw_cli_providers::claude::project_dir_name(&dir.path().join("work"));
+    let projects = dir.path().join("projects").join(folder);
+    std::fs::create_dir_all(&projects).unwrap();
+    let transcript = projects.join(format!("{session}.jsonl"));
+    std::fs::write(
+        &transcript,
+        "{\"type\":\"queue-operation\",\"operation\":\"enqueue\"}\n",
+    )
+    .unwrap();
+    rt.start_turn(&thread, input()).await.unwrap();
+    wait_for(|| sink.finished.lock().unwrap().len() == 1).await;
+    let args = std::fs::read_to_string(dir.path().join("args.log")).unwrap();
+    assert!(args.contains(&format!("--session-id {session}")), "{args}");
+    assert!(!transcript.exists());
+    assert_eq!(
+        std::fs::read_dir(&projects).unwrap().count(),
+        1,
+        "put aside, not deleted"
+    );
+}
+
+/// Newer models write what they say ahead of a tool call as a second
+/// thinking block. It is shown as text, live and in the history; other
+/// thinking stays thinking.
+#[tokio::test]
+async fn what_claude_says_ahead_of_a_tool_call_is_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let sink = Arc::new(Recorder::default());
+    let bridge = CliBridge::new(Duration::from_secs(10));
+    let folder = ironclaw_cli_providers::claude::project_dir_name(&dir.path().join("work"));
+    let projects = dir.path().join("projects").join(folder);
+    std::fs::create_dir_all(&projects).unwrap();
+    let binary = fixture(
+        dir.path(),
+        r#"ev() { echo "{\"type\":\"stream_event\",\"event\":$1,\"parent_tool_use_id\":null,\"session_id\":\"s\",\"uuid\":\"e\"}"; }
+open() { ev "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"$1\"}}"; }
+think() { open thinking; ev "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"$1\"}}"; }
+start() { ev "{\"type\":\"message_start\",\"message\":{\"model\":\"claude-opus-5-6\"}}"; }
+start; think "Weighing it."; think "Now the docs."; open tool_use; ev '{"type":"message_stop"}'
+start; think "One."; think "Two."; open text; ev '{"type":"message_stop"}'
+result "$a" "done"
+life "$a" completed
+read -r _eof
+"#,
+    );
+    let rt = bridged_runtime(dir.path(), binary, &sink, Some(Arc::clone(&bridge)));
+    let thread = thread(&rt).await;
+    let mut events = bridge.subscribe();
+    rt.start_turn(&thread, input()).await.unwrap();
+    let seen = follow_turn(&bridge, &mut events, &thread.thread_id, None).await;
+    let last = |pick: fn(&LiveEvent) -> Option<String>| {
+        seen.iter().rev().find_map(pick).unwrap_or_default()
+    };
+    let text = last(|e| match e {
+        LiveEvent::Text { body, .. } => Some(body.clone()),
+        _ => None,
+    });
+    let thinking = last(|e| match e {
+        LiveEvent::Thinking { body, .. } => Some(body.clone()),
+        _ => None,
+    });
+    assert_eq!(text, "Now the docs.");
+    assert!(
+        thinking.contains("One.") && thinking.contains("Two.") && !thinking.contains("docs"),
+        "{thinking}"
+    );
+
+    let row = |block: &str| {
+        format!(
+            r#"{{"type":"assistant","message":{{"id":"m1","model":"claude-opus-5-6","content":[{block}]}}}}"#
+        )
+    };
+    let journal = [
+        row(r#"{"type":"thinking","thinking":""}"#),
+        row(r#"{"type":"thinking","thinking":"Now the docs.\n\n"}"#),
+        row(r#"{"type":"tool_use","name":"Bash","input":{"command":"ls"}}"#),
+    ];
+    let session = thread.native_session_id.clone().unwrap();
+    std::fs::write(
+        projects.join(format!("{session}.jsonl")),
+        journal.join("\n"),
+    )
+    .unwrap();
+    let history = rt.history(&thread, 10).await.unwrap();
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0].text, "Now the docs.");
+    assert_eq!(history[0].tool_calls, ["Bash(ls)"]);
 }

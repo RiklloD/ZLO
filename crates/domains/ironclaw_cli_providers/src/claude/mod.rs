@@ -23,8 +23,10 @@
 //! account keeps them ([`ClaudeCliConfig::artifacts`]), and `--settings`
 //! lists only hot skills in full (`skills.rs`).
 
+mod background;
 mod compact;
 mod control;
+mod failure;
 mod fork;
 pub(crate) mod import;
 mod input;
@@ -36,6 +38,7 @@ mod stream;
 mod tasks;
 mod thinking;
 mod transcript;
+mod updates;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -72,16 +75,18 @@ pub(super) const KILL_GRACE: Duration = Duration::from_secs(2);
 /// How long the CLI may take to acknowledge the hook registration.
 const INIT_TIMEOUT: Duration = Duration::from_secs(60);
 /// How long the CLI may run on once the turn's result is in and its input
-/// is closed. The CLI does not exit while a background task of the session
-/// lives (a `run_in_background` call, or a Bash call moved to the
-/// background at its timeout); a hung one would hold the turn open forever.
-/// A process-per-turn session cannot use what such a task brings later:
-/// its wake-up turn finds input closed, so every tool call is denied. At
-/// the deadline the process group is killed and the turn ends with its
-/// result.
+/// is closed. Background commands were waited for before that, within the
+/// bounds of `background.rs`; the CLI does not exit while one still lives,
+/// and the turn it would start when one ends finds input closed, so every
+/// tool call is denied. At the deadline the process group is killed and the
+/// turn ends with its result.
 const EXIT_GRACE: Duration = Duration::from_secs(10);
 /// How long a tool call whose result never comes counts as the CLI working.
 const TOOL_BUSY_BOUND: Duration = Duration::from_secs(30 * 60);
+
+/// How the turn treats background commands, and what the CLI's words about
+/// one that ZLO moved mean.
+const BACKGROUND_PROMPT: &str = include_str!("../../prompts/claude_background.md");
 
 /// One Claude CLI account.
 #[derive(Debug, Clone)]
@@ -156,6 +161,8 @@ pub struct ClaudeCliRuntime {
     steer_idle_timeout: Duration,
     /// How long an unanswered tool call counts as work after the result.
     tool_busy_bound: Duration,
+    /// How long an answered turn waits for background commands.
+    background_wait: background::Bounds,
     /// How long the CLI may outlive its closed input after the result.
     exit_grace: Duration,
     /// Whether the binary takes the thinking-summary flag (`thinking.rs`).
@@ -195,8 +202,18 @@ impl TurnPlan<'_> {
         if self.closed {
             return crate::closed_note(self.profile, self.memory);
         }
-        crate::system_note(self.profile, self.goal, self.memory)
+        session_note(self.profile, self.goal, self.memory)
     }
+}
+
+/// What an ordinary session's system prompt gets from ZLO.
+fn session_note(
+    profile: Option<&TurnProfile>,
+    goal: Option<&str>,
+    memory: Option<&str>,
+) -> crate::context_meter::Notes {
+    crate::system_note(profile, goal, memory)
+        .instructions(Some(BACKGROUND_PROMPT.trim().to_string()))
 }
 
 /// A run's MCP grant: the token and the 0600 config file. Dropping it
@@ -238,6 +255,7 @@ impl ClaudeCliRuntime {
             steer_idle_timeout: steer::IDLE_TIMEOUT,
             tool_busy_bound: TOOL_BUSY_BOUND,
             write_timeout: input::DEFAULT_WRITE_TIMEOUT,
+            background_wait: background::Bounds::default(),
             exit_grace: EXIT_GRACE,
             idle_delay: compact::IDLE_DELAY,
             thinking_summaries: thinking::ThinkingSupport::probing(),
@@ -273,6 +291,25 @@ impl ClaudeCliRuntime {
     pub fn with_tool_busy_bound(mut self, bound: Duration) -> Self {
         self.tool_busy_bound = bound;
         self
+    }
+
+    /// Bound how long an answered turn waits for background commands: while
+    /// they are quiet, and in all. Tests shorten it.
+    pub fn with_background_wait(mut self, quiet: Duration, total: Duration) -> Self {
+        self.background_wait = background::Bounds { quiet, total };
+        self
+    }
+
+    /// Where the context is compacted, when that is short of the model's
+    /// window: the CLI still reports the whole window then.
+    fn compacts_at(&self) -> Option<u64> {
+        self.config.autocompact.or_else(|| {
+            compact_window(
+                std::env::var("CLAUDE_CODE_AUTO_COMPACT_WINDOW")
+                    .ok() // silent-ok: unset keeps the model's window
+                    .as_deref(),
+            )
+        })
     }
 
     /// Bound how long the CLI may run on after the result once its input
@@ -367,6 +404,20 @@ impl ClaudeCliRuntime {
             tokio::fs::rename(&source, &target).await
         };
         moved
+            .await
+            .map_err(|e| RuntimeError::Unavailable(format!("session transcript: {}", e.kind())))
+    }
+
+    /// A session whose first turn ended before the CLI took its prompt left
+    /// a transcript without a conversation, which would fail every later
+    /// turn. It is put aside, and the session starts anew under its id.
+    async fn drop_empty_session(&self, session_id: &str, dir: &Path) -> Result<(), RuntimeError> {
+        let path = self.transcript_path(dir, session_id);
+        if !path.is_file() || transcript::has_conversation(&path).await {
+            return Ok(());
+        }
+        let aside = path.with_extension(format!("jsonl.superseded-{}", now_ms()));
+        tokio::fs::rename(&path, &aside)
             .await
             .map_err(|e| RuntimeError::Unavailable(format!("session transcript: {}", e.kind())))
     }
@@ -640,6 +691,7 @@ impl ClaudeCliRuntime {
             .await
             .map_err(|e| RuntimeError::Unavailable(format!("work dir: {}", e.kind())))?;
         self.follow_session(&session_id, &plan.dir).await?;
+        self.drop_empty_session(&session_id, &plan.dir).await?;
         #[cfg(test)]
         crate::slot::PrepGate::pass(self.seams.prep_gate.as_ref()).await;
         let run_id = uuid::Uuid::new_v4().to_string();
@@ -668,8 +720,10 @@ impl ClaudeCliRuntime {
             &plan,
             thinking_summaries,
         );
-        let mut child = crate::rpc::start(&mut command)
-            .map_err(|e| RuntimeError::Unavailable(format!("spawn claude: {}", e.kind())))?;
+        let mut child = crate::rpc::start(&mut command).map_err(|e| {
+            tracing::debug!(error = %e, "claude cli: not started");
+            RuntimeError::Unavailable(failure::not_started(&self.config.binary, &e))
+        })?;
         let (Some(pgid), Some(stdin), Some(stdout), Some(stderr)) = (
             crate::rpc::group_of(&child),
             child.stdin.take(),
@@ -737,10 +791,19 @@ impl ClaudeCliRuntime {
             return Ok(run_id);
         }
 
-        tokio::spawn(async move {
+        // Kept (its beginning) only to recognise a start that failed.
+        let complaints = Arc::new(Mutex::new(String::new()));
+        let kept = Arc::clone(&complaints);
+        let mut stderr_read = tokio::spawn(async move {
             let mut lines = BufReader::new(stderr).lines();
             while let Ok(Some(line)) = lines.next_line().await {
                 tracing::debug!(target: "claude_cli", "stderr: {line}");
+                if let Ok(mut kept) = kept.lock()
+                    && kept.len() < failure::STDERR_KEPT
+                {
+                    kept.push_str(&line);
+                    kept.push('\n');
+                }
             }
         });
 
@@ -764,6 +827,9 @@ impl ClaudeCliRuntime {
         let steer_ack_timeout = self.steer_ack_timeout;
         let steer_idle_timeout = self.steer_idle_timeout;
         let exit_grace = self.exit_grace;
+        let background_wait = self.background_wait;
+        let compacts_at = self.compacts_at();
+        let transcript = self.transcript_path(&plan.dir, &session_id);
         let mut input_state = input.watch();
         // A turn whose task panics or is dropped is still reported failed.
         let mut report = ReportGuard::new(
@@ -784,7 +850,7 @@ impl ClaudeCliRuntime {
                 bridge.turn_started(&thread_id, &run);
                 bridge.turn_works_in(&thread_id, &run, &folder);
             }
-            let mut fold = TurnFold::default();
+            let mut fold = TurnFold::compacting_at(compacts_at);
             let mut skill_watch = skills::SkillWatch::default();
             let mut refused = None;
             let mut lines = BufReader::new(stdout).lines();
@@ -793,6 +859,8 @@ impl ClaudeCliRuntime {
             let mut steer_deadline: Option<tokio::time::Instant> = None;
             let mut exit_deadline: Option<tokio::time::Instant> = None;
             let mut quiet_from = tokio::time::Instant::now();
+            // Since when the turn waits only for background commands.
+            let mut waits_since: Option<tokio::time::Instant> = None;
             loop {
                 // Nothing more can be asked of the CLI, so its exit is waited
                 // for only so long: the result is in and input is closed (or
@@ -803,13 +871,19 @@ impl ClaudeCliRuntime {
                     let settled = fold.has_result()
                         && (state != InputState::Open
                             || control::with_ledger(&steers, |l| l.may_close()));
-                    if settled && !cancelled.load(std::sync::atomic::Ordering::SeqCst) {
-                        fold.answered_before_stop();
+                    let answered = control::with_ledger(&steers, |l| l.answered());
+                    if !cancelled.load(std::sync::atomic::Ordering::SeqCst) {
+                        fold.answered_before_stop(settled || (fold.has_result() && answered));
+                    }
+                    if !answered {
+                        waits_since = None;
                     }
                     if settled || state == InputState::Failed {
                         if state == InputState::Failed && !fold.has_result() {
                             refused = Some("claude cli stopped taking input");
                         }
+                        // Whatever frame settled it: the CLI exits only on EOF.
+                        input.close(false);
                         exit_deadline = Some(tokio::time::Instant::now() + exit_grace);
                     }
                 }
@@ -835,7 +909,36 @@ impl ClaudeCliRuntime {
                         .filter(|t| t.holding_open())
                         .map(|t| (t.answers(), t.busy_until()))
                 };
-                let next = if let Some((answers, busy_until)) = idle {
+                let background = if steer_wait || exit_deadline.is_some() || idle.is_some() {
+                    None
+                } else {
+                    control::with_ledger(&steers, |l| {
+                        l.waiting_for_background().then(|| l.background.outputs())
+                    })
+                };
+                let next = if let Some(outputs) = background {
+                    let since = *waits_since.get_or_insert_with(tokio::time::Instant::now);
+                    let last = since + background_wait.total;
+                    let deadline = last.min(quiet_from + background_wait.quiet);
+                    tokio::select! {
+                        next = lines.next_line() => next,
+                        Ok(()) = input_state.changed() => continue,
+                        () = tokio::time::sleep_until(deadline) => {
+                            let written =
+                                background::last_written(outputs, background_wait.quiet).await;
+                            if let Some(written) = written.filter(|_| deadline < last) {
+                                quiet_from = quiet_from.max(written);
+                                continue;
+                            }
+                            tracing::debug!("claude cli: background commands not waited for");
+                            fold.left_commands_running();
+                            if let Some(turn) = &bridged {
+                                turn.give_up_on_background();
+                            }
+                            continue;
+                        }
+                    }
+                } else if let Some((answers, busy_until)) = idle {
                     let idle_deadline = quiet_from + steer_idle_timeout;
                     tokio::select! {
                         next = lines.next_line() => next,
@@ -855,7 +958,7 @@ impl ClaudeCliRuntime {
                                 "claude cli: idle with steers open after the result; input closed"
                             );
                             if let Some(turn) = &bridged {
-                                turn.give_up_on_steers().await;
+                                turn.give_up_on_steers();
                             }
                             continue;
                         }
@@ -868,7 +971,7 @@ impl ClaudeCliRuntime {
                         Err(_) => {
                             tracing::debug!("claude cli: steer never acknowledged; input closed");
                             if let Some(turn) = &bridged {
-                                turn.give_up_on_steers().await;
+                                turn.give_up_on_steers();
                             }
                             continue;
                         }
@@ -950,6 +1053,15 @@ impl ClaudeCliRuntime {
             };
             // The CLI is reaped (or its tree ended): nothing left to guard.
             group.disarm();
+            if !fold.has_result() {
+                // What a leftover process holds open is not waited for.
+                let read = tokio::time::timeout(Duration::from_millis(500), &mut stderr_read).await;
+                if read.is_err() {
+                    tracing::debug!("claude cli: stderr still open");
+                }
+                let said = complaints.lock().map(|s| s.clone()).unwrap_or_default(); // silent-ok: a poisoned buffer only follows a panic elsewhere
+                fold.failed_to_start(failure::failed_start(&said, now_ms()));
+            }
             let mut outcome =
                 fold.outcome(cancelled.load(std::sync::atomic::Ordering::SeqCst), exit);
             if let Some(reason) = refused {
@@ -963,6 +1075,14 @@ impl ClaudeCliRuntime {
             // fails the turn, naming it.
             input.close_now().await;
             let stopped = cancelled.load(std::sync::atomic::Ordering::SeqCst);
+            // Claude can take a steer and be stopped before it says so: what
+            // its journal holds was read, and is not sent again.
+            let unproven = control::with_ledger(&steers, |l| l.unproven());
+            if !unproven.is_empty() {
+                for uuid in transcript::read_steers(&transcript, &unproven).await {
+                    control::with_ledger(&steers, |l| l.found_in_journal(&uuid));
+                }
+            }
             report_reads(&sink, &thread_id, &run, &steers).await;
             let settlement = control::with_ledger(&steers, |l| l.settle(stopped));
             // Unconfirmed ones (written, no word either way) become the
@@ -1142,10 +1262,7 @@ impl TurnRuntime for ClaudeCliRuntime {
         self.sent.sample(thread, || {
             let listing = skills::unmanaged_listing(profile.and_then(|p| p.skills.as_ref()));
             let mcp = self.bridge.as_ref().is_some_and(|b| b.mcp_url().is_some());
-            (
-                crate::system_note(profile, goal, None).instructions(listing),
-                mcp,
-            )
+            (session_note(profile, goal, None).instructions(listing), mcp)
         })
     }
 
@@ -1262,11 +1379,11 @@ impl TurnRuntime for ClaudeCliRuntime {
         self.bridge.is_some()
     }
 
-    /// `priority: "now"` interrupts in-flight streaming and tool calls
-    /// (matching T3 Code's `activeSteeringInterruptsTools: true`), so
-    /// automatic input never steers it.
+    /// Claude reads a steer between its steps and a command in the way moves
+    /// aside and runs on (`steer.rs`), so a delegated result reaches a
+    /// running turn too, as in T3 Code.
     fn steer_interrupts_tools(&self) -> bool {
-        true
+        false
     }
 
     async fn steer(
@@ -1442,6 +1559,19 @@ pub fn autocompact_setting(raw: Option<&str>) -> Option<u64> {
         );
         None
     }
+}
+
+/// `CLAUDE_CODE_AUTO_COMPACT_WINDOW` as the CLI reads it: tokens, with an
+/// optional `k` or `m`.
+fn compact_window(raw: Option<&str>) -> Option<u64> {
+    let raw = raw?.trim().to_ascii_lowercase();
+    let (number, unit) = match (raw.strip_suffix('k'), raw.strip_suffix('m')) {
+        (Some(number), _) => (number, 1_000),
+        (_, Some(number)) => (number, 1_000_000),
+        _ => (raw.as_str(), 1),
+    };
+    let number: u64 = number.trim().parse().ok()?; // silent-ok: the CLI ignores a malformed value too
+    number.checked_mul(unit).filter(|tokens| *tokens > 0)
 }
 
 /// The CLI default login, plus `~/.claude-account2` as [`second_account`]

@@ -16,11 +16,18 @@ use serde_json::{Value, json};
 use super::input::Input;
 use super::steer::SteerLedger;
 use super::tasks::TaskRefresher;
+use super::updates::{Said, UpdateSplitter};
 use crate::bridge::{CallClaim, CliBridge, Receipt, ToolDecision};
 use crate::interaction;
 
 const INIT_REQUEST_ID: &str = "ironclaw-init";
 const HOOK_CALLBACK_ID: &str = "ironclaw-approval";
+/// The id of a request to move a command aside: this, then its call's id.
+const MOVE_REQUEST_PREFIX: &str = "ironclaw-move:";
+/// The CLI shows a command a moment before it can move it: how often it is
+/// asked, and how long the driver waits in between.
+const MOVE_ATTEMPTS: u8 = 5;
+const MOVE_RETRY: std::time::Duration = std::time::Duration::from_secs(1);
 
 pub(super) type SharedSteers = Arc<std::sync::Mutex<SteerLedger>>;
 
@@ -109,16 +116,18 @@ fn user_line(run_id: &str, content: serde_json::Value) -> String {
     .to_string()
 }
 
-/// A steer as a user message. `priority: "now"` (matching T3 Code's
-/// `ClaudeAdapterV2.steerTurn`): interrupts in-flight streaming or tool
-/// execution so Claude reads the steer immediately rather than waiting for
-/// the entire tool loop to finish. The intermediate `aborted_streaming` /
-/// `aborted_tools` `result` frame is absorbed by `SteerLedger` and `TurnFold`.
+/// A steer as a user message, read as soon as the calls in flight have
+/// returned (`priority: "next"`, see `steer.rs`). The CLI holds a message
+/// that starts with a slash back as a command of its own; one that starts
+/// with a path is marked as composed here, so it is read as words.
 pub(super) async fn steer_message(uuid: &str, text: &str) -> String {
     let line = prompt_with_images(uuid, text).await;
     match serde_json::from_str::<Value>(&line) {
         Ok(mut frame) => {
-            frame["priority"] = json!("now");
+            frame["priority"] = json!("next");
+            if starts_with_path(text) {
+                frame["client_composed"] = json!(true);
+            }
             frame.to_string()
         }
         Err(error) => {
@@ -126,6 +135,24 @@ pub(super) async fn steer_message(uuid: &str, text: &str) -> String {
             line
         }
     }
+}
+
+/// `/usr/bin/x …`: a second slash in the first word, unlike `/compact`.
+fn starts_with_path(text: &str) -> bool {
+    text.split_whitespace()
+        .next()
+        .filter(|_| text.starts_with('/'))
+        .and_then(|word| word.strip_prefix('/'))
+        .is_some_and(|rest| rest.contains('/'))
+}
+
+fn move_request(call: &str) -> String {
+    json!({
+        "type": "control_request",
+        "request_id": format!("{MOVE_REQUEST_PREFIX}{call}"),
+        "request": {"subtype": "background_tasks", "tool_use_id": call},
+    })
+    .to_string()
 }
 
 pub(super) fn with_ledger<T>(steers: &SharedSteers, f: impl FnOnce(&mut SteerLedger) -> T) -> T {
@@ -212,6 +239,10 @@ pub(super) struct BridgedTurn {
     /// The next text delta opens a new text block.
     new_block: bool,
     new_thinking_block: bool,
+    /// Which thinking of the message in flight is a line for the person.
+    updates: UpdateSplitter,
+    /// Commands the CLI was asked to move aside, and how often.
+    moves: std::collections::HashMap<String, u8>,
     /// Tool calls the model made whose results are not back yet, and when
     /// each was seen; one older than `tool_bound` no longer counts as work.
     inflight: std::collections::HashMap<String, std::time::Instant>,
@@ -366,6 +397,8 @@ impl BridgedTurn {
             task_calls: HashSet::new(),
             new_block: false,
             new_thinking_block: false,
+            updates: UpdateSplitter::default(),
+            moves: std::collections::HashMap::new(),
             inflight: std::collections::HashMap::new(),
             tool_bound: turn.tool_bound,
             answering: Arc::default(),
@@ -423,11 +456,47 @@ impl BridgedTurn {
         }
     }
 
-    /// The CLI ignored a steer for [`super::steer::ACK_TIMEOUT`]: end its
-    /// input so it can finish; the steer is reported unread.
-    pub(super) async fn give_up_on_steers(&self) {
+    /// The CLI ignored a steer for [`super::steer::ACK_TIMEOUT`], or went
+    /// silent on what it owed: end its input so it can finish, unless a
+    /// background command still runs; the steer is reported unread.
+    pub(super) fn give_up_on_steers(&self) {
         with_ledger(&self.steers, SteerLedger::abandon);
-        self.input.close(true);
+        self.input.close(false);
+    }
+
+    /// The bounds on background work passed: end the input, and with it
+    /// what still runs.
+    pub(super) fn give_up_on_background(&self) {
+        with_ledger(&self.steers, |l| l.background.give_up());
+        self.input.close(false);
+    }
+
+    /// Ask the CLI to move every command a waiting steer has to wait for.
+    fn move_commands_aside(&mut self) {
+        for call in with_ledger(&self.steers, |l| l.commands_in_the_way()) {
+            if let std::collections::hash_map::Entry::Vacant(first) = self.moves.entry(call) {
+                self.input.frame_unawaited(move_request(first.key()));
+                first.insert(1);
+            }
+        }
+    }
+
+    /// The CLI's answer to a move: "not yet" is asked again a little later.
+    fn on_move_answer(&mut self, call: &str, response: &Value) {
+        if response["response"]["backgrounded"] != false
+            || !with_ledger(&self.steers, |l| l.background.is_movable(call))
+        {
+            return;
+        }
+        let Some(asked) = self.moves.get_mut(call).filter(|n| **n < MOVE_ATTEMPTS) else {
+            return;
+        };
+        *asked += 1;
+        let (input, line) = (self.input.clone(), move_request(call));
+        tokio::spawn(async move {
+            tokio::time::sleep(MOVE_RETRY).await;
+            input.frame_unawaited(line);
+        });
     }
 
     pub(super) async fn on_line(&mut self, line: &str) -> Step {
@@ -435,6 +504,7 @@ impl BridgedTurn {
             return Step::Continue;
         };
         with_ledger(&self.steers, |l| l.observe(&frame));
+        self.move_commands_aside();
         match frame.get("type").and_then(Value::as_str) {
             Some("control_response") => return self.on_ack(&frame["response"]).await,
             Some("control_request") => self.on_request(&frame).await,
@@ -452,14 +522,20 @@ impl BridgedTurn {
                 self.inflight.clear();
                 self.input.close(false);
             }
-            Some("command_lifecycle") => self.input.close(false),
+            // The last background command may have ended with these.
+            Some("command_lifecycle" | "system") => self.input.close(false),
             _ => {}
         }
         Step::Continue
     }
 
     async fn on_ack(&mut self, response: &Value) -> Step {
-        if response["request_id"].as_str() != Some(INIT_REQUEST_ID) {
+        let request = response["request_id"].as_str().unwrap_or_default();
+        if let Some(call) = request.strip_prefix(MOVE_REQUEST_PREFIX) {
+            self.on_move_answer(call, response);
+            return Step::Continue;
+        }
+        if request != INIT_REQUEST_ID {
             return Step::Continue;
         }
         if response["subtype"].as_str() != Some("success") {
@@ -726,6 +802,17 @@ impl BridgedTurn {
     }
 
     fn on_stream_event(&mut self, event: &Value) {
+        match self.updates.push(event) {
+            Some(Said::Update(text)) => {
+                self.bridge
+                    .text_delta(&self.thread, &self.run_id, &text, true);
+            }
+            Some(Said::Thought(text)) => {
+                self.bridge
+                    .thinking_delta(&self.thread, &self.run_id, &text, true);
+            }
+            None => {}
+        }
         match event["type"].as_str() {
             Some("content_block_start") if event["content_block"]["type"] == "text" => {
                 self.new_block = true;
@@ -733,7 +820,9 @@ impl BridgedTurn {
             Some("content_block_start") if event["content_block"]["type"] == "thinking" => {
                 self.new_thinking_block = true;
             }
-            Some("content_block_delta") if event["delta"]["type"] == "thinking_delta" => {
+            Some("content_block_delta")
+                if event["delta"]["type"] == "thinking_delta" && !self.updates.holds() =>
+            {
                 if let Some(text) = event["delta"]["thinking"].as_str() {
                     self.bridge.thinking_delta(
                         &self.thread,
