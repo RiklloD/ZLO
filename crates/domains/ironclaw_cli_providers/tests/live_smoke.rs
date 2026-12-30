@@ -449,6 +449,34 @@ async fn muse_live_turn() {
     eprintln!("usage reading: {usage:?}");
 }
 
+/// Leave nothing in the account: this session's tasks and the project
+/// folder its temp work dir got.
+fn forget_claude_session(
+    config: &claude::ClaudeCliConfig,
+    thread: &ThreadRecord,
+    dir: &std::path::Path,
+) {
+    if let Some(session) = &thread.native_session_id {
+        forget(&home().join(".claude/tasks").join(session));
+    }
+    // `.tmpXXXX`: the CLI encodes the dot as a dash, like every separator.
+    let work = dir
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .trim_start_matches('.')
+        .to_string();
+    for entry in std::fs::read_dir(&config.projects_dir).unwrap().flatten() {
+        if entry
+            .file_name()
+            .to_string_lossy()
+            .ends_with(&format!("{work}-work"))
+        {
+            forget(&entry.path());
+        }
+    }
+}
+
 /// The default Claude account, bridged (every gate is declined: nothing here
 /// needs one): a task-list tool runs without a gate and becomes the plan, and
 /// a steer sent while the reply streams is read in the same turn.
@@ -557,28 +585,7 @@ async fn claude_live_turn_with_tasks_and_a_steer() {
     eprintln!("telemetry: {:?}", recorder.telemetry.lock().unwrap());
     let plan = bridge.plan_of(&thread.thread_id);
     eprintln!("plan: {plan:?}");
-    // Leave nothing in the account: this session's tasks and the project
-    // folder its temp work dir got.
-    if let Some(session) = &thread.native_session_id {
-        forget(&home().join(".claude/tasks").join(session));
-    }
-    // `.tmpXXXX`: the CLI encodes the dot as a dash, like every separator.
-    let work = dir
-        .path()
-        .file_name()
-        .unwrap()
-        .to_string_lossy()
-        .trim_start_matches('.')
-        .to_string();
-    for entry in std::fs::read_dir(&config.projects_dir).unwrap().flatten() {
-        if entry
-            .file_name()
-            .to_string_lossy()
-            .ends_with(&format!("{work}-work"))
-        {
-            forget(&entry.path());
-        }
-    }
+    forget_claude_session(&config, &thread, dir.path());
     assert_eq!(outcome.status, TurnEndStatus::Completed);
     assert_eq!(steered, Some(SteerOutcome::Steered));
     assert!(
@@ -590,6 +597,97 @@ async fn claude_live_turn_with_tasks_and_a_steer() {
     assert!(gates.is_empty(), "task tools need no gate: {gates:?}");
     let (_, _, plan) = plan.expect("the task list became the plan");
     assert!(plan.entries.iter().any(|e| e.content.contains("Canary")));
+}
+
+/// A steer while a command runs: the CLI moves the command aside and answers
+/// the steer first, and the turn ends only once Claude reported the command.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "calls the real Claude CLI"]
+async fn claude_live_steer_past_a_running_command() {
+    let dir = tempfile::tempdir().unwrap();
+    let binary = claude::find_binary(&home()).expect("claude binary");
+    let usage = ironclaw_cli_providers::skill_listing::CliSkillUsage::default();
+    let mut config = claude::default_accounts(&home(), &binary, &usage).remove(0);
+    config.work_dir = dir.path().join("work");
+    config.usage_file = None;
+    let recorder = Arc::new(Recorder::default());
+    let sink: Weak<dyn TurnEventSink> = Arc::downgrade(&recorder) as Weak<dyn TurnEventSink>;
+    let bridge = CliBridge::new(Duration::from_secs(30));
+    let rt =
+        claude::ClaudeCliRuntime::new(config.clone(), sink, Some(Arc::clone(&bridge))).unwrap();
+    let created = rt
+        .create_thread(CreateThread {
+            scope: scope(),
+            title: None,
+            provider: None,
+            model: Some("claude-haiku-5-5".into()),
+            idempotency_key: "smoke".into(),
+        })
+        .await
+        .unwrap();
+    let mut thread = ThreadRecord::new(created.thread_id, scope(), rt.id());
+    thread.native_session_id = created.native_session_id;
+    thread.model = created.model;
+    let mut events = bridge.subscribe();
+    let started = std::time::Instant::now();
+    let turn = TurnInput {
+        text: "Run `sleep 25; echo KIWI` with Bash in the foreground, once. Then tell me the word it printed. If it is moved to the background, do not poll it: end your turn and wait to be notified.".into(),
+        memory: None,
+        origin: TurnOrigin::UserPrompt,
+        model: None,
+        goal: None,
+        effort: None,
+        profile: None,
+        files: Vec::new(),
+        work_dir: None,
+        linked_machines: None,
+        holds: None,
+        briefing: None,
+    };
+    rt.start_turn(&thread, turn).await.unwrap();
+    let mut steered = false;
+    let mut answered_at = None;
+    loop {
+        let event = tokio::time::timeout(Duration::from_secs(120), events.recv())
+            .await
+            .expect("live event")
+            .unwrap();
+        match &event {
+            LiveEvent::GateOpened { gate, .. } => {
+                bridge.resolve_gate(&thread.thread_id, &gate.gate_ref, GateAnswer::Approve);
+                if !steered {
+                    steered = true;
+                    let how = SteerHow::Steer;
+                    let text = "Meanwhile: what is the capital of Peru? Answer at once.";
+                    let outcome = rt.steer(&thread, text, how).await.unwrap();
+                    assert_eq!(outcome, SteerOutcome::Steered);
+                }
+            }
+            LiveEvent::Text { body, .. } if answered_at.is_none() && body.contains("Lima") => {
+                answered_at = Some(started.elapsed());
+            }
+            LiveEvent::Ended { .. } => break,
+            _ => {}
+        }
+    }
+    while recorder.finished.lock().unwrap().is_empty() {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let outcome = recorder.finished.lock().unwrap()[0].clone();
+    eprintln!(
+        "answered after {answered_at:?}, ended after {:?}",
+        started.elapsed()
+    );
+    eprintln!("outcome: {outcome:?}");
+    eprintln!("telemetry: {:?}", recorder.telemetry.lock().unwrap());
+    forget_claude_session(&config, &thread, dir.path());
+    assert_eq!(outcome.status, TurnEndStatus::Completed);
+    let answer = outcome.final_text.unwrap_or_default();
+    assert!(
+        answer.contains("Lima") && answer.contains("KIWI"),
+        "{answer}"
+    );
+    assert!(answered_at.is_some_and(|at| at < Duration::from_secs(20)));
 }
 
 /// Every ACP agent installed here answers one turn on its own default model.

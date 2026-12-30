@@ -147,6 +147,7 @@ impl IdleArm {
             steer_idle_timeout: rt.steer_idle_timeout,
             tool_busy_bound: rt.tool_busy_bound,
             write_timeout: rt.write_timeout,
+            background_wait: rt.background_wait,
             exit_grace: rt.exit_grace,
             idle_delay: rt.idle_delay,
             // Compaction never asks for thinking summaries.
@@ -282,6 +283,7 @@ impl IdleArm {
         let pgid = child.id().and_then(|id| i32::try_from(id).ok());
         let mut run = CompactRun {
             started: true,
+            fold: super::stream::TurnFold::compacting_at(rt.compacts_at()),
             ..CompactRun::default()
         };
         let (Some(mut stdin), Some(stdout), Some(stderr)) =

@@ -67,7 +67,14 @@ repeated on a blocked assistant frame (`api_error_params.rate_limit_info`,
 whose reset counts only while still ahead), or a limit-shaped error result
 becomes `usage_limit_resets_at`, and the error names the limit
 (`usage_limit: the Claude 5-hour limit is reached`; weekly, weekly Opus,
-weekly Sonnet, extra-usage). History reads the CLI's own session journal. The CLI child dies with the backend, so
+weekly Sonnet, extra-usage). A limit that only usage credits lift arms no
+later try, and a limit that extra usage carries on is none. Any other failure
+is told in Claude Code's own words (`claude/failure.rs`: one redacted line
+without paths, ids or response bodies). Stderr is only recognised (a launcher
+that is out of usage, a missing conversation, a partial install), never shown.
+A transcript without a conversation, left by a CLI that ended before it took
+its first prompt, is put aside and the session starts anew under its id.
+History reads the CLI's own session journal. The CLI child dies with the backend, so
 `reports_restart_cuts` stays off and the engine's live-work rows cover cuts.
 
 Wire types come from `claude-codes`, pinned to the checked CLI release
@@ -76,14 +83,22 @@ is logged at `debug`.
 
 `ZLO_CLAUDE_AUTOCOMPACT` (tokens, 100000 to 1000000) is passed as
 `--autocompact`: the CLI compacts at about that much context instead of its
-default. It does not change the model's window; out-of-range values are
+default, and the context meter measures against that point (or against
+`CLAUDE_CODE_AUTO_COMPACT_WINDOW`, `400k` and `1m` included) instead of the
+model's window, which the CLI keeps reporting. Out-of-range values are
 ignored. Idle compaction (below) is separate.
 
 ### Steering
 
 With the bridge, a message sent while a turn runs is written into its open
 stdin as a user message with `priority: "next"`: Claude reads it once the
-tool calls in flight finish, in the same turn. A call still waiting for
+tool calls in flight finish, in the same turn. While a shell command is one of
+them, the driver asks the CLI to move it to the background (`background_tasks`,
+up to five times, as the CLI refuses until it has listed the task), so Claude
+reads the message within seconds and the command runs on. (`priority: "now"`
+did neither on 2.1.358: it waited for the command and then dropped the request
+Claude was working on.) A delegated result reaches a running turn the same
+way. A call still waiting for
 approval is declined instead, the oldest one with the person's whole text
 as its PreToolUse deny reason (Claude hands it to the model as the call's
 result) and any others plainly; a question Claude asked is answered with
@@ -122,6 +137,9 @@ written (the prompt and every steer, by uuid) through the CLI's
   failed (a Stop stays cancelled) with an error that quotes each message
   and says it was not delivered.
 
+- a steer without a word from the CLI is looked up in the session journal,
+  which holds the messages Claude took mid-turn: one found there was read.
+
 A CLI without lifecycle frames or echoes keeps the old behaviour: stdin
 closes at the first result and every steer counts as read.
 
@@ -159,6 +177,25 @@ written and no answer came before the turn ended (kept with a notice, never
 requeued). Gate replies a steer answered carry a `bridge::Receipt`: the
 steer waits for them, and after its bound withdraws only replies the driver
 has not taken yet (they then go plain), so the words never arrive twice.
+
+### Background commands
+
+The process ends with the turn, and its background commands
+(`run_in_background`, Monitor, a command moved aside for a steer) with it. So
+once the result is in, the turn stays open while one runs, then until Claude
+has answered its end, which it does in a turn of its own (`claude/background.rs`
+follows `background_tasks_changed`, `task_notification` and the `origin` of
+each `result`). That answer joins the turn's text. A message sent meanwhile is
+a steer like any other, and a Stop keeps the answer already given. The wait
+ends after 10 minutes without a frame or new output, and after an hour in all;
+the turn's text then says that a command was stopped.
+`prompts/claude_background.md` tells Claude so.
+
+### Lines ahead of a tool call
+
+Models from 5.1 on write what they say ahead of a tool call as a second
+thinking block of the message. `claude/updates.rs` shows it as text, live and
+in the history.
 
 ### Task lists
 
@@ -661,7 +698,8 @@ terminal become ordinary threads on `claude-cli` / `codex` / `antigravity`, keye
 
 - **Claude Code** (`~/.claude/projects/<dir>/<session>.jsonl`,
   `claude/import.rs`): only id, folder, title (`ai-title`/`custom-title`/
-  `summary`, else the first prompt), times and a message count are read; the
+  `summary`, else the first request without what the CLI, an IDE or Claude
+  Desktop put around it, else the first command), times and a message count are read; the
   transcript stays the thread's history (`transcript::read`, now with each
   row's original time). `session_dir` resumes a session whose transcript
   lives in another project folder from the folder it recorded (`cwd`), so
@@ -685,7 +723,8 @@ terminal become ordinary threads on `claude-cli` / `codex` / `antigravity`, keye
   log's.
 - **Skipped:** native ids already on a thread, agy session ids a ZLO thread
   points at, Codex `originator: ironclaw`,
-  subagent sessions, sessions without a prompt, anything under `~/.ironclaw`.
+  subagent sessions, sessions without a prompt (or answered only by the
+  CLI's own error), anything under `~/.ironclaw`.
 - **Incremental and crash-safe:** the ledger keeps a checkpoint per file:
   the offset after the last complete line, the file's identity (device and
   inode) and a digest of the 4 KiB before the offset. The same file with the
