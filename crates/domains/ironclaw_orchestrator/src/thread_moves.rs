@@ -680,6 +680,14 @@ impl Engine {
             provider: thread.provider.clone(),
             model: thread.model.clone(),
             effort: self.store.thread_effort(&thread.thread_id).await?,
+            nova_model: match thread.host_tools_only() {
+                true => {
+                    self.store
+                        .nova_model(&ProfileOwner::from(&thread.scope))
+                        .await?
+                }
+                false => None,
+            },
             folder,
             handoff,
             rows: 0,
@@ -780,6 +788,10 @@ impl Engine {
             == Some(ironclaw_product_contracts::profiles::NOVA_PROFILE_ID)
         {
             self.store.ensure_nova_profile(&owner).await?;
+            // One Nova: what she runs on comes with her.
+            if let Some(hers) = &header.nova_model {
+                self.store.set_nova_model(&owner, hers).await?;
+            }
         }
         let profile_id = match header
             .profile_id
@@ -1166,6 +1178,7 @@ mod tests {
             provider: None,
             model: None,
             effort: None,
+            nova_model: None,
             folder: None,
             handoff: "Context handoff (continued on another computer).\nSaved /Users/mac/.ironclaw/profiles/default/zurich-flats/SHORTLIST.md\n[End of context handoff]".into(),
             rows: 1,

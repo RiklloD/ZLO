@@ -36,6 +36,7 @@ use ironclaw_product_contracts::inbox::{
     INBOX_MUTATE_COMMAND_ID, INBOX_VIEW, InboxAction, InboxMutationRequest,
     THREAD_GOAL_SET_COMMAND_ID, THREAD_GOAL_VIEW, ThreadGoalSetRequest,
 };
+use ironclaw_product_contracts::nova_model::NOVA_MODEL_VIEW_ID;
 // arch-exempt: large_file, OrchestratedProductSurface delegates mission logic to mission/ and only adds thin stream/notification hooks, plan #0000
 use ironclaw_product_contracts::mission::*;
 use ironclaw_product_contracts::orchestration::*;
@@ -1098,6 +1099,7 @@ impl OrchestratedProductSurface {
                 || v == MISSION_ATTENTION_VIEW_ID
                 || v == MISSION_LEDGER_VIEW_ID
                 || v == DEVICE_ROLES_VIEW_ID
+                || v == NOVA_MODEL_VIEW_ID
                 || v == super::devices::NAMED_VIEW_ID =>
             {
                 let out = super::mission::dispatch_query(

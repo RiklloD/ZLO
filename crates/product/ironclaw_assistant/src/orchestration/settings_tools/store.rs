@@ -14,9 +14,13 @@ use ironclaw_product_contracts::app_settings::{
     APP_SETTINGS_ASK_COMMAND, AppSettingChange, AppSettingsRequest,
 };
 use ironclaw_product_contracts::descriptors::ProductCapabilityDescriptor;
+use ironclaw_product_contracts::device_roles::{DEVICE_ROLES_VIEW_ID, MapDevices};
 use ironclaw_product_contracts::extension_settings::{
     EXTENSION_SETTING_SET_COMMAND, EXTENSION_SETTINGS_VIEW, ExtensionSettingSetOutcome,
     ExtensionSettingsRequest,
+};
+use ironclaw_product_contracts::nova_model::{
+    NOVA_MODEL_SET_COMMAND, NOVA_MODEL_VIEW_ID, NovaModelView,
 };
 use ironclaw_product_contracts::operator_llm::{
     LLM_USER_MODEL_POLICY_SET_CAPABILITY, LLM_USER_MODEL_PREFERENCE_SET_CAPABILITY,
@@ -373,6 +377,29 @@ async fn threads(surface: &BoundProductSurface) -> Entries {
     )])
 }
 
+/// What Nova runs on. Nothing on a computer she does not run on.
+async fn novas_model(surface: &BoundProductSurface) -> Entries {
+    let devices: MapDevices = view(surface, DEVICE_ROLES_VIEW_ID, json!({})).await?;
+    if !devices.nova_lives_here() {
+        return Ok(Vec::new());
+    }
+    let now: NovaModelView = view(surface, NOVA_MODEL_VIEW_ID, json!({})).await?;
+    let options: Vec<Value> = now
+        .options
+        .iter()
+        .map(|o| json!({"provider": o.provider, "models": o.models}))
+        .collect();
+    Ok(vec![
+        Entry::new(Key::NovaModel, json!(now.chosen))
+            .about(if now.standing_in {
+                "What Nova runs on, whatever the profiles do; it cannot run here now, so she is on another"
+            } else {
+                "What Nova runs on, whatever the profiles do; null: chosen with her first message"
+            })
+            .options(json!(options)),
+    ])
+}
+
 /// Which computer Nova runs on, and which the person works from.
 async fn computers(surface: &BoundProductSurface) -> Entries {
     let named: Named = view(surface, NAMED_VIEW_ID, json!({})).await?;
@@ -599,6 +626,7 @@ pub(super) async fn every(desk: &Desk) -> (Vec<Entry>, Vec<&'static str>) {
         permissions,
         profiles,
         (models, tasks, config, threads, computers),
+        nova,
         preference,
         skills,
         listings,
@@ -609,6 +637,7 @@ pub(super) async fn every(desk: &Desk) -> (Vec<Entry>, Vec<&'static str>) {
         permissions(surface),
         profiles(surface),
         shared,
+        novas_model(surface),
         preference(surface),
         skills(surface, operator),
         listings(surface),
@@ -625,6 +654,7 @@ pub(super) async fn every(desk: &Desk) -> (Vec<Entry>, Vec<&'static str>) {
         ("llm.task", tasks),
         ("threads", threads),
         ("devices", computers),
+        ("nova", nova),
         ("llm.model_preference", preference),
         ("skill", skills),
         ("skill listing", listings),
@@ -653,6 +683,7 @@ pub(super) async fn one(desk: &Desk, key: &Key) -> Result<Option<Entry>, Refusal
         Key::DefaultModel | Key::ModelPolicy | Key::Provider(_) => models(surface).await?,
         Key::TaskModel(_) => tasks(surface).await?,
         Key::OwnWorktrees => threads(surface).await?,
+        Key::NovaModel => novas_model(surface).await?,
         Key::Device(_) => computers(surface).await?,
         Key::ModelPreference => preference(surface).await?,
         Key::SkillsLearned | Key::SkillAutoActivate(_) => skills(surface, desk.operator).await?,
@@ -736,6 +767,17 @@ pub(super) async fn apply(desk: &Desk, edit: Edit) -> Result<(), Refusal> {
                 .map_err(told)?;
             checked(answer).map(|_| ())
         }
+        Edit::NovaModel(choice) => NOVA_MODEL_SET_COMMAND
+            .invoke_on(surface, choice, ActivityId::new())
+            .await
+            .map(|_| ())
+            .map_err(|error| {
+                tracing::debug!(?error, "Nova's model not set");
+                refuse(
+                    "invalid_value",
+                    "Nova cannot run on that here. `nova.model` lists what she can run on.",
+                )
+            }),
         Edit::Device(part, computer) => {
             let request = ProductSurfaceInvokeRequest {
                 operation_id: CapabilityId::new(ASSIGN_COMMAND_ID).map_err(unreadable)?,

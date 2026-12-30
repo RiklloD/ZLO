@@ -384,6 +384,8 @@ pub const WEBUI_V2_ROUTE_MISSION_PROJECT_READ: &str = "webui.v2.mission.project_
 pub const WEBUI_V2_ROUTE_MISSION_PROJECT_SETTLE: &str = "webui.v2.mission.project_settle";
 pub const WEBUI_V2_ROUTE_MISSION_KEEP: &str = "webui.v2.mission.keep";
 pub const WEBUI_V2_ROUTE_MISSION_START: &str = "webui.v2.mission.start";
+pub const WEBUI_V2_ROUTE_MISSION_NOVA_MODEL: &str = "webui.v2.mission.nova_model";
+pub const WEBUI_V2_ROUTE_MISSION_NOVA_MODEL_SET: &str = "webui.v2.mission.nova_model_set";
 pub const WEBUI_V2_ROUTE_MISSION_NOVA_THREAD: &str = "webui.v2.mission.nova_thread";
 pub const WEBUI_V2_ROUTE_MISSION_PRESENT: &str = "webui.v2.mission.present";
 pub const WEBUI_V2_ROUTE_APP_SETTINGS_ANSWER: &str = "webui.v2.app.settings_answer";
@@ -397,6 +399,7 @@ pub const WEBUI_V2_PATTERN_MISSION_PROJECT_READ: &str = "/api/webchat/v2/mission
 pub const WEBUI_V2_PATTERN_MISSION_PROJECT_SETTLE: &str = "/api/webchat/v2/mission/projects/settle";
 pub const WEBUI_V2_PATTERN_MISSION_KEEP: &str = "/api/webchat/v2/mission/keep";
 pub const WEBUI_V2_PATTERN_MISSION_START: &str = "/api/webchat/v2/mission/start";
+pub const WEBUI_V2_PATTERN_MISSION_NOVA_MODEL: &str = "/api/webchat/v2/mission/nova/model";
 pub const WEBUI_V2_PATTERN_MISSION_NOVA_THREAD: &str = "/api/webchat/v2/mission/nova/thread";
 pub const WEBUI_V2_PATTERN_MISSION_PRESENT: &str = "/api/webchat/v2/mission/present";
 pub const WEBUI_V2_ROUTE_THREAD_GOAL_GET: &str = "webui.v2.goals.get";
@@ -1130,6 +1133,16 @@ pub fn webui_v2_routes_with_artifact_flags(
             WEBUI_V2_ROUTE_MISSION_START,
             NetworkMethod::Post,
             WEBUI_V2_PATTERN_MISSION_START,
+        ),
+        profile_route_descriptor(
+            WEBUI_V2_ROUTE_MISSION_NOVA_MODEL,
+            NetworkMethod::Get,
+            WEBUI_V2_PATTERN_MISSION_NOVA_MODEL,
+        ),
+        profile_route_descriptor(
+            WEBUI_V2_ROUTE_MISSION_NOVA_MODEL_SET,
+            NetworkMethod::Post,
+            WEBUI_V2_PATTERN_MISSION_NOVA_MODEL,
         ),
         profile_route_descriptor(
             WEBUI_V2_ROUTE_MISSION_NOVA_THREAD,

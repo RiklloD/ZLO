@@ -516,6 +516,8 @@ closed (`500`) if that layer is missing (locked by
 | `webui.v2.mission.project_read` | POST | `/api/webchat/v2/mission/projects/read` | — | `ProductSurface` |
 | `webui.v2.mission.project_settle` | POST | `/api/webchat/v2/mission/projects/settle` | — | `ProductSurface` |
 | `webui.v2.mission.start` | POST | `/api/webchat/v2/mission/start` | — | `ProductSurface` |
+| `webui.v2.mission.nova_model` | GET | `/api/webchat/v2/mission/nova/model` | — | `ProductSurface` |
+| `webui.v2.mission.nova_model_set` | POST | `/api/webchat/v2/mission/nova/model` | — | `ProductSurface` |
 | `webui.v2.mission.nova_thread` | POST | `/api/webchat/v2/mission/nova/thread` | — | `ProductSurface` |
 | `webui.v2.mission.present` | POST | `/api/webchat/v2/mission/present` | — | `ProductSurface` |
 | `webui.v2.app.settings_answer` | POST | `/api/webchat/v2/app/settings/answer` | — | `ProductSurface` |
