@@ -1660,7 +1660,7 @@ async fn muse_starts_then_resumes_denies_approvals_and_reports_telemetry() {
     // The call, then the answer it led to, as live showed them.
     let n = rows.len();
     assert_eq!(n, 6, "{rows:?}");
-    assert_eq!(rows[n - 2], ("", &["read_file()".to_string()][..]));
+    assert_eq!(rows[n - 2], ("", &["read_file(note.txt)".to_string()][..]));
     assert_eq!(rows[n - 1].0, "Hello");
 }
 
