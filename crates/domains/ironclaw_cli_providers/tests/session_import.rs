@@ -405,6 +405,16 @@ async fn terminal_sessions_import_settled_once_grow_and_resume_natively() {
     own.native_session_id = Some("zlo-own".into());
     engine.store().ensure_thread(&own).await.unwrap();
 
+    // Codex named the session, and named it again.
+    std::fs::write(
+        home.root.join(".codex/session_index.jsonl"),
+        format!(
+            "{{\"id\":\"{CODEX_SESSION}\",\"thread_name\":\"CI\"}}\n\
+             {{\"id\":\"{CODEX_SESSION}\",\"thread_name\":\"Red CI on main\"}}\n{{\"id\""
+        ),
+    )
+    .unwrap();
+
     let importer = importer(&home);
     let counts = importer
         .run(&engine, &scope(), ImportTrigger::Manual)
@@ -442,7 +452,7 @@ async fn terminal_sessions_import_settled_once_grow_and_resume_natively() {
     assert_eq!(claude.created_at, 1_790_848_800_000);
     let codex = imported_thread(&engine, CODEX_SESSION).await;
     assert_eq!(codex.runtime_id.as_str(), "codex");
-    assert_eq!(codex.title.as_deref(), Some("Why is CI red?"));
+    assert_eq!(codex.title.as_deref(), Some("Red CI on main"));
     for t in [&claude, &codex] {
         assert_eq!(
             inbox(&engine, &t.thread_id).await,
