@@ -1,0 +1,63 @@
+/// The name this computer goes by, in every list of ZLO and on every other computer: its own until the person gives
+/// it another, in Settings → Computers.
+namespace zlo.computers.naming
+
+pub struct Part {
+    /// The field is open, and what is typed in it.
+    pub open: bool = false
+    pub name: str = ""
+    pub saving: bool = false
+    /// Why it was not saved.
+    pub error: str = ""
+}
+
+pub enum Msg { Open, Close, Type { text: str }, Save, Saved { got: Result<str, zlo.client.Failure> } }
+
+pub enum Job { Save { label: str } }
+
+fn msg(move m: Msg) -> zlo.Msg { .Computers(.Naming(move m)) }
+
+pub fn on(mut s: zlo.State, move m: Msg) {
+    match move m {
+        .Open => s.computers.naming = Part { open: true, name: zlo.computers.here_label(s) }
+        .Close => s.computers.naming = Part {}
+        .Type { text } => s.computers.naming.name = text
+        .Save => {
+            let label = s.computers.naming.name.trim()
+            if label.is_empty() || s.computers.naming.saving || zlo.computers.focus.remote(s) { return }
+            if label == zlo.computers.here_label(s) { s.computers.naming = Part {}; return }
+            s.computers.naming.saving = true
+            s.computers.naming.error = ""
+            // Kept by this computer's own engine, which every other computer reads it from.
+            s.run("", .Computers(.Naming(.Save { label })))
+        }
+        .Saved { got } => match move got {
+            .Ok(label) => { s.computers.naming = Part {}; renamed(mut s, label) }
+            .Err(f) => { s.computers.naming.saving = false; s.computers.naming.error = "Not saved: ${f.message}" }
+        }
+    }
+}
+
+fn renamed(mut s: zlo.State, label: str) {
+    s.computers.here_name = label.clone()
+    // Coming back to this computer reads what it said of itself: that has the new name too.
+    if s.computers.focus.descriptor is .Some(d) { s.computers.focus.descriptor = .Some(zlo.client.environment_access.EnvironmentDescriptor { label: label.clone(), ..d.clone() }) }
+    zlo.computers.focus.name_link(mut s)
+}
+
+pub fn run(move job: Job, c: zlo.client.Client) -> Msg needs { zlo.client.Wire } {
+    let .Save { label } = move job
+    .Saved { got: try { .Ok(zlo.client.environment_calls.rename_environment(c, label)?.label.clone()) } catch { f => .Err(f) } }
+}
+
+/// The name in the head of this computer's card, and the way to another one.
+pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, on: ui.Color) {
+    let l = s.l
+    let x = s.computers.naming
+    v.row("naming", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+        zlo.kit.plain.input(mut v, l, "field", zlo.kit.plain.Input { hint: "This computer", name: "Computer name", on: .Some(on) }, x.name, .Some(msg(.Save)), { move text => msg(.Type { text }) })
+        zlo.pages.button(mut v, l, "save", zlo.pages.Press { label: "Save", loading: x.saving, disabled: x.name.trim().is_empty(), on: .Some(on) }, msg(.Save))
+        zlo.pages.button(mut v, l, "cancel", zlo.pages.Press { label: "Cancel", look: .Ghost, on: .Some(on) }, msg(.Close))
+    }
+    if !x.error.is_empty() { zlo.kit.para(mut v, l, "why", x.error, l.xs().tint(l.p.danger)) }
+}

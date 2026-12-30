@@ -301,6 +301,9 @@ pub fn Rig.still(mut r: Rig) { r.snap = true }
 /// The lantern is turned low, or up again.
 pub fn Rig.dim(mut r: Rig, low: bool) { r.dusk.to = if low { 1.0 } else { 0.0 } }
 
+/// The lantern flares once: something reached it.
+pub fn Rig.flash(mut r: Rig) { r.flare.v = 7.0 }
+
 /// The page opens: everything stands in its place, and the lantern is lit.
 pub fn Rig.light_up(mut r: Rig) {
     r.snap = true

@@ -230,6 +230,7 @@ fn spread(mut s: zlo.State) {
 /// A map came in: what follows from what it says of the roles.
 pub fn heard(mut s: zlo.State) {
     if s.fixture { return }
+    zlo.providers.nova.follow(mut s)
     let now = roles(s)
     if now.term == 0 {
         if !all_here(s) || s.computers.devices.chosen is .Some(_) || s.computers.devices.tried { return }

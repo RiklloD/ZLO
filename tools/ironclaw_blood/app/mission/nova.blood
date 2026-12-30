@@ -84,8 +84,11 @@ pub fn writing(s: zlo.State) -> bool { now(s) is .Talking | .Listening | .Answer
 
 /// The conversation's height, writing line included.
 priv fn talk_height(s: zlo.State) -> f32 {
-    if zlo.mission.talk.has_words(s) { std.num.clamp<f32>(s.mission.size.h * TALK, 280.0, 580.0) } else { zlo.mission.listen.height(s, width(s)) + WRITING_FOOT + CLEAR }
+    if zlo.mission.talk.has_words(s) { std.num.clamp<f32>(s.mission.size.h * TALK, 280.0, 580.0) } else { zlo.mission.listen.height(s, width(s)) + WRITING_FOOT + CLEAR + greeting_room(s, width(s)) }
 }
+
+/// What Nova's first hello takes over the writing line.
+priv fn greeting_room(s: zlo.State, w: f32) -> f32 { if zlo.welcome.greeting(s) { zlo.welcome.hello.greeting_height(s, w) } else { 0.0 } }
 
 /// How tall the conversation's own column is.
 pub fn column(s: zlo.State) -> f32 { std.num.max<f32>(talk_height(s) - zlo.mission.listen.height(s, width(s)) - WRITING_FOOT - OVER_LINE, 80.0) }
@@ -102,7 +105,7 @@ pub fn room(s: zlo.State) -> f32 {
         // The first of the column's faded top is as good as bare: the garden's near rim may stand
         // there, and no more, or the oldest words show through the name of the planet in front.
         .Talking => return talk_height(s) - if zlo.mission.talk.has_words(s) { 14.0 } else { 0.0 }
-        .Listening => zlo.mission.listen.height(s, w) + WRITING_FOOT + CLEAR
+        .Listening => zlo.mission.listen.height(s, w) + WRITING_FOOT + CLEAR + greeting_room(s, w)
         .Answering => zlo.mission.asking.height_over_writing(s, w) + zlo.mission.listen.height(s, w) + WRITING_FOOT + CLEAR + 12.0
         .Folded => {
             let (words, measure) = remarked(s, w)
@@ -114,7 +117,7 @@ pub fn room(s: zlo.State) -> f32 {
         .Choosing => 0.0
         .Telling => zlo.mission.round.height(s, w) + FOOT + CLEAR
         .Asking => zlo.mission.asking.height(s, w) + FOOT + CLEAR
-        .Resting => if resting { zlo.mission.rest.height(s, w) + 38.0 + FOOT + CLEAR } else {
+        .Resting => if zlo.welcome.says_hello(s) { zlo.welcome.hello.height(s, w) + FOOT + CLEAR } else if resting { zlo.mission.rest.height(s, w) + 38.0 + FOOT + CLEAR } else {
             let intro = zlo.mission.rest.introduction_height(s, w)
             58.0 + if intro > 0.0 { intro + 8.0 } else { 0.0 }
         }
@@ -303,9 +306,13 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) {
         match at {
             .Talking => {
                 if talks { zlo.mission.talk.view(s, mut v, read, column(s)); zlo.kit.gap_h(mut v, "over-line", OVER_LINE) }
+                else if zlo.welcome.greeting(s) { zlo.welcome.hello.greeting(s, mut v, read) }
                 zlo.mission.listen.view(s, mut v, read)
             }
-            .Listening => zlo.mission.listen.view(s, mut v, read)
+            .Listening => {
+                if zlo.welcome.greeting(s) { zlo.welcome.hello.greeting(s, mut v, read) }
+                zlo.mission.listen.view(s, mut v, read)
+            }
             .Answering => {
                 zlo.mission.asking.over_writing(s, mut v, read)
                 zlo.kit.gap_h(mut v, "over-line", 12.0)
@@ -316,7 +323,7 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) {
             .Choosing => zlo.mission.quiet.choice(s, mut v, read)
             .Telling => zlo.mission.round.view(s, mut v, read)
             .Asking => zlo.mission.asking.view(s, mut v, read)
-            .Resting => zlo.mission.rest.view(s, mut v, read)
+            .Resting => if zlo.welcome.says_hello(s) { zlo.welcome.hello.draw(s, mut v, read) } else { zlo.mission.rest.view(s, mut v, read) }
         }
     }
 }

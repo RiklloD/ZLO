@@ -143,11 +143,13 @@ pub fn here(s: zlo.State, mut v: ui.View<zlo.Msg>) {
             v.row("r", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center }) { mut v =>
                 badge(mut v, l, zlo.computers.roles.os_icon(zlo.computers.roles.own_os(), false), 32.0, 16.0, on(l))
                 v.col("words", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
-                    v.row("n", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                    if c.naming.open { zlo.computers.naming.draw(s, mut v, on(l)) }
+                    else { v.row("n", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
                         zlo.kit.line(mut v, l, "t", zlo.computers.here_label(s), l.sm().medium())
+                        if in_use && (c.focus.client is .Some(_) || s.fixture) { zlo.pages.icon_button(mut v, l, "rename", zlo.kit.glyphs.PENCIL, "Rename this computer", .Computers(.Naming(.Open)), false, false, .Some(on(l))) }
                         let failed = s.general.updates.rows.get_view_str(zlo.peers.THIS) is .Some(u) && u is .Failed { .. }
                         state_tag(mut v, l, st, in_use, failed)
-                    }
+                    } }
                     way(s, mut v, zlo.peers.THIS, way_here(s))
                 }
             }

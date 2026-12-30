@@ -28,6 +28,7 @@ pub fn page(s: zlo.State, mut v: ui.View<zlo.Msg>, main: f32) {
             if up.is_empty() { zlo.pages.empty(mut v, l, "Nothing connected yet. Add a provider below.") }
             else { v.col("connected", ui.Box { w: .Fill, h: .Hug, gap: 12.0 }) { mut v => for i in up { card(s, mut v, llm.providers[i], w) } } }
         } else { zlo.kit.spinner(mut v, "reading", 16.0, l.p.muted) }
+        zlo.providers.nova.card(s, mut v, inside(w))
         if k.tasks is .Some(tasks) {
             zlo.kit.plain.section(mut v, l, "Background tasks", 24.0)
             zlo.pages.card(mut v, l, "chores", l.p.bg) { mut v =>

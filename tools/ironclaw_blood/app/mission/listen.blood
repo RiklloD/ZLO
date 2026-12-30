@@ -137,6 +137,9 @@ priv fn keys(s: zlo.State, mut v: ui.View<zlo.Msg>, width: f32) {
         let talks = zlo.mission.talk.showing(s)
         if !s.mission.bar.input.text.trim().is_empty() { zlo.mission.nova.action(s, mut v, "mc-bar-submit", "Send", enter(), msg(.Submit)) }
         else if talks && zlo.mission.nova.thinking(s) { zlo.mission.nova.action(s, mut v, "mc-talk-stop", "Stop", "", .Mission(.Talk(.Stop))) }
+        // What she thinks with, and the way to change it.
+        let hers = if talks { zlo.providers.nova.name(s) } else { "" }
+        if !hers.is_empty() { zlo.mission.nova.action(s, mut v, "mc-nova-model", hers, "", .Providers(.Nova(.Show))) }
         zlo.mission.nova.action(s, mut v, "mc-nova-dismiss", if talks { "Close" } else { "Back" }, "esc", msg(.Dismiss))
     }
 }

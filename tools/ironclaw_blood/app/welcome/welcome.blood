@@ -1,16 +1,21 @@
-/// The first evening: setting ZLO up on the garden's pane (`zlo.mission.setup` gives it the pane, its
-/// head and Nova's words). The first time the app reaches an engine without a single conversation, four
-/// steps come before the rest:
+/// The first evening. A new garden has one lantern in it, turned low, and only two things are needed before
+/// it can be used: an AI account that can think, and which model Nova thinks with. Everything else is found,
+/// given a good default, or left for later (`docs/internal/blood-desktop/onboarding.md`).
 ///
-/// 1. **Connect**: the computer to work on, its name, and other computers (`connect.blood`).
-/// 2. **Agents**: coding agents installed and signed in, or a provider (`agents.blood`, `offers.blood`).
-/// 3. **Memory**: Supermemory or a local wiki (`memory.blood`).
-/// 4. **Projects**: folders agents worked in before, brought in as conversations (`projects.blood`).
+/// 1. **Hello** (`hello.blood`): no pane, only the garden. Begin, or join a computer that has ZLO already.
+/// 2. **Connect** (`agents.blood`, `offers.blood`): an AI account. Passed over when one is signed in.
+/// 3. **Nova** (`think.blood`): her model, one picked already. The lantern lights up.
+/// 4. **Work** (`projects.blood`, `folders.blood`): what Claude Code and Codex did here before, all of it
+///    picked. Passed over when there is nothing.
+/// 5. The garden, with Nova's line open and three things to say to her (`hello.blood`).
 ///
-/// Done before (`onboarding.json`, shared with the Rune app) or an engine with conversations goes
-/// straight on, and the second case is written down. A settings page opened meanwhile shows as asked, so
-/// setup locks nobody out. Putting it off ends it without an import; the usual import of every folder
-/// then runs, as it does without setup.
+/// Joining (**Join**, **Joined**, `joining.blood`) takes the place of 2 to 4: profiles, settings and keys come
+/// from the other computer, and Nova is where she was.
+///
+/// It is shown the first time the app reaches an engine without a conversation. Done before
+/// (`onboarding.json`, shared with the Rune app), an engine with conversations, or one with other computers
+/// already goes straight on, and that is written down. A settings page opened meanwhile shows as asked, so setup
+/// locks nobody out. Putting it off ends it; the usual import of every folder then runs.
 namespace zlo.welcome
 
 @derive(Copy, Eq, Show)
@@ -22,19 +27,17 @@ pub enum Decision {
 }
 
 @derive(Copy, Eq, Show)
-pub enum Step { Connect, Agents, Memory, Projects }
+pub enum Step { Hello, Connect, Nova, Work, Join, Joined }
 
-pub const STEPS: [(Step, str); 4] = [(.Connect, "Connect"), (.Agents, "Agents"), (.Memory, "Memory"), (.Projects, "Projects")]
+/// Where a step is on the way: 0 before it, then one stone each.
+pub fn Step.index(x: Step) -> u64 { match x { .Hello => 0, .Connect | .Join => 1, .Nova | .Joined => 2, .Work => 3 } }
 
-pub fn Step.index(x: Step) -> u64 { match x { .Connect => 0, .Agents => 1, .Memory => 2, .Projects => 3 } }
-
-/// How setup ends: what the Projects step brought in, and what of it did not come.
+/// How setup ends: what was brought in, and what of it did not come.
 @derive(Eq, Show)
 pub struct Finish { pub imported: u32 = 0, pub warning: str = "" }
 
 /// How long a copy button shows its check.
 const COPIED_MS: u64 = 1_400
-const TOAST_MS: u64 = 8_000
 /// The step's words fade over this much where they run on.
 const STEP_IN: ui.motion.Spring = ui.motion.Spring { duration: 0.32, bounce: 0.0 }
 /// How far a step's words travel as they arrive, from where the person is going.
@@ -43,7 +46,7 @@ const NUDGE: f32 = 22.0
 /// What this area remembers. Lives in `State.welcome`.
 pub struct Part {
     pub decision: Decision = .Pending
-    pub step: Step = .Connect
+    pub step: Step = .Hello
     /// Goes up with every step entered: each visit scrolls on its own, from its top.
     pub entry: u64 = 0
     /// Which way the last change went: 1 on, -1 back.
@@ -52,12 +55,17 @@ pub struct Part {
     pub done: bool = false
     /// Where the record is; empty without a settings folder.
     pub record: str = ""
-    pub connect: zlo.welcome.connect.Part = zlo.welcome.connect.Part {}
     pub agents: zlo.welcome.agents.Part = zlo.welcome.agents.Part {}
-    pub memory: zlo.welcome.memory.Part = zlo.welcome.memory.Part {}
+    pub think: zlo.welcome.think.Part = zlo.welcome.think.Part {}
     pub projects: zlo.welcome.projects.Part = zlo.welcome.projects.Part {}
     pub finishing: bool = false
     pub finish_error: str = ""
+    /// Setup is just over: Nova says hello over her line until the person says something, or goes elsewhere.
+    pub greets: bool = false
+    /// How many conversations came in with it.
+    pub brought: u32 = 0
+    /// Where Nova is to live, once the person picked: a computer's environment id.
+    pub nova_at: str = ""
     /// The copy button that copied last, while its check shows.
     pub copied: str = ""
     /// A field to give the keyboard to once it is on screen: what its container is found by, and its key.
@@ -68,22 +76,33 @@ pub struct Part {
 pub enum Msg {
     /// "Not now".
     Close
+    Begin
+    /// "Join Studio", the computer that was found.
+    JoinNear
+    /// Nova is to live on the computer `id`, once the garden is entered.
+    NovaAt { id: str }
     Go { step: Step }
+    Back
+    /// The step is done with: the next one that has something to ask.
+    Next
+    /// Into the garden, with nothing more to bring in.
+    Enter
     Written { how: Option<Finish>, why: str }
+    /// One of the things to say to Nova.
+    Say { words: str }
     Copy { key: str, text: str }
     CopyShown
-    Connect(zlo.welcome.connect.Msg)
     Agents(zlo.welcome.agents.Msg)
-    Memory(zlo.welcome.memory.Msg)
+    Think(zlo.welcome.think.Msg)
     Projects(zlo.welcome.projects.Msg)
 }
 
 pub enum Job {
     /// Puts down that setup is done; `how` ends it once that is kept.
     Write { path: str, at_ms: i64, how: Option<Finish> }
-    Connect(zlo.welcome.connect.Job)
+    /// Agents remember what they learn in a wiki of their own on this computer, unless a memory was chosen.
+    Remember
     Agents(zlo.welcome.agents.Job)
-    Memory(zlo.welcome.memory.Job)
     Projects(zlo.welcome.projects.Job)
 }
 
@@ -107,19 +126,32 @@ pub fn was_done(path: str) -> bool needs { std.sys.Fs } {
 
 // --- when it shows ---
 
-/// Done before, or conversations exist (then that is written down), goes on; an empty engine gets setup.
-pub fn resolve(done: bool, threads: u64) -> (Decision, bool) { if done { (.App, false) } else if threads > 0 { (.App, true) } else { (.Wizard, false) } }
+/// Done before, or in use already (then that is written down), goes on; an empty engine gets setup.
+pub fn resolve(done: bool, in_use: bool) -> (Decision, bool) { if done { (.App, false) } else if in_use { (.App, true) } else { (.Wizard, false) } }
 
 /// The engine answered and its conversations are read: decided once per launch.
 pub fn decide(mut s: zlo.State) {
-    if !s.fixture { zlo.welcome.connect.named(mut s, s.link.label) }
     if !(s.welcome.decision is .Pending) { return }
     let threads = s.inbox.rows.len()
-    let (decision, write) = resolve(s.welcome.done, threads)
+    // An app with other computers was set up, whatever is on this one.
+    let linked = !s.computers.app_only && !s.computers.registry.environments.is_empty()
+    let (decision, write) = resolve(s.welcome.done, threads > 0 || linked)
     s.welcome.decision = decision
     if write && !s.fixture { write_down(mut s, .None) }
+    if decision is .Wizard { look_round(mut s) }
     // Set up, and nothing was ever done: perhaps nothing can.
     if decision is .App && !write && threads == 0 { zlo.welcome.agents.look(mut s) }
+}
+
+/// While the person reads the first words: what is signed in here, what Nova can run on, what was worked on.
+fn look_round(mut s: zlo.State) {
+    s.mission.rig.dim(true)
+    // Nothing is on the desk yet. It comes in when the garden opens (`land`).
+    s.frame.sidebar_open = false
+    if s.fixture { return }
+    zlo.brands.ready(mut s)
+    zlo.welcome.agents.look(mut s)
+    zlo.welcome.projects.look(mut s)
 }
 
 fn write_down(mut s: zlo.State, move how: Option<Finish>) { s.run("", .Welcome(.Write { path: s.welcome.record.clone(), at_ms: s.wall_ms, how: move how })) }
@@ -127,11 +159,14 @@ fn write_down(mut s: zlo.State, move how: Option<Finish>) { s.run("", .Welcome(.
 /// While setup is open no sessions are imported: its last step says which.
 pub fn holds_import(s: zlo.State) -> bool { s.welcome.decision is .Wizard }
 
-/// Setup is what the garden's pane is for now.
+/// Setup is what the garden is for now.
 pub fn shown(s: zlo.State) -> bool { s.welcome.decision is .Wizard && s.page is .Mission }
 
-/// Its agents are on screen.
-pub fn agents_open(s: zlo.State) -> bool { shown(s) && s.welcome.step is .Agents }
+/// It is at the first words, which stand in the garden itself.
+pub fn says_hello(s: zlo.State) -> bool { shown(s) && s.welcome.step is .Hello }
+
+/// The rows of agents are on screen.
+pub fn agents_open(s: zlo.State) -> bool { shown(s) && s.welcome.step is .Connect | .Nova | .Joined }
 
 /// The name of the computer that is set up.
 pub fn computer_label(s: zlo.State) -> str { s.link.label.clone() }
@@ -143,22 +178,23 @@ pub fn front(mut s: zlo.State) {
 
 /// Another computer came into use: what was learned of the last one is gone.
 pub fn computer_switched(mut s: zlo.State) {
-    zlo.welcome.connect.reset(mut s)
     zlo.welcome.projects.reset(mut s)
     zlo.welcome.agents.reset(mut s)
-    zlo.welcome.memory.reset(mut s)
+    zlo.welcome.think.reset(mut s)
 }
 
-/// Nothing on this computer can run a turn, as far as it was asked.
-pub fn mute(s: zlo.State) -> bool { zlo.welcome.agents.mute(s) }
+/// Nothing can run a turn, as far as this computer was asked. With another one linked, work runs there.
+pub fn mute(s: zlo.State) -> bool { s.computers.registry.environments.is_empty() && zlo.welcome.agents.mute(s) }
 
 /// What Nova says beside the step.
 pub fn word(s: zlo.State) -> str {
     match s.welcome.step {
-        .Connect => "This is where your agents live. First, the computer they will work on."
-        .Agents => if zlo.welcome.agents.thinks(s) { "They can think now. Add another, or go on." } else { "Every planet here is an agent. This is what they think with." }
-        .Memory => "What one of them learns should stay. This is where."
-        .Projects => if zlo.welcome.projects.nothing(s) { "Nothing to bring along: it starts here." } else { "And this is what you already have going." }
+        .Hello => ""
+        .Connect => if zlo.welcome.agents.thinks(s) { "That will do. Add another, or go on." } else { "I need something to think with." }
+        .Nova => if zlo.welcome.think.lit(s) { "There. Now I can see the garden." } else { "Who shall I be?" }
+        .Work => "This is what you already have going."
+        .Join => "Good. Then this garden is planted already."
+        .Joined => "One garden, on all your computers."
     }
 }
 
@@ -170,41 +206,74 @@ pub fn want(mut s: zlo.State, of: str, key: str) { s.welcome.wants_of = of.clone
 pub fn on(mut s: zlo.State, move msg: Msg) {
     match move msg {
         .Close => close(mut s)
+        // What is signed in is known by now, or Nova's step waits for it and goes back by itself.
+        .Begin => go_to(mut s, if zlo.welcome.think.known(s) && zlo.welcome.think.nothing(s) { .Connect } else { .Nova })
         .Go { step } => go_to(mut s, step)
+        .Back => back(mut s)
+        .Next => next_step(mut s)
+        .JoinNear => zlo.welcome.joining.at_once(mut s)
+        .NovaAt { id } => if s.welcome.step is .Joined && !s.welcome.finishing { s.welcome.nova_at = id }
+        .Enter => { zlo.welcome.joining.enter(mut s); finish(mut s, Finish {}) }
         .Written { how, why } => {
             let .Some(end) = how else { return }
             if why.is_empty() { land(mut s, end) } else { s.welcome.finishing = false; s.welcome.finish_error = why }
         }
+        .Say { words } => {
+            s.welcome.greets = false
+            s.mission.bar.input.set(words)
+            zlo.mission.bar.submit(mut s)
+        }
         .Copy { key, text } => { s.acts.push(.Copy { text }); s.welcome.copied = key; s.later("setup-copied", COPIED_MS, .Welcome(.CopyShown)) }
         .CopyShown => s.welcome.copied = ""
-        .Connect(m) => zlo.welcome.connect.on(mut s, move m)
         .Agents(m) => zlo.welcome.agents.on(mut s, move m)
-        .Memory(m) => zlo.welcome.memory.on(mut s, move m)
+        .Think(m) => zlo.welcome.think.on(mut s, move m)
         .Projects(m) => zlo.welcome.projects.on(mut s, move m)
     }
 }
 
 /// Opens a step.
 pub fn go_to(mut s: zlo.State, step: Step) {
-    if s.welcome.projects.importing { return }
+    if s.welcome.projects.importing || s.welcome.finishing { return }
     let from = s.welcome.step
     if step != from {
-        s.welcome.way = if step.index() > from.index() { 1.0 } else { -1.0 }
+        s.welcome.way = if step.index() >= from.index() { 1.0 } else { -1.0 }
         s.welcome.entry += 1
-        if from is .Agents { zlo.welcome.agents.left(mut s) }
+        if !(step is .Connect | .Nova | .Joined) { zlo.welcome.agents.left(mut s) }
     }
     s.welcome.step = step
     match step {
-        .Connect => {}
-        .Agents => zlo.welcome.agents.entered(mut s)
-        .Memory => zlo.welcome.memory.entered(mut s)
-        .Projects => zlo.welcome.projects.entered(mut s)
+        .Hello | .Work => {}
+        .Connect => { zlo.welcome.think.gone(mut s); zlo.welcome.agents.entered(mut s) }
+        .Nova => { zlo.welcome.agents.entered(mut s); zlo.welcome.think.entered(mut s) }
+        .Join => zlo.welcome.joining.entered(mut s)
+        .Joined => zlo.welcome.agents.entered(mut s)
+    }
+    s.mission.rig.dim(!zlo.welcome.think.lit(s) && !(step is .Work | .Joined))
+}
+
+/// From Nova's model on: what was worked on here before, when there is any, else the garden.
+pub fn next_step(mut s: zlo.State) {
+    match s.welcome.step {
+        .Hello => on(mut s, .Begin)
+        .Connect => go_to(mut s, .Nova)
+        .Nova => if zlo.welcome.projects.nothing(s) { finish(mut s, Finish {}) } else { go_to(mut s, .Work) }
+        .Work | .Join | .Joined => finish(mut s, Finish {})
+    }
+}
+
+fn back(mut s: zlo.State) {
+    match s.welcome.step {
+        .Hello | .Joined => {}
+        .Connect | .Join => if !zlo.welcome.joining.pairing(s) { go_to(mut s, .Hello) }
+        .Nova => go_to(mut s, .Hello)
+        .Work => go_to(mut s, .Nova)
     }
 }
 
 /// Puts setup off. Not while something of it is under way.
 pub fn close(mut s: zlo.State) {
-    if s.welcome.projects.importing || zlo.welcome.connect.busy(s) { return }
+    if s.welcome.projects.importing || zlo.welcome.joining.pairing(s) { return }
+    s.welcome.greets = false
     finish(mut s, Finish {})
 }
 
@@ -217,22 +286,34 @@ pub fn finish(mut s: zlo.State, move how: Finish) {
 }
 
 fn land(mut s: zlo.State, how: Finish) {
+    let at = s.welcome.step
     s.welcome.finishing = false
     s.welcome.decision = .App
     s.welcome.done = true
-    if s.welcome.step is .Agents { zlo.welcome.agents.left(mut s) }
-    s.welcome.step = .Connect
+    zlo.welcome.agents.left(mut s)
+    s.welcome.step = .Hello
     s.welcome.way = 0.0
+    s.welcome.brought = how.imported
+    s.mission.rig.dim(zlo.mission.quiet.is_on(s))
+    s.frame.sidebar_open = !s.prefs.sidebar_hidden
     if !how.warning.is_empty() {
         zlo.pop.tell(mut s, zlo.pop.Toast { name: "setup", text: "Some history was not imported", detail: how.warning.clone(), icon: zlo.kit.glyphs.TRIANGLE_ALERT.clone(), stays: true })
-    } else if how.imported > 0 {
-        zlo.pop.tell(mut s, zlo.pop.Toast { name: "setup", text: "Imported ${how.imported} ${if how.imported == 1 { "thread" } else { "threads" }}", detail: "They wait in Settled, ready to continue.", icon: zlo.kit.glyphs.CIRCLE_CHECK.clone(), tone: .Good, ms: TOAST_MS })
+    }
+    // Put off, or nothing she could think with: the garden, and no more. Else the first conversation.
+    let meets = at is .Work | .Joined || at is .Nova && zlo.welcome.think.lit(s)
+    if meets && zlo.computers.devices.nova_away(s).is_empty() {
+        s.welcome.greets = true
+        zlo.mission.talk.open(mut s)
     }
     if s.fixture { return }
+    if !(at is .Joined) { s.run("", .Welcome(.Remember)) }
     // The import setup held back is due now: every folder after "Not now", the picked ones after a pick.
     zlo.link.import(mut s, true)
     zlo.inbox.on(mut s, .Refresh)
 }
+
+/// Nova says hello: her line is open, and nothing was said yet.
+pub fn greeting(s: zlo.State) -> bool { s.welcome.greets && s.page is .Mission && zlo.mission.nova.writing(s) && !zlo.mission.talk.has_words(s) }
 
 /// Runs on a worker; answers with messages (`zlo.crew.tell`).
 pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken) needs { zlo.crew.Hands, std.sys.Fs } {
@@ -242,11 +323,22 @@ pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<z
             let why = keep(path, at_ms)
             let _ = zlo.crew.tell(msgs, wake, .Welcome(.Written { how: move how, why }))
         }
+        .Remember => if c is .Some(c) { let _ = remember(c) }
         .Agents(j) => zlo.welcome.agents.run(move j, c, msgs, wake)
-        .Connect(j) => { let .Some(c) = c else { return }; let _ = zlo.crew.tell(msgs, wake, .Welcome(.Connect(zlo.welcome.connect.run(move j, c)))) }
-        .Memory(j) => { let .Some(c) = c else { return }; let _ = zlo.crew.tell(msgs, wake, .Welcome(.Memory(zlo.welcome.memory.run(move j, c)))) }
         .Projects(j) => { let .Some(c) = c else { return }; let _ = zlo.crew.tell(msgs, wake, .Welcome(.Projects(zlo.welcome.projects.run(move j, c)))) }
     }
+}
+
+/// Makes the local wiki where no memory was chosen yet; false when that did not work. Settings → Memory shows
+/// it, and offers Supermemory.
+fn remember(c: zlo.client.Client) -> bool needs { zlo.client.Wire } {
+    // An engine without either, or one that cannot make it now, works without: agents then keep plain notes.
+    try {
+        if zlo.client.key.list(c)?.keys.any({ k => k.id == "supermemory_api_key" && k.stored }) { return true }
+        let wiki = zlo.client.key.memory_wiki_status(c)?
+        if wiki.available && !wiki.initialized { let _ = zlo.client.key.memory_wiki_init(c)? }
+        true
+    } catch { zlo.client.Failure { .. } => false }
 }
 
 /// Writes the record; why it could not be, in words.
@@ -284,13 +376,15 @@ pub fn step(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, pad: f32, most: f32) 
     let come = std.num.clamp<f32>(go, 0.0, 1.0)
     v.stack("onboarding-viewport", ui.Box { style: v.style(ui.Style { clip_children: true }), w: .Fill, h: .Hug, max_h: most }) { mut v =>
         v.scroll("scroll-${x.entry}", ui.Box { style: zlo.kit.soft(mut v, zlo.mission.pane.SOFT), w: .Fill, h: .Hug, max_h: most }) { mut v =>
-            v.col("words", ui.Box { style: v.style(ui.Style { opacity: 1.0 - come }), w: .Fill, h: .Hug, pad: ui.Insets { left: std.num.max<f32>(pad + come * x.way * NUDGE, 0.0), top: 20.0, bottom: 24.0 } }) { mut v =>
+            v.col("words", ui.Box { style: v.style(ui.Style { opacity: 1.0 - come }), w: .Fill, h: .Hug, pad: ui.Insets { left: std.num.max<f32>(pad + come * x.way * NUDGE, 0.0), top: 14.0, bottom: 24.0 } }) { mut v =>
                 v.col("in", ui.Box { w: .Fixed { pt: room }, h: .Hug }) { mut v =>
                     match x.step {
-                        .Connect => zlo.welcome.connect.draw(s, mut v, room)
-                        .Agents => zlo.welcome.agents.draw(s, mut v, room)
-                        .Memory => zlo.welcome.memory.draw(s, mut v)
-                        .Projects => zlo.welcome.folders.draw(s, mut v, room)
+                        .Hello => {}
+                        .Connect => zlo.welcome.agents.draw(s, mut v, room)
+                        .Nova => zlo.welcome.think.draw(s, mut v)
+                        .Work => zlo.welcome.folders.draw(s, mut v, room)
+                        .Join => zlo.welcome.joining.join(s, mut v)
+                        .Joined => zlo.welcome.joining.joined(s, mut v)
                     }
                     if !x.finish_error.is_empty() { zlo.welcome.parts.note(s, mut v, "onboarding-finish-error", "Could not finish setup. ${x.finish_error}", 12.0, .Some(s.l.p.danger)) }
                 }
@@ -299,21 +393,22 @@ pub fn step(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, pad: f32, most: f32) 
     }
 }
 
-fn next(on: ui.Color, off: bool) -> zlo.pages.Press { zlo.welcome.parts.press("Continue", .Primary, on, off, zlo.kit.glyphs.ARROW_RIGHT) }
-
 /// What the step offers to do next, at the pane's foot.
 pub fn foot(s: zlo.State, mut v: ui.View<zlo.Msg>) {
     let on = zlo.welcome.parts.ground(s)
     match s.welcome.step {
-        .Connect => zlo.pages.button(mut v, s.l, "connect-continue", next(on, !zlo.welcome.connect.ready(s)), .Welcome(.Connect(.Continue)))
-        .Agents => zlo.pages.button(mut v, s.l, "agents-continue", next(on, false), .Welcome(.Go { step: .Memory }))
-        .Memory => zlo.pages.button(mut v, s.l, "memory-continue", next(on, !zlo.welcome.memory.can_go_on(s.welcome.memory) || s.welcome.memory.busy), .Welcome(.Go { step: .Projects }))
-        .Projects => zlo.welcome.folders.foot(s, mut v)
+        .Hello | .Join => {}
+        .Connect => zlo.pages.button(mut v, s.l, "agents-continue", zlo.welcome.parts.press("Continue", .Primary, on, !zlo.welcome.agents.thinks(s)), .Welcome(.Next))
+        .Nova => zlo.welcome.think.foot(s, mut v)
+        .Work => zlo.welcome.folders.foot(s, mut v)
+        .Joined => zlo.pages.button(mut v, s.l, "joined-enter", zlo.welcome.parts.press("Enter the garden", .Primary, on, s.welcome.finishing), .Welcome(.Enter))
     }
 }
 
-/// After every turn: a field that wants the keys gets them once it is on screen.
+/// After every turn: a field that wants the keys gets them once it is on screen, and the greeting is over once
+/// the person went elsewhere.
 pub fn settle(mut s: zlo.State, scene: ui.Scene<zlo.Msg>) -> bool {
+    if s.welcome.greets && s.page is .Mission && !zlo.mission.nova.writing(s) { s.welcome.greets = false }
     if !shown(s) || s.welcome.wants_of.is_empty() { return false }
     let .Some(at) = zlo.kit.find_described(scene, s.welcome.wants_of) else { return false }
     s.focus = .Some(at.child(s.welcome.wants_key).child("in"))

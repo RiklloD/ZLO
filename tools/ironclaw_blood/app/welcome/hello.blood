@@ -1,0 +1,92 @@
+/// The first words and the last of setup, in the garden itself, where Nova speaks: hello, with the way in and the
+/// way to a garden the person has already; and, when setup is over, three things to say to her.
+namespace zlo.welcome.hello
+
+const MARK: f32 = 52.0
+const TITLE: str = "Welcome to your garden"
+const LINE: str = "Each part of your life gets a planet here, with agents that work on it. Nova, the lantern in the middle, looks after them for you."
+
+/// The computer of the person's own that was found on their network with ZLO on it.
+fn near(s: zlo.State) -> Option<zlo.computers.offer.Offer> { zlo.computers.offer.nearby(s) }
+
+fn about(s: zlo.State) -> str { if near(s) is .Some(o) { "ZLO is on ${o.label} already. Join it, and your profiles, settings and Nova are here too." } else { LINE } }
+
+fn title(p: zlo.kit.Palette) -> zlo.kit.Type { zlo.mission.optics.title(p) }
+
+fn measure(s: zlo.State, w: f32) -> f32 { let t = zlo.mission.optics.reading(s.l.p); zlo.mission.measure.balanced(about(s), t.pt, std.num.min<f32>(w, 500.0)) }
+
+pub fn height(s: zlo.State, w: f32) -> f32 {
+    let t = zlo.mission.optics.reading(s.l.p)
+    MARK + 14.0 + title(s.l.p).line + 6.0 + zlo.mission.measure.lines(about(s), t.pt, measure(s, w)).to_f32() * t.line + 18.0 + 36.0 + 8.0 + 28.0
+}
+
+pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32) {
+    let l = s.l
+    let p = l.p
+    v.col("hello", ui.Box { w: .Hug, h: .Hug, align: .Center }) { mut v =>
+        v.row("mark", ui.Box { style: v.style(zlo.mission.nova.rise(l)), w: .Hug, h: .Hug }) { mut v => zlo.brands.mark(s, mut v, "zlo", MARK) }
+        zlo.kit.gap_h(mut v, "a", 14.0)
+        v.row("title", ui.Box { style: v.style(zlo.mission.nova.rise(l, 1)), w: .Hug, h: .Hug }) { mut v => zlo.kit.line(mut v, l, "t", TITLE, title(p)) }
+        v.describe(ui.HEADING, TITLE)
+        zlo.kit.gap_h(mut v, "b", 6.0)
+        v.row("line", ui.Box { style: v.style(zlo.mission.nova.rise(l, 2)), w: .Hug, h: .Hug }) { mut v => let _ = zlo.kit.told(mut v, l, "t", about(s), zlo.mission.optics.reading(p).tint(p.muted).centered(), measure(s, w), 6u32) }
+        zlo.kit.gap_h(mut v, "c", 18.0)
+        v.row("ways", ui.Box { style: v.style(zlo.mission.nova.rise(l, 3)), w: .Hug, h: .Fixed { pt: 36.0 }, gap: 10.0, align: .Center }) { mut v =>
+            if near(s) is .Some(o) { wide(s, mut v, "hello-join", "Join ${o.label}", .Welcome(.JoinNear)) }
+            else { wide(s, mut v, "hello-begin", "Get started", .Welcome(.Begin)) }
+        }
+        zlo.kit.gap_h(mut v, "d", 8.0)
+        v.row("else", ui.Box { style: v.style(zlo.mission.nova.rise(l, 4)), w: .Hug, h: .Hug, gap: 4.0, align: .Center }) { mut v =>
+            if near(s) is .Some(_) { zlo.mission.nova.action(s, mut v, "hello-alone", "Start a new garden", "", .Welcome(.Begin)) }
+            else { zlo.mission.nova.action(s, mut v, "hello-other", "I have ZLO on another computer", "", .Welcome(.Go { step: .Join })) }
+            zlo.mission.nova.action(s, mut v, "hello-later", "Not now", "", .Welcome(.Close))
+        }
+    }
+}
+
+/// The one thing to press: as tall as a hand expects on an empty page.
+priv fn wide(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, label: str, move send: zlo.Msg) {
+    let p = s.l.p
+    let t = zlo.mission.optics.name(p).tint(p.bg)
+    v.stack(key, ui.Box { style: zlo.kit.sinks(mut v, s.l), w: .Hug, h: .Fixed { pt: 36.0 } }) { mut v =>
+        v.button_box("hit", label, .Fill, .Fill, v.style(ui.Style {
+            bg: .Some(p.text), hover_bg: .Some(zlo.kit.tint(p.text, p.bg, 0.12)), pressed_bg: .Some(zlo.kit.tint(p.text, p.bg, 0.2)), radius: 10.0, corners: .Squircle
+            font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero(), focus_for: v.scope_id().child("hit")
+        }), move send)
+        v.row("face", ui.Box { style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }), w: .Hug, h: .Fill, align: .Center, pad: ui.Insets.xy(22.0, 0.0) }) { mut v => zlo.kit.line(mut v, s.l, "t", label, t) }
+        v.decorative()
+    }
+}
+
+// --- the first conversation ---
+
+/// What Nova says over her open line when setup is over.
+fn greets(s: zlo.State) -> str {
+    let n = s.welcome.brought
+    if n > 0 { "Hello. $n ${if n == 1 { "conversation is" } else { "conversations are" }} here with you. Where shall we go on?" }
+    else { "Hello. Tell me what you are working on, and I lay out the garden around it." }
+}
+
+/// Things to say to her, each answered at once.
+pub fn openers(s: zlo.State) -> Vec<str> {
+    if s.welcome.brought > 0 { ["What was I working on last?", "Sort my projects into profiles", "What can you do for me?"] }
+    else { ["What can you do for me?", "Make me a profile for work and one for studies", "Remind me every Monday to plan the week"] }
+}
+
+const OPENER_H: f32 = 28.0
+
+pub fn greeting_height(s: zlo.State, w: f32) -> f32 {
+    let t = zlo.mission.optics.lead(s.l.p)
+    zlo.mission.measure.lines(greets(s), t.pt, w).to_f32() * t.line + 8.0 + openers(s).len().to_f32() * OPENER_H + 16.0
+}
+
+pub fn greeting(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32) {
+    let l = s.l
+    v.col("mc-greeting", ui.Box { style: v.style(zlo.mission.nova.rise(l)), w: .Hug, h: .Hug, align: .Center }) { mut v =>
+        let _ = zlo.kit.told(mut v, l, "t", greets(s), zlo.mission.optics.lead(l.p).centered(), zlo.mission.measure.balanced(greets(s), zlo.mission.optics.lead(l.p).pt, w), 4u32)
+        zlo.kit.gap_h(mut v, "g", 8.0)
+        let all = openers(s)
+        for i in 0..all.len() { zlo.mission.nova.action(s, mut v, "opener-$i", all[i], "", .Welcome(.Say { words: all[i].clone() })) }
+        zlo.kit.gap_h(mut v, "under", 16.0)
+    }
+}

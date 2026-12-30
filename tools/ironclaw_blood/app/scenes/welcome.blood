@@ -1,55 +1,48 @@
 /// Made-up data for the pictures of setting ZLO up, the same as the Rune app's fixtures: the garden with
-/// one planet, and a step of setup on its pane. The Rune app's `onboarding-*` scenes show the same steps
-/// in Classic's dialog; here they stand where setup stands now.
+/// one planet, and a step of setup in it. The Rune app's steps were others: there is nothing to lay beside these.
 namespace zlo.scenes.welcome
 
 /// Fills `s` with scene `name`; false when it is not one of this area's.
 pub fn set(mut s: zlo.State, name: str) -> bool {
+    // Every step in light too: `onboarding-nova-light`.
+    if name.starts_with("onboarding-") && name.ends_with("-light") { s.system_dark = false; s.l = s.prefs.look(false, s.system_reduced); return set(mut s, name[0..name.len() - 6].clone()) }
     match name {
-        "mission-first-day" | "onboarding-connect" => connect(mut s)
-        "mission-first-day-light" => { s.system_dark = false; s.l = s.prefs.look(false, s.system_reduced); connect(mut s) }
-        "onboarding-connect-access" => {
+        "mission-first-day" | "onboarding-hello" => at(mut s, .Hello)
+        "onboarding-hello-near" => { at(mut s, .Hello); nearby(mut s) }
+        "onboarding-connect" => { at(mut s, .Connect); nobody(mut s); s.welcome.agents.catalog = .Some([route("claude-cli", "Claude", false)]) }
+        "onboarding-connect-terminal" => agents(mut s)
+        "onboarding-connect-long" => agents_long(mut s)
+        "onboarding-connect-code" => {
             at(mut s, .Connect)
-            s.computers.registry.run_local_backend = true
-            s.computers.pair.tailscale = .Some(.Running(zlo.client.tailnet.TailnetSelfInfo {
-                dns_name: "new-mac.tailabc123.ts.net", host_name: "new-mac", tailnet_name: "tailabc123.ts.net", login_name: .Some("you@example.com"), ips: [], https_ready: true, version: "1.90.0"
-            }))
+            nobody(mut s)
+            s.welcome.agents.catalog = .Some([])
+            s.providers.codex = .Some(zlo.providers.CodexLogin { provider: "openai_codex", code: "ABCD-12345", uri: "https://auth.openai.com/codex/device", until_ns: 0 })
         }
-        "onboarding-pairing" => {
-            at(mut s, .Connect)
-            s.welcome.connect.adding = true
-            s.computers.pair.tailscale = .Some(.NotInstalled)
-            s.computers.pair.input = "https://studio.tailabc123.ts.net/pair"
-            s.computers.pair.error = "The link has no code. It ends in #code=…"
-        }
-        "mission-first-day-agents" | "onboarding-agents" => agents(mut s)
-        "onboarding-agents-long" => agents_long(mut s)
-        "mission-first-day-providers" | "onboarding-providers" => {
-            at(mut s, .Agents)
-            s.welcome.agents.catalog = .Some([route("codex", "Codex", true)])
-            s.welcome.agents.offers = true
-            s.providers.key_editor = "openai"
-        }
-        "mission-first-day-memory" | "onboarding-memory" => memory(mut s)
-        "mission-first-day-projects" | "onboarding-projects" => { at(mut s, .Projects); s.welcome.projects.scan = .Some(.Ready(zlo.client.inbox.SessionImportProjects { projects: folders() })) }
-        "onboarding-projects-long" => {
-            at(mut s, .Projects)
+        "onboarding-nova" => nova(mut s)
+        "onboarding-nova-all" => { nova(mut s); s.welcome.think.all = true }
+        "onboarding-nova-none" => { at(mut s, .Nova); s.welcome.agents.catalog = .Some([route("codex", "Codex", true)]); s.providers.nova.asked = true; s.providers.nova.now = .Some(zlo.client.mission.NovaModelView {}) }
+        "onboarding-work" => { at(mut s, .Work); s.welcome.projects.scan = .Some(.Ready(zlo.client.inbox.SessionImportProjects { projects: folders() })) }
+        "onboarding-work-long" => {
+            at(mut s, .Work)
             let all = folders()
             for i in 0u64..18 { all.push(folder("/Users/me/scratch/experiment-${if i < 10 { "0" } else { "" }}$i", "", ["codex"], 1 + i.to_u32() % 4, 24 * (2 + i.to_i64()))) }
             s.welcome.projects.scan = .Some(.Ready(zlo.client.inbox.SessionImportProjects { projects: all }))
         }
-        "mission-first-day-no-projects" => { at(mut s, .Projects); s.welcome.projects.scan = .Some(.Ready(zlo.client.inbox.SessionImportProjects {})) }
-        "onboarding-projects-loading" => { at(mut s, .Projects); s.welcome.projects.scan = .Some(.Pending) }
-        "onboarding-toast" => {
-            garden(mut s)
-            s.welcome.decision = .App
-            zlo.pop.tell(mut s, zlo.pop.Toast { name: "setup", text: "Imported 66 threads", detail: "They wait in Settled, ready to continue.", icon: zlo.kit.glyphs.CIRCLE_CHECK.clone(), tone: .Good, stays: true })
+        "onboarding-work-loading" => { at(mut s, .Work); s.welcome.projects.scan = .Some(.Pending) }
+        "onboarding-join" => { at(mut s, .Join); nearby(mut s) }
+        "onboarding-join-code" => {
+            at(mut s, .Join)
+            s.computers.pair.tailscale = .Some(.NotInstalled)
+            s.computers.pair.input = "https://studio.tailabc123.ts.net/pair"
+            s.computers.pair.error = "The link has no code. It ends in #code=…"
         }
+        "onboarding-joined" => joined(mut s)
+        "onboarding-greeting" => { garden(mut s); s.welcome.decision = .App; s.welcome.greets = true; zlo.mission.talk.open(mut s) }
+        "onboarding-greeting-work" => { garden(mut s); s.welcome.decision = .App; s.welcome.greets = true; s.welcome.brought = 72; zlo.mission.talk.open(mut s) }
         "mission-mute" => {
             agents(mut s)
             s.welcome.decision = .App
             s.welcome.agents.catalog = .Some([])
-            if s.providers.llm is .Some(llm) { s.providers.llm = .Some(zlo.client.operator_llm.LlmConfigSnapshot { active: .None, ..llm.clone() }) }
         }
         _ => return false
     }
@@ -69,13 +62,40 @@ fn garden(mut s: zlo.State) {
 
 fn at(mut s: zlo.State, step: zlo.welcome.Step) {
     garden(mut s)
+    s.mission.rig.dim(!(step is .Work | .Joined))
     s.welcome.decision = .Wizard
     s.welcome.step = step
 }
 
-fn connect(mut s: zlo.State) {
-    at(mut s, .Connect)
+/// No account is in use yet.
+fn nobody(mut s: zlo.State) {
+    if s.providers.llm is .Some(llm) { s.providers.llm = .Some(zlo.client.operator_llm.LlmConfigSnapshot { active: .None, ..llm.clone() }) }
+}
+
+/// Studio is on the person's network, with ZLO on it.
+fn nearby(mut s: zlo.State) {
+    s.computers.pair.tailscale = .Some(.Running(zlo.client.tailnet.TailnetSelfInfo { dns_name: "fedora.tailabc123.ts.net", host_name: "fedora", tailnet_name: "tailabc123.ts.net", login_name: .Some("you@example.com"), ips: [], https_ready: true, version: "1.90.0" }))
+    s.computers.pair.discovery = .Some(zlo.scenes.computers.near())
+}
+
+/// What Nova could run on where Claude and ChatGPT are signed in.
+fn nova(mut s: zlo.State) {
+    at(mut s, .Nova)
+    s.welcome.agents.catalog = .Some([route("claude-cli", "Claude", true)])
+    s.providers.nova.asked = true
+    s.providers.nova.now = .Some(zlo.client.mission.NovaModelView { options: [
+        zlo.client.mission.NovaModelOption { provider: "openai_codex", name: "ChatGPT", brand: "openai_codex", models: ["gpt-5.5", "gpt-5.5-codex", "gpt-5.5-mini"] }
+        zlo.client.mission.NovaModelOption { provider: "claude-cli", name: "Claude", brand: "claude-cli", models: ["claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-5", "claude-fable-5-2"] }
+    ] })
+}
+
+fn joined(mut s: zlo.State) {
+    at(mut s, .Joined)
+    s.welcome.agents.catalog = .Some([route("claude-cli", "Claude", true)])
     s.computers.registry.environments = [zlo.client.environments.SavedEnvironment { environment_id: zlo.scenes.computers.STUDIO.clone(), label: "Studio", legacy_token: false, routes: [zlo.client.environments.Route { kind: .Tailnet, url: "https://studio.tailabc123.ts.net", remote_port: .None, learned: false }] }]
+    s.computers.sync.rows.insert(zlo.scenes.computers.STUDIO.clone(), zlo.computers.syncing.Row { phase: .Matches, ..zlo.computers.syncing.Row.new() })
+    s.computers.devices.chosen = .Some(zlo.client.device_roles.DeviceRoles { coo: .Some(zlo.scenes.computers.STUDIO.clone()), shell: .None, term: 1 })
+    s.providers.nova.now = .Some(zlo.client.mission.NovaModelView { chosen: .Some(zlo.client.mission.NovaModelChoice { provider: "claude-cli", model: .Some("claude-sonnet-5-6") }) })
 }
 
 fn route(provider: str, name: str, signed_in: bool) -> zlo.client.orchestration.RouteProvider {
@@ -83,7 +103,8 @@ fn route(provider: str, name: str, signed_in: bool) -> zlo.client.orchestration.
 }
 
 fn agents(mut s: zlo.State) {
-    at(mut s, .Agents)
+    at(mut s, .Connect)
+    nobody(mut s)
     s.welcome.agents.catalog = .Some([route("claude-cli", "Claude Code", false)])
     s.welcome.agents.terminal = .Some(zlo.welcome.agents.Terminal { runtime: "claude-cli", command: "claude auth login", install: false, panel: .Ready })
 }
@@ -91,18 +112,11 @@ fn agents(mut s: zlo.State) {
 /// A small window's worst case: agents in different states, the terminal's panel, and the open list of
 /// providers with a key's field.
 fn agents_long(mut s: zlo.State) {
-    at(mut s, .Agents)
+    at(mut s, .Connect)
     s.welcome.agents.catalog = .Some([route("claude-cli", "Claude Code", true), route("antigravity", "Antigravity", false)])
     s.welcome.agents.terminal = .Some(zlo.welcome.agents.Terminal { runtime: "antigravity", command: "agy acp --login", install: false, panel: .Ready })
     s.welcome.agents.offers = true
     s.providers.key_editor = "openai"
-}
-
-fn memory(mut s: zlo.State) {
-    at(mut s, .Memory)
-    s.welcome.memory.loaded = true
-    s.welcome.memory.key = .Some(zlo.client.key.ServiceKeyStatus { id: "supermemory_api_key", label: "Supermemory", purpose: "Cloud memory.", docs_url: .Some("https://console.supermemory.ai"), stored: false, import_from: .Some("Hermes (10 profiles)") })
-    s.welcome.memory.wiki = .Some(zlo.client.key.MemoryWikiStatus { available: true, initialized: false, pages: 0 })
 }
 
 fn folder(path: str, repo: str, from: Vec<str>, threads: u32, hours: i64) -> zlo.client.inbox.SessionImportProject {

@@ -678,6 +678,40 @@ pub fn nova_thread(c: zlo.client.Client, from: Option<GardenPlace> = .None) -> M
     zlo.client.post_document(c, "${zlo.client.V2}/mission/nova/thread", MissionNovaThreadRequest { from: from.clone() })?
 }
 
+/// A provider Nova can run on, by the vendor's id, and one of its models.
+@derive(std.Json, Eq, Show)
+pub struct NovaModelChoice {
+    pub provider: str
+    @std.Json(omit_empty: true) pub model: Option<str> = .None
+}
+
+@derive(std.Json, Eq, Show)
+pub struct NovaModelOption {
+    pub provider: str
+    pub name: str = ""
+    /// Whose logo it has.
+    pub brand: str = ""
+    pub models: Vec<str> = []
+}
+
+/// What Nova runs on (`crates/contracts/ironclaw_product_contracts/src/nova_model.rs`): a setting of her own.
+@derive(std.Json, Eq, Show)
+pub struct NovaModelView {
+    pub chosen: Option<NovaModelChoice> = .None
+    /// It cannot run now: she is on another until it can.
+    pub standing_in: bool = false
+    pub options: Vec<NovaModelOption> = []
+}
+
+pub fn nova_model(c: zlo.client.Client) -> NovaModelView needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    c.get<NovaModelView>("${zlo.client.V2}/mission/nova/model")?
+}
+
+/// Gives her another, from her next message on.
+pub fn set_nova_model(c: zlo.client.Client, choice: NovaModelChoice) -> NovaModelView needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    zlo.client.post_document(c, "${zlo.client.V2}/mission/nova/model", choice)?
+}
+
 /// Sends a directive over the event stream to every open app.
 pub fn present(c: zlo.client.Client, directive: MissionPresentDirective) -> MissionAck
     needs { zlo.client.Wire } fails { zlo.client.Failure } {

@@ -132,7 +132,7 @@ priv fn beside(s: zlo.State) -> f32 {
 }
 
 /// Whether anything is on the right.
-pub fn open(s: zlo.State) -> bool { zlo.mission.reader.shown(s) || zlo.mission.sheet.shown(s) || zlo.mission.ledger.shown(s) || zlo.mission.setup.here(s) }
+pub fn open(s: zlo.State) -> bool { zlo.mission.reader.shown(s) || zlo.mission.sheet.shown(s) || zlo.mission.ledger.shown(s) || zlo.mission.setup.on_pane(s) }
 
 /// The room the pane takes from the garden's right. Behind a whole conversation the garden
 /// stays as it stood beside the sheet, so it is as it was left when that narrows again.

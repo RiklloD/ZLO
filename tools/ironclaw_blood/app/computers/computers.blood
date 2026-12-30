@@ -82,6 +82,7 @@ pub struct Part {
     pub linked: zlo.computers.linked.Part = zlo.computers.linked.Part {}
     pub moving: zlo.computers.moving.Part = zlo.computers.moving.Part {}
     pub devices: zlo.computers.devices.Part = zlo.computers.devices.Part {}
+    pub naming: zlo.computers.naming.Part = zlo.computers.naming.Part {}
     /// What was just copied, whose button says so for a moment.
     pub copied: str = ""
 
@@ -100,6 +101,7 @@ pub enum Msg {
     Linked(zlo.computers.linked.Msg)
     Moving(zlo.computers.moving.Msg)
     Devices(zlo.computers.devices.Msg)
+    Naming(zlo.computers.naming.Msg)
     /// The loop looked for this computer's own engine.
     FoundHere { generation: u64, got: Result<zlo.client.Client, zlo.client.Failure> }
     Saved { why: str }
@@ -126,6 +128,7 @@ pub enum Job {
     Linked(zlo.computers.linked.Job)
     Moving(zlo.computers.moving.Job)
     Devices(zlo.computers.devices.Job)
+    Naming(zlo.computers.naming.Job)
     /// Writes the list; then the old `gateway.json` goes when its computer is in it.
     Save { path: str, registry: zlo.client.environments.Registry, drop_legacy: str }
     Migrate { legacy: zlo.client.environments.LegacyGateway, tokens: zlo.client.keychain.Keychain }
@@ -494,6 +497,7 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
         .Linked(m) => zlo.computers.linked.on(mut s, move m)
         .Moving(m) => zlo.computers.moving.on(mut s, move m)
         .Devices(m) => zlo.computers.devices.on(mut s, move m)
+        .Naming(m) => zlo.computers.naming.on(mut s, move m)
         .FoundHere { generation, got } => if s.computers.trying is .Some(t) && t.generation == generation { zlo.computers.focus.found_here(mut s, generation, move got) } else { zlo.computers.peers.found_here(mut s, generation, move got) }
         .Saved { why } => {
             s.computers.saving = false
@@ -535,8 +539,8 @@ fn migrated(mut s: zlo.State, got: Result<zlo.client.environments.SavedEnvironme
 // --- on a worker ---
 
 pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken) needs { zlo.crew.Hands, std.sys.Fs } {
-    // Every job here names its computer itself: the one in use may change while it waits.
-    let _ = c
+    // Every job here names its computer itself: the one in use may change while it waits. Only a new name is given to
+    // the one in use, which is this one: elsewhere nothing offers it.
     match move job {
         .Focus(j) => zlo.computers.focus.run(move j, msgs, wake)
         .Peer(j) => zlo.computers.peers.run(move j, msgs, wake, cancel)
@@ -548,6 +552,7 @@ pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<z
         .Linked(j) => zlo.computers.linked.run(move j, msgs, wake)
         .Moving(j) => zlo.computers.moving.run(move j, msgs, wake)
         .Devices(j) => zlo.computers.devices.run(move j, msgs, wake)
+        .Naming(j) => if c is .Some(c) { let _ = zlo.crew.tell(msgs, wake, .Computers(.Naming(zlo.computers.naming.run(move j, c)))) }
         .Save { path, registry, drop_legacy } => {
             let why: str = try { zlo.client.environments.save_registry(path, registry)?; "" } catch { zlo.client.Failure { message, .. } => message }
             if why.is_empty() && !drop_legacy.is_empty() { let _ = try std.sys.Fs.remove(drop_legacy) }

@@ -3,7 +3,7 @@
 /// its own show the same.
 namespace zlo.computers.add_view
 
-pub const NOTHING_FOUND: str = "Nothing found yet: on the other computer, install ZLO, sign in to Tailscale with this same account, and turn on Tailscale access (setup offers it, or Settings → Computers)."
+pub const NOTHING_FOUND: str = "Nothing found yet: on the other computer, install ZLO, sign in to Tailscale with this same account, and turn on Tailscale access in Settings → Computers."
 
 /// Marks the form a code is typed into (`pairing.settle`).
 pub const CODE: str = "pairing code form"

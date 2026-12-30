@@ -1,11 +1,9 @@
-/// "Connect a provider instead": ZLO's own agent on the ChatGPT plan (a sign-in with a code, as on
-/// Settings → Providers) or on an API key, folded under the agents.
+/// ZLO's own agent on the ChatGPT plan (a sign-in with a code, as on Settings → Providers), and on an API key.
 namespace zlo.welcome.offers
 
-/// What is offered here: the ChatGPT plan, the common API keys, then any other already connected. The
-/// rest is in the settings.
-const OFFERED: [str; 4] = ["openai_codex", "anthropic", "openai", "openrouter"]
-const CODEX: str = "openai_codex"
+/// The keys offered here: the common ones, then any other already connected. The rest is in the settings.
+const OFFERED: [str; 3] = ["anthropic", "openai", "openrouter"]
+pub const CODEX: str = "openai_codex"
 
 pub enum Msg {
     Fold
@@ -46,6 +44,7 @@ pub fn on(mut s: zlo.State, move m: Msg) {
                 .Ok(llm) => {
                     s.providers.llm = .Some(move llm)
                     s.providers.key_editor = ""
+                    zlo.providers.nova.read(mut s)
                     s.welcome.agents.saved = "API key saved to the encrypted secret store."
                 }
                 .Err(f) => s.welcome.agents.error = f.message.clone()
@@ -68,53 +67,60 @@ pub fn run(move job: Job, c: zlo.client.Client) -> Msg needs { zlo.client.Wire }
 pub fn offered(s: zlo.State) -> Vec<str> {
     let .Some(llm) = s.providers.llm else { return [] }
     let out: Vec<str> = [id.clone() for id in OFFERED if llm.providers.any({ p => p.id == id })]
-    for p in llm.providers { if zlo.providers.is_connected(p) && !out.contains(p.id) { out.push(p.id.clone()) } }
+    for p in llm.providers { if zlo.providers.is_connected(p) && !out.contains(p.id) && p.id != CODEX { out.push(p.id.clone()) } }
     out
 }
 
-pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32) {
+/// The ChatGPT plan, beside Claude: nothing to install, one page in the browser.
+pub fn chatgpt(s: zlo.State, mut v: ui.View<zlo.Msg>) {
     let l = s.l
-    let a = s.welcome.agents
     let on = zlo.welcome.parts.block(s)
-    let _ = w
-    zlo.welcome.parts.section(s, mut v, "agents-providers", "", 12.0) { mut v =>
-        zlo.welcome.parts.row(s, mut v, "providers-toggle", "Connect a provider instead", "No CLI needed: ZLO's own agent runs on your ChatGPT plan or an API key.",
-            { mut v => zlo.welcome.parts.mark(s, mut v, zlo.kit.glyphs.BOT) }, { mut v => zlo.kit.chevron(mut v, "chevron", a.offers, 16.0, l.p.muted) }, .Some(msg(.Fold)), "Connect a provider instead")
-        if a.offers {
-            lines(s, mut v)
-            if s.providers.llm is .None {
-                zlo.welcome.parts.rule(s, mut v, "rule-loading")
-                v.col("providers-loading", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(16.0, 14.0) }) { mut v => zlo.pages.spinner_line(mut v, l, "t", "Loading providers") }
+    // Signed in where it is the active one, or one of those Nova can run on.
+    let ready = zlo.providers.provider(s, CODEX) is .Some(p) && p.active || zlo.providers.nova.options(s).any({ o => o.provider == CODEX })
+    let known = s.providers.llm is .Some(_)
+    let words = if ready { "Signed in on this computer." } else if s.providers.codex is .Some(_) { "Waiting for you on the ChatGPT page…" } else { "Sign in to use your plan. Nothing to install." }
+    zlo.welcome.parts.row(s, mut v, "chatgpt", "ChatGPT", words, { mut v => zlo.brands.logo(s, mut v, "logo", [CODEX.clone(), "codex"], zlo.welcome.parts.LOGO, on) }, { mut v =>
+        if ready {
+            v.row("ready", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                zlo.kit.icon(mut v, "check", zlo.kit.glyphs.CHECK, 14.0, l.p.success)
+                zlo.kit.line(mut v, l, "t", "Ready", l.xs().tint(l.p.success))
             }
-            for id in offered(s) {
-                zlo.welcome.parts.rule(s, mut v, "rule-$id")
-                if zlo.providers.provider(s, id) is .Some(p) { card(s, mut v, p, on) }
-            }
+        } else { zlo.pages.button(mut v, l, "sign-in", zlo.welcome.parts.press("Sign in", .Outline, on, !known || s.providers.codex is .Some(_), zlo.kit.glyphs.EXTERNAL_LINK), .Providers(.SignIn { provider: CODEX.clone() })) }
+    }, .None, "", if s.welcome.step is .Work { "" } else { s.providers.error.clone() })
+    if s.providers.codex is .Some(login) && login.provider == CODEX { signing(s, mut v, login, on) }
+}
+
+/// The API keys, under the other programs.
+pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>) {
+    let l = s.l
+    let on = zlo.welcome.parts.block(s)
+    zlo.welcome.parts.section(s, mut v, "agents-providers", "An API key", 14.0) { mut v =>
+        lines(s, mut v)
+        if s.providers.llm is .None { v.col("providers-loading", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(16.0, 14.0) }) { mut v => zlo.pages.spinner_line(mut v, l, "t", "Loading providers") } }
+        let all = offered(s)
+        for i in 0..all.len() {
+            if i > 0 { zlo.welcome.parts.rule(s, mut v, "rule-${all[i]}") }
+            if zlo.providers.provider(s, all[i]) is .Some(p) { card(s, mut v, p, on) }
         }
     }
-    if a.offers {
-        v.row("all", ui.Box { w: .Fill, h: .Hug, justify: .End, pad: ui.Insets { top: 8.0 } }) { mut v =>
-            zlo.pages.button(mut v, l, "agents-all-providers", zlo.pages.Press { tip: "Settings → Providers. Setup comes back when you return.", ..zlo.welcome.parts.press("All providers", .Ghost, zlo.welcome.parts.ground(s), false, zlo.kit.glyphs.EXTERNAL_LINK, true) }, .Frame(.Show { page: .Providers }))
-        }
+    v.row("all", ui.Box { w: .Fill, h: .Hug, justify: .End, pad: ui.Insets { top: 8.0 } }) { mut v =>
+        zlo.pages.button(mut v, l, "agents-all-providers", zlo.pages.Press { tip: "Settings → Providers. Setup comes back when you return.", ..zlo.welcome.parts.press("All providers", .Ghost, zlo.welcome.parts.ground(s), false, zlo.kit.glyphs.EXTERNAL_LINK, true) }, .Frame(.Show { page: .Providers }))
     }
 }
 
 /// What went wrong or well with one of them.
 priv fn lines(s: zlo.State, mut v: ui.View<zlo.Msg>) {
     let a = s.welcome.agents
-    if a.error.is_empty() && s.providers.error.is_empty() && a.saved.is_empty() { return }
+    if a.error.is_empty() && a.saved.is_empty() { return }
     let t = s.l.sm()
-    zlo.welcome.parts.rule(s, mut v, "rule-lines")
     v.col("lines", ui.Box { w: .Fill, h: .Hug, gap: 6.0, pad: ui.Insets.xy(16.0, 10.0) }) { mut v =>
         if !a.error.is_empty() { zlo.kit.para(mut v, s.l, "agents-error", a.error, t.tint(s.l.p.danger)) }
-        if !s.providers.error.is_empty() { zlo.kit.para(mut v, s.l, "providers-error", s.providers.error, t.tint(s.l.p.danger)) }
         if !a.saved.is_empty() { zlo.kit.para(mut v, s.l, "agents-notice", a.saved, t.tint(s.l.p.success)) }
     }
 }
 
 priv fn card(s: zlo.State, mut v: ui.View<zlo.Msg>, p: zlo.client.operator_llm.LlmProviderView, on: ui.Color) {
     let l = s.l
-    let codex = p.adapter == CODEX
     let editing = s.providers.key_editor == p.id
     v.col("provider-${p.id}", ui.Box { w: .Fill, h: .Hug }) { mut v =>
         v.row("line", ui.Box { w: .Fill, h: .Hug, min_h: 56.0, gap: 12.0, align: .Center, pad: ui.Insets.xy(16.0, 10.0) }) { mut v =>
@@ -125,11 +131,9 @@ priv fn card(s: zlo.State, mut v: ui.View<zlo.Msg>, p: zlo.client.operator_llm.L
             }
             v.row("trail", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
                 if p.active { zlo.pages.tag(mut v, l, "tag", "Active", .Success, .Some(on)) } else if p.api_key_set { zlo.pages.tag(mut v, l, "tag", "Key saved", .Quiet, .Some(on)) }
-                if codex && !p.active { zlo.pages.button(mut v, l, "sign-in", zlo.welcome.parts.press("Sign in with ChatGPT", .Outline, on, s.providers.codex is .Some(_)), .Providers(.SignIn { provider: p.id.clone() })) }
-                else if !codex && p.accepts_api_key && !editing { zlo.pages.button(mut v, l, "key", zlo.welcome.parts.press(if p.api_key_set { "Replace key" } else { "Add key" }, .Outline, on), msg(.OpenKey { provider: p.id.clone() })) }
+                if p.accepts_api_key && !editing { zlo.pages.button(mut v, l, "key", zlo.welcome.parts.press(if p.api_key_set { "Replace key" } else { "Add key" }, .Outline, on), msg(.OpenKey { provider: p.id.clone() })) }
             }
         }
-        if s.providers.codex is .Some(login) && login.provider == p.id { signing(s, mut v, login, on) }
         if editing { editor(s, mut v, p.id, on) }
     }
 }

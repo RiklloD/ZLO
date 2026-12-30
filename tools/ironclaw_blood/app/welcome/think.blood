@@ -1,0 +1,172 @@
+/// Setup's one real choice: the model Nova thinks with. Everything she can run on here is known by the time the
+/// person gets to it, the best match is picked, and "Continue" gives it to her: her lantern lights up. It is the
+/// setting of `zlo.providers.nova`, which Settings → Providers changes later.
+namespace zlo.welcome.think
+
+/// How many are offered before "All models".
+const FEW: u64 = 3
+/// The lantern is seen lighting up before the next step comes.
+const LIGHT_MS: u64 = 1_100
+/// A sign-in that just worked is seen before Nova's models take its place.
+const READY_MS: u64 = 900
+
+pub struct Part {
+    /// The person's pick; none follows the one she has, or the best match.
+    pub picked: Option<zlo.client.mission.NovaModelChoice> = .None
+    /// "All models" is open.
+    pub all: bool = false
+    /// "Continue" was pressed: on once her computer took it.
+    pub going: bool = false
+    /// She was given one here.
+    given: bool = false
+    /// The person came to connect something: Nova's models come by themselves once there are any.
+    waits: bool = false
+}
+
+pub enum Msg {
+    Pick { choice: zlo.client.mission.NovaModelChoice }
+    All
+    Continue
+    /// Go on without: she asks again when she is spoken to.
+    Later
+    /// What `LIGHT_MS` and `READY_MS` wait for.
+    On
+    Ready
+}
+
+fn msg(move m: Msg) -> zlo.Msg { .Welcome(.Think(move m)) }
+
+/// It is known what she can run on.
+pub fn known(s: zlo.State) -> bool { s.providers.nova.now is .Some(_) || s.providers.nova.asked && s.welcome.agents.catalog is .Some(_) }
+
+/// Nothing she can run on is signed in.
+pub fn nothing(s: zlo.State) -> bool { zlo.providers.nova.options(s).is_empty() }
+
+/// She has a model, given to her here: the lantern burns.
+pub fn lit(s: zlo.State) -> bool { s.welcome.think.given }
+
+/// The one that is picked now: the person's, hers, or the best match.
+pub fn choice(s: zlo.State) -> Option<zlo.client.mission.NovaModelChoice> {
+    if s.welcome.think.picked is .Some(c) { return .Some(c.clone()) }
+    if s.providers.nova.now is .Some(n) { if n.chosen is .Some(c) { if !n.standing_in { return .Some(c.clone()) } } }
+    let best = zlo.providers.nova.suggested(zlo.providers.nova.options(s), 1)
+    if best.is_empty() { .None } else { .Some(best[0].clone()) }
+}
+
+pub fn reset(mut s: zlo.State) { s.welcome.think = Part {}; s.providers.nova = zlo.providers.nova.Part {} }
+
+/// The step came up.
+pub fn entered(mut s: zlo.State) { s.welcome.think.waits = false; s.welcome.think.going = false }
+
+/// The step of accounts came up: once one works that she can run on, hers comes by itself. Where one works
+/// already the person came to add another, and is left alone.
+pub fn gone(mut s: zlo.State) { s.welcome.think.waits = nothing(s); s.welcome.think.going = false }
+
+/// Her computer said what she can run on.
+pub fn heard(mut s: zlo.State) {
+    if !zlo.welcome.shown(s) { return }
+    if nothing(s) {
+        // Nothing to pick from. With no account at all, that comes first.
+        if s.welcome.step is .Nova && zlo.welcome.agents.mute(s) { zlo.welcome.go_to(mut s, .Connect) }
+        return
+    }
+    if s.welcome.step is .Connect && s.welcome.think.waits { s.welcome.think.waits = false; s.later("setup-ready", READY_MS, msg(.Ready)) }
+}
+
+/// She has the model now.
+pub fn settled(mut s: zlo.State) {
+    if !s.welcome.think.going { return }
+    s.welcome.think.given = true
+    s.mission.rig.dim(false)
+    s.mission.rig.flash()
+    s.later("setup-lit", LIGHT_MS, msg(.On))
+}
+
+pub fn refused(mut s: zlo.State) { s.welcome.think.going = false }
+
+pub fn on(mut s: zlo.State, move m: Msg) {
+    match move m {
+        .Pick { choice } => if !s.welcome.think.going { s.welcome.think.picked = .Some(choice); s.providers.nova.error = "" }
+        .All => s.welcome.think.all = !s.welcome.think.all
+        .Continue => {
+            if s.welcome.think.going { return }
+            let .Some(c) = choice(s) else { return }
+            s.welcome.think.going = true
+            zlo.providers.nova.choose(mut s, c)
+            if s.fixture { settled(mut s) } else if !s.providers.nova.error.is_empty() { s.welcome.think.going = false }
+        }
+        .Later => zlo.welcome.next_step(mut s)
+        .On => { s.welcome.think.going = false; if zlo.welcome.shown(s) && s.welcome.step is .Nova { zlo.welcome.next_step(mut s) } }
+        // A key or code being typed for another is not taken from the person.
+        .Ready => if zlo.welcome.shown(s) && s.welcome.step is .Connect && s.providers.key_editor.is_empty() && s.providers.codex is .None { zlo.welcome.go_to(mut s, .Nova) }
+    }
+}
+
+// --- the step ---
+
+const ABOUT: str = "She is the one you talk to: she hands out your work, keeps an eye on it and tells you what matters. Your projects have models of their own."
+
+pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>) {
+    let l = s.l
+    zlo.welcome.parts.shell(s, mut v, "Choose what Nova thinks with", ABOUT)
+    if !known(s) {
+        v.col("think-loading", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { top: 20.0 } }) { mut v => zlo.pages.spinner_line(mut v, l, "t", "Looking for what you have here…") }
+        return
+    }
+    if nothing(s) { without(s, mut v); return }
+    let all = zlo.providers.nova.options(s)
+    let few = zlo.providers.nova.suggested(all, FEW)
+    let now = choice(s)
+    // One picked further down stays in sight when the list folds. While it is open nothing moves under the pointer.
+    if now is .Some(c) && !s.welcome.think.all { if !few.any({ x => x == c }) { few.push(c.clone()) } }
+    zlo.welcome.parts.section(s, mut v, "nova-models", "", 20.0) { mut v =>
+        for i in 0..few.len() {
+            if i > 0 { zlo.welcome.parts.rule(s, mut v, "rule-$i") }
+            one(s, mut v, all, few[i], now == .Some(few[i].clone()), i == 0 && few.len() > 1)
+        }
+    }
+    let more: u64 = 0
+    for o in all { more += o.models.len() }
+    if more > few.len() || s.welcome.think.all {
+        v.col("more", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { top: 8.0 } }) { mut v =>
+            zlo.welcome.parts.fold(s, mut v, "nova-all", "All models", s.welcome.think.all, msg(.All))
+        }
+        if s.welcome.think.all { for o in all { zlo.welcome.parts.section(s, mut v, "of-${o.provider}", o.name, 10.0) { mut v =>
+            for i in 0..o.models.len() {
+                if i > 0 { zlo.welcome.parts.rule(s, mut v, "rule-$i") }
+                let c = zlo.client.mission.NovaModelChoice { provider: o.provider.clone(), model: .Some(o.models[i].clone()) }
+                zlo.welcome.parts.line(s, mut v, "m-${o.models[i]}", zlo.providers.catalog.pretty_model(o.models[i]), now == .Some(c.clone()), msg(.Pick { choice: c }))
+            }
+        } } }
+    }
+    if !s.providers.nova.error.is_empty() { zlo.welcome.parts.note(s, mut v, "nova-error", s.providers.nova.error, 10.0, .Some(l.p.danger)) }
+}
+
+/// One of the few: whose it is, its name, what it is like.
+priv fn one(s: zlo.State, mut v: ui.View<zlo.Msg>, all: [zlo.client.mission.NovaModelOption], c: zlo.client.mission.NovaModelChoice, mine: bool, best: bool) {
+    let on = zlo.welcome.parts.block(s)
+    let (name, brand) = (c.provider.clone(), c.provider.clone())
+    for o in all { if o.provider == c.provider { name = o.name.clone(); brand = o.brand.clone() } }
+    let model = c.model ?? ""
+    let title = if model.is_empty() { name.clone() } else { zlo.providers.catalog.pretty_model(model) }
+    let says = zlo.providers.nova.says(model)
+    zlo.welcome.parts.row(s, mut v, "nova-${c.provider}-$model", title, if says.is_empty() { name } else { says }, { mut v =>
+        zlo.welcome.parts.check(s, mut v, "check", title, if mine { .On } else { .Off }, on, false, msg(.Pick { choice: c.clone() }))
+        zlo.brands.logo(s, mut v, "logo", [brand.clone(), c.provider.clone()], zlo.welcome.parts.LOGO, on)
+    }, { mut v => if best { zlo.pages.tag(mut v, s.l, "best", "Suggested", .Quiet, .Some(on)) } else { zlo.kit.gap_w(mut v, "none", 0.0) } }, .Some(msg(.Pick { choice: c.clone() })), "Let Nova think with $title")
+}
+
+/// What works here is nothing she can run on: Codex and Antigravity cannot be held to her own tools.
+priv fn without(s: zlo.State, mut v: ui.View<zlo.Msg>) {
+    zlo.welcome.parts.note(s, mut v, "nova-none", "What you have signed in here can work on projects, but Nova needs Claude, your ChatGPT plan or an API key. The same account will do.", 14.0)
+    zlo.welcome.parts.section(s, mut v, "nova-accounts", "", 14.0) { mut v => zlo.welcome.agents.accounts(s, mut v) }
+    zlo.welcome.agents.panels(s, mut v)
+}
+
+pub fn foot(s: zlo.State, mut v: ui.View<zlo.Msg>) {
+    let on = zlo.welcome.parts.ground(s)
+    let x = s.welcome.think
+    if known(s) && nothing(s) { zlo.pages.button(mut v, s.l, "nova-later", zlo.welcome.parts.press("Later", .Ghost, on), msg(.Later)); return }
+    zlo.pages.button(mut v, s.l, "nova-another", zlo.welcome.parts.press("Connect another account", .Ghost, on, x.going || !known(s)), .Welcome(.Go { step: .Connect }))
+    zlo.pages.button(mut v, s.l, "nova-continue", zlo.pages.Press { loading: x.going && !x.given, ..zlo.welcome.parts.press("Continue", .Primary, on, choice(s) is .None || x.going) }, msg(.Continue))
+}
