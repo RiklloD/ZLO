@@ -54,3 +54,24 @@ test "the engine in use and this computer's own are answered, another computer's
         }
     }
 }
+
+test "the tone is warm until it is picked otherwise, and leaves the other themes their colours" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.testing.state()
+        for scheme in ["dark", "light"] {
+            zlo.on(mut s, .General(.Set(.Scheme(scheme.clone()))))
+            zlo.on(mut s, .General(.Set(.Theme(if scheme == "light" { "ironclaw-light" } else { "ironclaw" }))))
+            zlo.on(mut s, .General(.Set(.Tone("warm"))))
+            let warm = s.look_now().p
+            assert say(mut s, "app.tone", r#""normal""#) is .None
+            let plain = s.look_now().p
+            assert warm.tone == 1.0 && plain.tone == 0.0 && warm.bg != plain.bg && !warm.alike(plain)
+            assert warm.accent == plain.accent && warm.danger == plain.danger && warm.warning == plain.warning
+            zlo.on(mut s, .General(.Set(.Theme(if scheme == "light" { "github-light" } else { "tokyo-night" }))))
+            let other = s.look_now().p
+            assert say(mut s, "app.tone", r#""warm""#) is .None
+            assert s.look_now().p.bg == other.bg && s.look_now().p.tone == 1.0
+        }
+        assert zlo.prefs.Prefs {}.warm()
+    }
+}

@@ -588,8 +588,10 @@ fn Rig.set_sparks(r: Rig, mut set: Set) {
     }
 }
 
-/// The lantern's light (linear): amber, as in the film of the garden. On sand it comes out near 1 : 0.49 : 0.16.
-pub const WARM: [f32; 3] = [1.0, 0.64, 0.32]
+/// The lantern's light (linear) in the plain tone, and in the warm one: amber, as in the film of the garden, near
+/// 1 : 0.49 : 0.16 on its sand. The shader tells the tone by the blue between these two (`amber` in `orrery.wgsl`).
+const PLAIN: [f32; 3] = [1.0, 0.79, 0.54]
+const WARM: [f32; 3] = [1.0, 0.64, 0.32]
 
 fn Rig.write(mut r: Rig, sky: zlo.mission.sky.Sky, look: Look, lens: Lens, bodies: Vec<Body>) {
     let beam = r.beam.x
@@ -601,7 +603,7 @@ fn Rig.write(mut r: Rig, sky: zlo.mission.sky.Sky, look: Look, lens: Lens, bodie
     let garden = std.f32.max(sky.garden, 300.0)
     let (power, front) = if r.dawn is .Some(d) { (d.power(), d.front(garden)) } else { (1.0f32, 0.0f32) }
     r.scene.write(bodies, lens, look.w, look.h, Air {
-        lamp: lantern(), lamp_r: LAMP_R, warm: WARM
+        lamp: lantern(), lamp_r: LAMP_R, warm: mix3(PLAIN, WARM, look.tone)
         power: (if light { 0.9 } else { 1.05 }) * (1.0 + 0.12 * r.flare.x) * std.f32.max(r.wake.x, 0.0) * power * (1.0 - (if light { 0.3 } else { 0.55 }) * r.dusk.x)
         squash: [1.08 - talk * 0.015, 0.92 + talk * 0.02], lean: [bx * lean, by * lean], ripple: [r.phase, r.ripple.x], front
         key: if light { 0.85 } else { mix(0.34, 0.42, inside) }

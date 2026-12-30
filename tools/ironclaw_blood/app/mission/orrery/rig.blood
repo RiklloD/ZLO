@@ -82,6 +82,8 @@ pub struct Look {
     /// Something stands over all of it: what never ends waits until it is seen again.
     pub covered: bool = false
     pub light: bool = false
+    /// How warm the lamp burns (`Palette.tone`).
+    pub tone: f32 = 1.0
     /// The room's floor, in linear light.
     pub ground: [f32; 3] = [0.0, 0.0, 0.0]
 }

@@ -41,7 +41,7 @@ pub fn wash(p: zlo.kit.Palette) -> zlo.kit.Wash { zlo.kit.Wash { ink: p.text, al
 pub fn wash_hover(p: zlo.kit.Palette) -> zlo.kit.Wash { zlo.kit.Wash { ink: p.text, alpha: if p.light { 0.10 } else { 0.14 } } }
 
 /// The glass itself, before anything shows through it.
-priv fn smoke(p: zlo.kit.Palette) -> ui.Color { if p.light { zlo.kit.mix(p.bg, zlo.kit.rgb(0xfffaf0), 0.65) } else { zlo.kit.mix(p.bg, zlo.kit.rgb(0x231a11), 0.45) } }
+priv fn smoke(p: zlo.kit.Palette) -> ui.Color { if p.light { zlo.kit.mix(p.bg, p.lamp(0xfffdf7, 0xfffaf0), 0.65) } else { zlo.kit.mix(p.bg, p.lamp(0x1f1a14, 0x231a11), 0.45) } }
 
 /// The colour a pane over the garden comes out at, for what is mixed on it: the sand behind it takes a
 /// little of its light.
@@ -91,6 +91,6 @@ pub fn glass(p: zlo.kit.Palette, radius: f32 = PANEL_RADIUS) -> ui.Style {
 /// One lit edge along the top of a pane, where the lamp catches it.
 pub fn edge(p: zlo.kit.Palette, radius: f32 = PANEL_RADIUS) -> ui.Style {
     let on = glass_ink(p)
-    let (lit, dim) = if p.light { (zlo.kit.WHITE, zlo.kit.tint(on, zlo.kit.rgb(0x4a4238), 0.16)) } else { (zlo.kit.tint(on, zlo.kit.rgb(0xffdfb8), 0.30), zlo.kit.tint(on, zlo.kit.rgb(0xffdfb8), 0.05)) }
+    let (lit, dim) = if p.light { (zlo.kit.WHITE, zlo.kit.tint(on, zlo.kit.rgb(0x4a4238), 0.16)) } else { (zlo.kit.tint(on, p.lamp(0xffe9cc, 0xffdfb8), 0.30), zlo.kit.tint(on, p.lamp(0xffe9cc, 0xffdfb8), 0.05)) }
     ui.Style { gradient: .Some(ui.Gradient { from: lit, to: dim, vertical: true, ring: true }), border_w: 1.0, radius, corners: .Squircle }
 }

@@ -289,7 +289,7 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
 }
 
 /// The floor of this sky: the room's own, a shade towards the night (or the morning).
-pub fn floor(p: zlo.kit.Palette) -> ui.Color { zlo.kit.mix(p.bg, if p.light { zlo.kit.rgb(0xdfe6ee) } else { zlo.kit.rgb(0x0d1220) }, if p.light { 0.25 } else { 0.62 }) }
+pub fn floor(p: zlo.kit.Palette) -> ui.Color { zlo.kit.mix(p.bg, if p.light { zlo.kit.rgb(0xdfe6ee) } else { zlo.kit.rgb(0x0d1220) }, if p.light { 0.55 - 0.30 * p.tone } else { 0.62 }) }
 
 fn look(s: zlo.State) -> zlo.mission.orrery.Look {
     let k = s.games.sky
@@ -297,7 +297,7 @@ fn look(s: zlo.State) -> zlo.mission.orrery.Look {
     let right: f32 = if s.games.maker.open || k.focus is .Some(_) { zlo.games.card.WIDTH + 24.0 } else { 0.0 }
     zlo.mission.orrery.Look {
         w: k.size.w, h: k.size.h + zlo.frame.BAND, stage: [24.0, zlo.frame.BAND + 6.0, right + 24.0, 34.0]
-        focus: k.focus.clone(), hover: k.hover.clone(), ambient: zlo.mission.ambient(s), light: s.l.p.light, ground: [floor.r, floor.g, floor.b]
+        focus: k.focus.clone(), hover: k.hover.clone(), ambient: zlo.mission.ambient(s), light: s.l.p.light, tone: s.l.p.tone, ground: [floor.r, floor.g, floor.b]
     }
 }
 
