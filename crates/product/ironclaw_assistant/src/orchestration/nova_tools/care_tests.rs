@@ -221,8 +221,10 @@ async fn finished_work_waits_until_it_is_read_and_out() {
     // The person looked before she says it is finished.
     let read = now_ms() - 200_000;
     let visit = InboxAction::Visit;
-    let marked = store.inbox_mark(&owner, &tid(FLATS), visit, None, read);
-    marked.await.unwrap();
+    store
+        .inbox_mark(&owner, &tid(FLATS), visit, None, read)
+        .await
+        .unwrap();
     keeper.pass().await;
     let at = here.at(FLATS).await;
     let nova = at.nova.unwrap();
