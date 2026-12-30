@@ -82,6 +82,11 @@ impl GameBridge for Bridge {
         (path == "art/hero.svg").then(|| ("image/svg+xml".into(), b"<svg/>".to_vec()))
     }
 
+    async fn folders(&self, path: &str) -> Value {
+        self.note(format!("folders of {path}"));
+        json!({"ok": true})
+    }
+
     async fn link(&self, message: Value) -> Result<Value, GameLinkError> {
         if message["key"] != KEY {
             return Err(GameLinkError::UnknownKey);
@@ -150,6 +155,7 @@ async fn games_are_the_operators_alone() {
     let play = json!({"action": "play", "game": "g-1"});
     for (method, path, body) in [
         (Method::GET, GAMES.to_string(), None),
+        (Method::GET, format!("{GAMES}/folders?path=/srv"), None),
         (Method::GET, format!("{GAMES}/g-1"), None),
         (Method::GET, format!("{GAMES}/g-1/frame"), None),
         (
@@ -181,6 +187,10 @@ async fn games_are_the_operators_alone() {
         None,
     );
     assert_eq!(status(&app, listed).await, StatusCode::OK);
+    // It is no game of that name.
+    let folders = format!("{GAMES}/folders?path=/srv");
+    let listed = request(Method::GET, &folders, Some(OPERATOR), None);
+    assert_eq!(status(&app, listed).await, StatusCode::OK);
     let acted = request(Method::POST, ACT, Some(OPERATOR), Some(play));
     assert_eq!(status(&app, acted).await, StatusCode::OK);
     let odd = request(
@@ -192,7 +202,11 @@ async fn games_are_the_operators_alone() {
     assert_eq!(status(&app, odd).await, StatusCode::BAD_REQUEST);
     assert_eq!(
         bridge.heard()[1..],
-        ["operator watches None 7 5ms", "operator Play \"g-1\""]
+        [
+            "operator watches None 7 5ms",
+            "folders of /srv",
+            "operator Play \"g-1\""
+        ]
     );
 
     // A drawing may hold a script: it is handed over as a file.

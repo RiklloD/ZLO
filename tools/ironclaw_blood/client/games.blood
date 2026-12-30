@@ -432,6 +432,27 @@ pub fn games(c: zlo.client.Client, after: u64) -> GameList needs { zlo.client.Wi
     zlo.client.decode<GameList>(c.call(.Get, "$PATH?after=$after", "", WAITS_MS)?)?
 }
 
+/// The folders in one of the engine's computer, by name.
+@derive(std.Json, std.Eq)
+pub struct Folders {
+    pub ok: bool = true
+    pub message: str = ""
+    pub path: str = ""
+    /// Nothing at the top.
+    pub parent: Option<str> = .None
+    pub folders: Vec<str> = []
+    /// There are more than are named here.
+    pub more: bool = false
+}
+
+/// The folders in `path`, or in the nearest one above it that is there; empty means where games are usually kept.
+pub fn folders(c: zlo.client.Client, path: str) -> Folders needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    // `wait_ms` is for an engine from before this route, which looks for a game of that name instead.
+    let got = zlo.client.decode<Folders>(c.call(.Get, "$PATH/folders?wait_ms=0&path=${zlo.client.seg(path)}", "", 20_000)?)?
+    if !got.ok || got.path.is_empty() { fail zlo.client.Failure { kind: .Api, message: if got.message.is_empty() { "This computer's ZLO cannot show its folders yet: update it, or write the path." } else { got.message.clone() } } }
+    got
+}
+
 /// One game, as `games`.
 pub fn game(c: zlo.client.Client, id: str, after: u64) -> GameDocument needs { zlo.client.Wire } fails { zlo.client.Failure } {
     zlo.client.decode<GameDocument>(c.call(.Get, "$PATH/${zlo.client.seg(id)}?after=$after", "", WAITS_MS)?)?

@@ -1,4 +1,4 @@
-/// Made-up games for the pictures of the game sky and the studio: `games`, `games-near`, `games-new`, `games-play`,
+/// Made-up games for the pictures of the game sky and the studio: `games`, `games-near`, `games-new`, `games-folders`, `games-play`,
 /// `games-point`, `games-feel`, `games-variants`, `games-moments`, `games-findings`, `games-lab`, `games-design`,
 /// `games-art`, `games-speed`, `games-players`, `games-about`, `games-rest`. With `-light` at the end by day.
 namespace zlo.scenes.games
@@ -23,6 +23,10 @@ pub fn set(mut s: zlo.State, name: str) -> bool {
         "games-none" => { s.games.list = []; zlo.games.sky.changed(mut s) }
         "games-new" => {
             s.games.maker = zlo.games.maker.Part { open: true, name: "Tide Runner", dir: "/home/you/Games", idea: "You surf the front of a wave that swallows a drowned city" }
+        }
+        "games-folders" => {
+            let at = zlo.client.games.Folders { path: "/home/you", parent: .Some("/home"), folders: ["Documents", "Downloads", "Games", "Music", "Pictures", "Projects", "Videos", "Work"] }
+            s.games.maker = zlo.games.maker.Part { open: true, name: "Tide Runner", look: .Some(zlo.games.maker.Look { asked: "", at: .Some(at) }) }
         }
         _ => return studio(mut s, what[6..].clone())
     }

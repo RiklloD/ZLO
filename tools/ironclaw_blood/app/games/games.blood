@@ -78,10 +78,11 @@ pub enum Job {
     File { game: str, path: str, key: str }
     Act { game: str, action: str, fields: str, reads: Reads }
     Hand(zlo.games.crew.Order)
+    Maker(zlo.games.maker.Job)
 }
 
 @derive(Eq, Show)
-pub enum Menu { Pane, Speed, Size, Agent, Tester, Launch, Maker(zlo.games.maker.Pick) }
+pub enum Menu { Pane, Speed, Size, Agent, Tester, Launch }
 
 fn msg(move m: Msg) -> zlo.Msg { .Games(move m) }
 
@@ -173,7 +174,7 @@ fn refused(mut s: zlo.State, game: str, action: str, fields: str, reads: Reads, 
         })
         return
     }
-    if s.games.maker.busy && action is "new" | "add" | "setup" { s.games.maker.busy = false; s.games.maker.error = f.message.clone(); return }
+    if s.games.maker.busy && action is "add" | "setup" { s.games.maker.busy = false; s.games.maker.error = f.message.clone(); return }
     zlo.pop.tell(mut s, zlo.pop.Toast { name: "games", text: zlo.games.words.failed(action), detail: f.message.clone(), tone: .Bad })
 }
 
@@ -203,15 +204,18 @@ fn read_as(bytes: [u8], reads: Reads) -> Answer fails { zlo.client.Failure } {
 @derive(std.Json) priv struct LabIn { lab: zlo.client.games.Lab }
 @derive(std.Json) priv struct AssetsIn { assets: Vec<zlo.client.games.Asset> = [] }
 @derive(std.Json) priv struct AskIn { ask: zlo.client.games.Ask }
-@derive(std.Json) priv struct MadeIn { game: str = "" }
+@derive(std.Json) pub struct MadeIn { pub game: str = "" }
 @derive(std.Json) priv struct KeptIn { moment: zlo.client.games.Moment }
 @derive(std.Json) priv struct NameIn { name: str = "", file: str = "", line: u64 = 0 }
 @derive(std.Json) priv struct AppliedIn { written: Vec<NameIn> = [], left: Vec<NameIn> = [] }
 
 /// Runs on a worker; answers with messages.
 pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken) needs { zlo.crew.Hands, std.sys.Fs } {
+    // This computer's own folder panel needs no engine.
+    if job is .Maker(.Pick { home }) { let _ = zlo.crew.tell(msgs, wake, .Games(.Maker(.Picked(zlo.picker.folder("Use this folder", home))))); return }
     let .Some(on_it) = c else { return }
     let told: zlo.Msg = match move job {
+        .Maker(x) => .Games(.Maker(zlo.games.maker.run(on_it, x)))
         .List { turn, after } => { let got: Result<zlo.client.games.GameList, zlo.client.Failure> = try { .Ok(zlo.client.games.games(on_it, after)?) } catch { f => .Err(f) }; .Games(.Listed { turn, got }) }
         .One { turn, id, after } => { let got: Result<zlo.client.games.GameDocument, zlo.client.Failure> = try { .Ok(zlo.client.games.game(on_it, id, after)?) } catch { f => .Err(f) }; .Games(.Studio(.Read { turn, got })) }
         .Picture { turn, id, client, after } => {

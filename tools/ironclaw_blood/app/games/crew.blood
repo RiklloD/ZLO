@@ -9,7 +9,10 @@ pub struct Order { pub game: str, pub ask: str, pub words: str, pub thread: str,
 pub fn profile_of(s: zlo.State, game: str) -> str {
     let all = s.mission.store.map.profiles
     let own: Option<str> = if zlo.games.game(s, game) is .Some(g) { g.profile.clone() } else { .None }
-    for wanted in [own ?? "", s.games.agent.clone()] { if !wanted.is_empty() && all.any({ f => f.profile_id == wanted }) { return wanted.clone() } }
+    // One that was made for it a moment ago is not on the map yet.
+    if own is .Some(id) && s.inbox.profiles.any({ f => f.profile_id == id }) { return id.clone() }
+    let mine = if own is .Some(id) { id.clone() } else { "" }
+    for wanted in [mine, s.games.agent.clone()] { if !wanted.is_empty() && all.any({ f => f.profile_id == wanted }) { return wanted.clone() } }
     let best = ""
     let when: i64 = -1
     for f in all {
@@ -22,6 +25,7 @@ pub fn profile_of(s: zlo.State, game: str) -> str {
 
 pub fn profile_name(s: zlo.State, id: str) -> str {
     for f in s.mission.store.map.profiles { if f.profile_id == id { return f.display_name.clone() } }
+    for f in s.inbox.profiles { if f.profile_id == id { return f.display_name.clone() } }
     if id.is_empty() { "an agent" } else { id.clone() }
 }
 

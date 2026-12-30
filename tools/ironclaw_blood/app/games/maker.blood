@@ -1,10 +1,9 @@
 /// The light in the middle of the sky: beginning a game, or taking one in that is there already. A new one starts from a
-/// small arena that can be played at once, and the words the person writes go to an agent that makes their game of it.
+/// small arena that can be played at once, gets a profile of its own, and the words the person writes go to that profile's
+/// agent, which makes their game of it.
 namespace zlo.games.maker
 
 priv const WIDTH: f32 = 380.0
-
-@derive(Eq, Show, Copy) pub enum Pick { Agent }
 
 pub struct Part {
     pub open: bool = false
@@ -15,6 +14,29 @@ pub struct Part {
     pub idea: str = ""
     pub busy: bool = false
     pub error: str = ""
+    /// No folder could be shown to choose from: the path is written.
+    pub typing: bool = false
+    /// The folders of the computer in use, when that is another one.
+    pub look: Option<Look> = .None
+    /// What an earlier try got done.
+    pub begun: Begun = Begun {}
+}
+
+/// A look into the folders of another computer, whose files this one's own folder panel cannot show.
+pub struct Look {
+    /// The folder that was asked for last: an answer about another one says nothing.
+    pub asked: str
+    /// The folder in view, once it came.
+    pub at: Option<zlo.client.games.Folders> = .None
+}
+
+/// How far beginning a game came. Trying again goes on from there.
+pub struct Begun {
+    pub dir: str = ""
+    pub game: str = ""
+    pub profile: Option<zlo.client.profile.ProfileInfo> = .None
+    /// Why it went no further.
+    pub why: str = ""
 }
 
 pub enum Msg {
@@ -24,10 +46,25 @@ pub enum Msg {
     Name { text: str }
     Dir { text: str }
     Idea { text: str }
+    /// The folder is pressed: this computer's own panel, or a look into the other one's.
+    Pick
+    Picked(Result<Option<str>, str>)
+    Look { path: str }
+    Looked { asked: str, got: Result<zlo.client.games.Folders, zlo.client.Failure> }
+    /// The folder in view is the one.
+    Take
+    Unlook
     Make
+    Began(Begun)
     /// Straight into the game, from its card.
     Play { id: str }
     Folder { dir: str }
+}
+
+pub enum Job {
+    Pick { home: str }
+    Look { path: str }
+    Begin { name: str, about: str, had: Begun }
 }
 
 fn msg(move m: Msg) -> zlo.Msg { .Games(.Maker(move m)) }
@@ -60,7 +97,9 @@ pub fn slug(name: str) -> str {
 }
 
 /// The whole folder a new game goes into.
-fn target(m: Part) -> str { if m.add { m.dir.trim() } else { "${m.dir.trim()}/${slug(m.name)}" } }
+pub fn target(m: Part) -> str { if m.add { m.dir.trim().clone() } else { inside(m.dir.trim(), slug(m.name)) } }
+
+fn inside(dir: str, name: str) -> str { if dir.ends_with("/") { "$dir$name" } else { "$dir/$name" } }
 
 fn can(m: Part) -> bool { !m.busy && !m.dir.trim().is_empty() && (m.add || !m.name.trim().is_empty()) }
 
@@ -72,18 +111,129 @@ pub fn on(mut s: zlo.State, move m: Msg) {
         .Name { text } => s.games.maker.name = text
         .Dir { text } => s.games.maker.dir = text
         .Idea { text } => s.games.maker.idea = text
+        .Pick => {
+            if s.games.maker.busy { return }
+            let dir = s.games.maker.dir.trim().clone()
+            s.games.maker.error = ""
+            if zlo.computers.focus.remote(s) { look(mut s, dir); return }
+            s.run("games-folder", .Games(.Maker(.Pick { home: if dir.is_empty() { s.here.home.clone() } else { dir } })))
+        }
+        .Picked(got) => match move got {
+            .Ok(.Some(path)) => chosen(mut s, path)
+            .Ok(.None) => {}
+            .Err(why) => { s.games.maker.typing = true; s.games.maker.error = why }
+        }
+        .Look { path } => look(mut s, path)
+        .Looked { asked, got } => {
+            if s.games.maker.look is .Some(x) && x.asked == asked { } else { return }
+            match move got {
+                .Ok(at) => { s.games.maker.error = ""; s.games.maker.look = .Some(Look { asked, at: .Some(at) }) }
+                .Err(f) => {
+                    s.games.maker.error = f.message.clone()
+                    // Nothing was in view yet: the path is written instead.
+                    let seen = s.games.maker.look is .Some(x) && x.at is .Some(_)
+                    if !seen { s.games.maker.look = .None; s.games.maker.typing = true }
+                }
+            }
+        }
+        .Take => if s.games.maker.look is .Some(x) && x.at is .Some(at) { let path = at.path.clone(); chosen(mut s, path) }
+        .Unlook => s.games.maker.look = .None
+        .Began(b) => began(mut s, move b)
         .Make => {
             if !can(s.games.maker) { return }
             let dir = target(s.games.maker)
+            s.games.maker.look = .None
+            if !s.games.maker.add {
+                let m = s.games.maker
+                let had = if m.begun.dir == dir { Begun { dir: dir.clone(), game: m.begun.game.clone(), profile: m.begun.profile.clone() } } else { Begun { dir: dir.clone() } }
+                let job = Job.Begin { name: m.name.trim().clone(), about: m.idea.clone(), had }
+                s.games.maker.busy = true
+                s.games.maker.error = ""
+                s.run("", .Games(.Maker(move job)))
+                return
+            }
             let fields = zlo.client.games.word("dir", dir)
             if !s.games.maker.name.trim().is_empty() { fields = zlo.games.joined(fields, zlo.client.games.word("name", s.games.maker.name.trim())) }
             s.games.maker.busy = true
             s.games.maker.error = ""
             // An added game gets its plugin with it: without that nothing of it is seen.
-            zlo.games.act(mut s, "", if s.games.maker.add { "setup" } else { "new" }, fields, .Made)
+            zlo.games.act(mut s, "", "setup", fields, .Made)
         }
         .Play { id } => { zlo.games.studio.open(mut s, id); zlo.games.studio.on(mut s, .Play { apart: false }) }
         .Folder { dir } => s.acts.push(.OpenFile { path: dir })
+    }
+}
+
+fn look(mut s: zlo.State, path: str) {
+    let at: Option<zlo.client.games.Folders> = if s.games.maker.look is .Some(x) { x.at.clone() } else { .None }
+    s.games.maker.look = .Some(Look { asked: path.clone(), at })
+    s.run("games-folder", .Games(.Maker(.Look { path: path.clone() })))
+}
+
+fn chosen(mut s: zlo.State, path: str) {
+    s.games.maker.dir = path.clone()
+    s.games.maker.look = .None
+    s.games.maker.error = ""
+}
+
+/// The new game and its profile are there, or as much of them as could be made.
+fn began(mut s: zlo.State, move b: Begun) {
+    if b.profile is .Some(p) { zlo.inbox.profile_saved(mut s, p) }
+    if !b.why.is_empty() {
+        s.games.maker.busy = false
+        s.games.maker.error = if b.game.is_empty() { b.why.clone() } else { "The game is there, but its profile is not ready: ${b.why} Press Begin to try again." }
+        s.games.maker.begun = move b
+        return
+    }
+    let id = b.game.clone()
+    if !s.games.list.any({ g => g.id == id }) { s.games.list.push(zlo.client.games.Game { id: id.clone(), name: s.games.maker.name.clone(), dir: b.dir.clone() }) }
+    if b.profile is .Some(p) { for i in 0..s.games.list.len() { if s.games.list[i].id == id { s.games.list[i].profile = .Some(p.profile_id.clone()) } } }
+    made(mut s, id)
+}
+
+/// Runs on a worker. A new game is made first, because its folder has to be an empty one; then the profile that has that
+/// folder, and then the game is told whose it is.
+pub fn run(c: zlo.client.Client, move job: Job) -> Msg needs { zlo.client.Wire } {
+    match move job {
+        // Answered before an engine is asked for.
+        .Pick { .. } => .Picked(.Ok(.None))
+        .Look { path } => { let got: Result<zlo.client.games.Folders, zlo.client.Failure> = try { .Ok(zlo.client.games.folders(c, path)?) } catch { f => .Err(f) }; .Looked { asked: path, got } }
+        .Begin { name, about, had } => .Began(begin(c, name, about, had))
+    }
+}
+
+fn begin(c: zlo.client.Client, name: str, about: str, had: Begun) -> Begun needs { zlo.client.Wire } {
+    let game = had.game.clone()
+    let profile = had.profile.clone()
+    let why = ""
+    try {
+        if game.is_empty() {
+            let fields = zlo.games.joined(zlo.client.games.word("dir", had.dir), zlo.client.games.word("name", name))
+            game = zlo.client.decode<zlo.games.MadeIn>(zlo.client.games.act(c, "", "new", fields)?)?.game.clone()
+        }
+        if profile is .None { profile = .Some(own_profile(c, name, about, had.dir)?) }
+        if profile is .Some(p) { let _ = zlo.client.games.act(c, game, "update", zlo.client.games.word("profile", p.profile_id))? }
+    } catch { f => why = f.message.clone() }
+    Begun { dir: had.dir.clone(), game, profile, why }
+}
+
+/// A profile that is the game's alone: its name, its folder, and what it is in a line.
+pub fn settings(name: str, about: str, dir: str) -> zlo.client.profile.ProfileSettings {
+    let line = zlo.profile_picks.cut(std.text.join(about.split_whitespace(), " "), zlo.client.profile.MAX_ABOUT_CHARS)
+    zlo.client.profile.ProfileSettings { display_name: name.clone(), about: if line.is_empty() { .None } else { .Some(line) }, working_folder: .Some(dir.clone()) }
+}
+
+fn own_profile(c: zlo.client.Client, name: str, about: str, dir: str) -> zlo.client.profile.ProfileInfo needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    let taken: Vec<str> = [x.profile_id.clone() for x in zlo.client.profile.list(c)?.profiles]
+    let tries: u64 = 0
+    loop {
+        let id = zlo.profile_picks.id_for(name, taken)
+        let made: Result<zlo.client.profile.ProfileInfo, zlo.client.Failure> = try { .Ok(zlo.client.profile.create_new(c, id, settings(name, about, dir))?) } catch { f => .Err(f) }
+        match move made {
+            .Ok(p) => return p
+            // An archived profile still has that id, and the list does not name it.
+            .Err(f) => { if f.code != "profile_exists" || tries >= 20 { fail f.clone() }; taken.push(id); tries += 1 }
+        }
     }
 }
 
@@ -103,8 +253,58 @@ pub fn made(mut s: zlo.State, id: str) {
     })
 }
 
-pub fn items(s: zlo.State, _k: Pick) -> Vec<zlo.kit.Item> { [zlo.kit.Item.new(f.display_name) for f in s.mission.store.map.profiles] }
-pub fn picked(mut s: zlo.State, _k: Pick, ix: u64) { if ix < s.mission.store.map.profiles.len() { s.games.agent = s.mission.store.map.profiles[ix].profile_id.clone() } }
+/// The folder: pressed, it is chosen; written only where none can be shown.
+fn folder(s: zlo.State, mut v: ui.View<zlo.Msg>) {
+    let l = s.l
+    let p = l.p
+    let m = s.games.maker
+    let label = if m.add { "Its folder" } else { "The folder it goes into" }
+    if m.typing {
+        zlo.kit.field_enter(mut v, l, "dir", zlo.kit.Field { label, icon: zlo.kit.glyphs.FOLDER }, m.dir, .Some(msg(.Make)), { move text => msg(.Dir { text: move text }) })
+        return
+    }
+    v.stack("dir", ui.Box { w: .Fill, h: .Fixed { pt: 34.0 }, pad: ui.Insets.xy(0.0, 1.0) }) { mut v =>
+        let id = v.scope_id().child("hit")
+        let wash = zlo.kit.tint(p.bg, p.text, 0.05)
+        v.button_box("hit", if m.dir.is_empty() { label.clone() } else { "$label: ${m.dir}" }, .Fill, .Fill, v.style(ui.Style {
+            bg: .Some(p.bg), hover_bg: .Some(wash), pressed_bg: .Some(wash), border_w: zlo.kit.RING_W, border: .Some(zlo.kit.ring(p, p.bg)), border_out: true
+            radius: 7.0, corners: .Squircle, font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero(), focus_for: id
+        }), msg(if m.look is .Some(_) { .Unlook } else { .Pick }))
+        v.row("face", ui.Box { w: .Fill, h: .Fill, gap: 6.0, align: .Center, pad: ui.Insets.xy(9.0, 0.0) }) { mut v =>
+            zlo.kit.icon(mut v, "i", zlo.kit.glyphs.FOLDER, 16.0, p.muted)
+            zlo.kit.line_fill(mut v, l, "t", if m.dir.is_empty() { label.clone() } else { m.dir.clone() }, zlo.mission.optics.line(p).tint(if m.dir.is_empty() { p.faint } else { p.text }))
+            zlo.kit.icon(mut v, "c", if m.look is .Some(_) { zlo.kit.glyphs.CHEVRON_DOWN } else { zlo.kit.glyphs.CHEVRON_RIGHT }, 12.0, p.faint)
+        }
+        v.decorative()
+    }
+    if m.look is .Some(x) { looking(s, mut v, x) }
+}
+
+/// The folders of the other computer, one level at a time.
+fn looking(s: zlo.State, mut v: ui.View<zlo.Msg>, x: Look) {
+    let l = s.l
+    let p = l.p
+    let on = zlo.mission.optics.glass_ink(p)
+    v.col("look", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+        let .Some(at) = x.at else { zlo.kit.line(mut v, l, "wait", "Looking on ${zlo.computers.focus.label(s)}…", zlo.mission.optics.small(p).tint(p.muted)); return }
+        zlo.kit.line_fill(mut v, l, "where", "${zlo.computers.focus.label(s)}  ${at.path}", zlo.mission.optics.small(p).tint(p.muted))
+        v.scroll("list-${at.path}", ui.Box { w: .Fill, h: .Hug, max_h: 208.0 }) { mut v =>
+            if at.parent is .Some(up) { step(s, mut v, "up", zlo.kit.glyphs.CORNER_LEFT_UP, "One folder up", up) }
+            for name in at.folders { step(s, mut v, "in-$name", zlo.kit.glyphs.FOLDER, name, inside(at.path, name)) }
+            if at.folders.is_empty() { zlo.kit.line(mut v, l, "none", "No folders in here.", zlo.mission.optics.small(p).tint(p.faint)) }
+            if at.more { zlo.kit.line(mut v, l, "more", "There are more than fit here.", zlo.mission.optics.small(p).tint(p.faint)) }
+        }
+        v.row("take", ui.Box { h: .Hug }) { mut v => zlo.pages.button(mut v, l, "use", zlo.pages.Press { label: "Use this folder", look: .Outline, on: .Some(on) }, msg(.Take)) }
+    }
+}
+
+fn step(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, glyph: str, name: str, path: str) {
+    let l = s.l
+    zlo.kit.row(mut v, l, key, zlo.kit.Row { label: name.clone(), h: 28.0, on: .Some(zlo.mission.optics.glass_ink(l.p)) }, msg(.Look { path: path.clone() })) { mut v =>
+        zlo.kit.icon(mut v, "i", glyph, 14.0, l.p.muted)
+        zlo.kit.line_fill(mut v, l, "t", name, zlo.mission.optics.line(l.p))
+    }
+}
 
 pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) {
     let m = s.games.maker
@@ -126,7 +326,7 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) {
                 zlo.kit.field_enter(mut v, l, "name", zlo.kit.Field { label: if m.add { "Name (its folder's, if you leave this empty)" } else { "What is it called?" } }, m.name, .Some(msg(.Make)), { move text => msg(.Name { text: move text }) })
                 if m.add { zlo.kit.para(mut v, l, "what", "A game in a browser (canvas, PixiJS, Phaser, three.js), Godot, Bevy, Unity or Unreal. ZLO puts its plugin into the folder; it does nothing unless ZLO starts the game.", zlo.mission.optics.small(p).tint(p.muted)) }
                 else { zlo.kit.field_enter(mut v, l, "idea", zlo.kit.Field { label: "What do you do in it? An agent makes it with you" }, m.idea, .Some(msg(.Make)), { move text => msg(.Idea { text: move text }) }) }
-                zlo.kit.field_enter(mut v, l, "dir", zlo.kit.Field { label: if m.add { "Its folder" } else { "The folder it goes into" }, icon: zlo.kit.glyphs.FOLDER }, m.dir, .Some(msg(.Make)), { move text => msg(.Dir { text: move text }) })
+                folder(s, mut v)
                 if !m.add && can(m) { zlo.kit.line_fill(mut v, l, "to", target(m), l.mono().sized(11.5).tint(p.faint)) }
             }
             if !m.error.is_empty() { zlo.kit.para(mut v, l, "error", m.error, zlo.mission.optics.line(p).tint(p.danger)) }
@@ -134,7 +334,7 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) {
                 zlo.pages.button(mut v, l, "make", zlo.pages.Press { label: if m.add { "Add it" } else { "Begin" }, look: .Primary, disabled: !can(m), loading: m.busy, on: .Some(on) }, msg(.Make))
                 if !m.add {
                     zlo.kit.push(mut v, "room")
-                    zlo.games.clock.word(s, mut v, "agent", zlo.games.crew.profile_name(s, zlo.games.crew.profile_of(s, "")), "Who works on it", .Maker(.Agent))
+                    zlo.kit.line(mut v, l, "own", "It gets a profile of its own", zlo.mission.optics.small(p).tint(p.muted))
                 }
             }
         }

@@ -30,8 +30,8 @@ use ironclaw_host_api::ingress::BodyLimitPolicy;
 use ironclaw_host_ingress::SplitRouteMount;
 use ironclaw_product_contracts::games::{
     GAME_FILE_PATH, GAME_FRAME_PATH, GAME_LINK_FRAME_PATH, GAME_LINK_PATH, GAME_PATH,
-    GAMES_ACT_PATH, GAMES_PATH, GameAction, GameBridge, GameCaller, GameLinkError,
-    MAX_GAME_LINK_BYTES,
+    GAMES_ACT_PATH, GAMES_FOLDERS_PATH, GAMES_PATH, GameAction, GameBridge, GameCaller,
+    GameLinkError, MAX_GAME_LINK_BYTES,
 };
 use ironclaw_product_contracts::surface::ProductSurfaceCaller;
 use serde::Deserialize;
@@ -63,6 +63,7 @@ pub fn game_route_mount(games: Arc<dyn GameBridge>, port: u16) -> SplitRouteMoun
     let protected = Router::new()
         .route(GAMES_PATH, get(all))
         .route(GAMES_ACT_PATH, post(act))
+        .route(GAMES_FOLDERS_PATH, get(folders))
         .route(GAME_PATH, get(one))
         .route(GAME_FRAME_PATH, get(frame))
         .route(GAME_FILE_PATH, get(file))
@@ -95,6 +96,12 @@ pub fn game_route_mount(games: Arc<dyn GameBridge>, port: u16) -> SplitRouteMoun
                     },
                     LIVE_MAX_REQUESTS,
                 ),
+            ),
+            descriptor(
+                "webui.games.folders",
+                NetworkMethod::Get,
+                GAMES_FOLDERS_PATH,
+                look(),
             ),
             descriptor("webui.games.one", NetworkMethod::Get, GAME_PATH, look()),
             descriptor(
@@ -226,6 +233,18 @@ async fn act(
         );
     };
     Json(routes.games.act(&person, action, input).await).into_response()
+}
+
+async fn folders(
+    State(routes): State<GameRoutes>,
+    Extension(caller): Extension<ProductSurfaceCaller>,
+    capabilities: Option<Extension<WebUiV2Capabilities>>,
+    Query(query): Query<After>,
+) -> Response {
+    if let Err(refusal) = person(&caller, capabilities) {
+        return *refusal;
+    }
+    Json(routes.games.folders(&query.path).await).into_response()
 }
 
 /// The newest picture as the app's other live views have theirs: JSON with
