@@ -30,6 +30,8 @@ use ironclaw_product_contracts::orchestration::{ThreadAction, ThreadActionOutcom
 
 #[derive(Default)]
 struct Recorder {
+    /// Steers reported read, by id.
+    read: Mutex<Vec<String>>,
     finished: Mutex<Vec<TurnOutcome>>,
     telemetry: Mutex<Vec<TurnTelemetry>>,
 }
@@ -45,6 +47,18 @@ impl TurnEventSink for Recorder {
         _: Millis,
     ) {
         self.finished.lock().unwrap().push(outcome);
+    }
+    async fn steer_updated(
+        &self,
+        _: &ThreadId,
+        _: &str,
+        steer: &SteerId,
+        state: SteerReadState,
+        _: Millis,
+    ) {
+        if state == SteerReadState::Read {
+            self.read.lock().unwrap().push(steer.as_str().to_string());
+        }
     }
     async fn turn_telemetry(&self, _: &ThreadId, telemetry: TurnTelemetry, _: Millis) {
         self.telemetry.lock().unwrap().push(telemetry);
@@ -506,6 +520,15 @@ async fn antigravity_stop_kills_the_process_group() {
 ///   last steer succeeds.
 /// - `media`: `initialize` advertises image, audio and embedded-context
 ///   prompt content.
+/// - `eager`: version 1.5.26, which hides MCP tools unless they are asked
+///   for eagerly.
+/// - `blank`: a whitespace answer, then a real one; `blanktwice` never
+///   gives one, `blankown` gives it after one of ZLO's own tools.
+/// - `nolist`: resumes a session without saying which models there are.
+/// - `badmedia`, `netdrop`, `diskfull`: failures logged behind a clean stop,
+///   and one that ends the agent.
+/// - `steerlog`: finishes the reply a steer interrupts, answers the steer,
+///   and never answers either prompt.
 /// - `ownmcp`: asks about `plugin_call` on the MCP server `session/new`
 ///   named, then on one that only borrows ZLO's fixed name `ironclaw`.
 ///
@@ -513,6 +536,10 @@ async fn antigravity_stop_kills_the_process_group() {
 const AGY_CLI: &str = r#"#!/bin/sh
 LOG=__LOG__
 MODE=__MODE__
+VERSION=1.5.11; [ "$MODE" = eager ] && VERSION=1.5.26
+command -v sqlite3 >/dev/null || sqlite3() { python3 -I -S -c 'import sqlite3, sys
+db = sqlite3.connect(sys.argv[1], timeout=5); db.executescript(sys.argv[2]); db.close()' "$1" "$2"; }
+printf 'pid %s\n' $$ >> "$LOG"
 printf 'args %s\n' "$*" >> "$LOG"
 printf 'path %s\n' "$PATH" >> "$LOG"
 printf 'open %s\n' "$(command -v open)" >> "$LOG"
@@ -536,7 +563,7 @@ while IFS= read -r line; do
   printf '%s\n' "$line" >> "$LOG"
   id=$(id_of "$line")
   case "$line" in
-    *'"method":"initialize"'*) reply "$id" "{\"protocolVersion\":1,\"agentCapabilities\":$CAPS,\"agentInfo\":{\"name\":\"Antigravity ACP Server\",\"version\":\"1.5.11\"}}" ;;
+    *'"method":"initialize"'*) reply "$id" "{\"protocolVersion\":1,\"agentCapabilities\":$CAPS,\"agentInfo\":{\"name\":\"Antigravity ACP Server\",\"version\":\"$VERSION\"}}" ;;
     *'"method":"authenticate"'*)
       if [ "$MODE" = authfail ]; then printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32603,"message":"oauth2: invalid_grant: Token has been expired or revoked."}}\n' "$id"
       else reply "$id" '{}'; fi ;;
@@ -551,6 +578,7 @@ while IFS= read -r line; do
       reply "$id" "{\"sessionId\":\"acp-1\",\"configOptions\":$OPTS}" ;;
     *'"method":"session/resume"'*)
       if [ "$MODE" = lost ]; then printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32603,"message":"session not found"}}\n' "$id"
+      elif [ "$MODE" = nolist ]; then reply "$id" '{}'
       else reply "$id" "{\"configOptions\":$OPTS}"; fi ;;
     *'"method":"session/set_config_option"'*) reply "$id" '{}' ;;
     *'"method":"session/close"'*) reply "$id" '{}' ;;
@@ -580,6 +608,12 @@ while IFS= read -r line; do
         fi
         continue
       fi
+      if [ -n "$P1" ] && [ "$MODE" = steerlog ]; then
+        chunk "red."; note '{"sessionUpdate":"usage_update","used":1,"size":9}'
+        sqlite3 "$DB" "INSERT INTO steps (step_type, status, step_payload) VALUES (15, 3, 'red.'), (14, 3, CAST('x say BANANA y' AS BLOB)), (15, 3, 'BANANA');"
+        chunk "BANANA"; note '{"sessionUpdate":"usage_update","used":2,"size":9}'
+        continue
+      fi
       if [ -n "$P1" ]; then
         [ "$MODE" = steerslow ] && sleep 0.3
         if [ "$MODE" = steerquota ]; then printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32603,"message":"RESOURCE_EXHAUSTED quota exceeded [quotaResetDelay:1h]"}}\n' "$P1"
@@ -606,9 +640,32 @@ while IFS= read -r line; do
       elif [ "$MODE" = e502 ]; then
         step 14 hi; step 17 'Error 502, Message: Bad Gateway: Failed to connect to backend API, Status: 502 Bad Gateway, Details: []'
         chunk "Sorry"; reply "$id" '{"stopReason":"end_turn"}'
-      elif [ "$MODE" = e404 ] || [ "$MODE" = e404twice ]; then
+      elif [ "$MODE" = blank ] || [ "$MODE" = blanktwice ] || [ "$MODE" = blankown ]; then
+        # Field 20, its text (field 1): a space, or "pong".
+        BODY=A201030A0120
+        [ -n "$N1" ] && [ "$MODE" = blank ] && BODY=A201060A04706F6E67
+        [ -z "$N1" ] && sqlite3 "$DB" "ALTER TABLE steps ADD COLUMN status integer; ALTER TABLE steps ADD COLUMN step_format integer;"
+        [ -n "$N1" ] && step 14 'Your last reply was blank. Reply with your answer now, or carry on if the work is not finished.'
+        N1=$id
+        [ "$MODE" = blankown ] && note "{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"o1\",\"kind\":\"other\",\"title\":\"Run mcp_${SRV}_t3_delegate\",\"status\":\"completed\",\"rawInput\":{}}"
+        sqlite3 "$DB" "INSERT INTO steps (step_type, status, step_format, step_payload) VALUES (15, 3, 0, X'$BODY');"
+        if [ "$BODY" = A201030A0120 ]; then chunk " "; else chunk pong; fi
+        reply "$id" '{"stopReason":"end_turn"}'
+      elif [ "$MODE" = badmedia ]; then
+        step 17 'resolving message[4] media: mediaresolve: request inline media budget exceeded: request media exceeds limit 25165824'
+        chunk "Sorry"; reply "$id" '{"stopReason":"end_turn"}'
+      elif [ "$MODE" = diskfull ]; then
+        mkdir -p "$GEMINI_HOME/antigravity-acp/log"
+        printf 'E1230 12:00:00.000001 7 store.go:1] save step: write x.db: no space left on device\nSIGABRT: abort\ngoroutine 1\n' > "$GEMINI_HOME/antigravity-acp/log/acp-server-20261230_120000-$$.log"
+        exit 2
+      elif [ "$MODE" = steerlog ]; then
+        P1=$id; sqlite3 "$DB" "ALTER TABLE steps ADD COLUMN status integer NOT NULL DEFAULT 0;"
+        chunk "Roses are "
+      elif [ "$MODE" = e404 ] || [ "$MODE" = e404twice ] || [ "$MODE" = netdrop ]; then
         if [ -z "$N1" ] || [ "$MODE" = e404twice ]; then
-          N1=$id; step 15 working; step 17 'NOT_FOUND (code 404): Requested entity was not found.'
+          DROP='NOT_FOUND (code 404): Requested entity was not found.'
+          [ "$MODE" = netdrop ] && DROP='API error (attempt 1): stream reading error: unexpected EOF2'
+          N1=$id; step 15 working; step 17 "$DROP"
           chunk "Sorry"; reply "$id" '{"stopReason":"end_turn"}'
         else step 15 resumed; chunk "resumed"; reply "$id" '{"stopReason":"end_turn"}'; fi
       elif [ "$MODE" = e502steer ]; then
@@ -2651,7 +2708,9 @@ async fn codex_follows_the_global_switch_when_its_profile_sets_no_mode() {
 // ── Antigravity: t3code nightly 2026-11-24 ports ────────────────────────────
 
 fn has_sqlite3() -> bool {
-    std::path::Path::new("/usr/bin/sqlite3").is_file()
+    ["/usr/bin/sqlite3", "/usr/bin/python3"]
+        .iter()
+        .any(|tool| std::path::Path::new(tool).is_file())
 }
 
 async fn one_turn(
@@ -2721,6 +2780,162 @@ async fn antigravity_cli_a_mid_turn_404_resumes_once() {
         2,
         "resumed once only"
     );
+}
+
+/// t3code 9b4f3fb3c6: a connection that drops in the middle of the model's
+/// work resumes the session once, like a mid-turn 404.
+#[tokio::test]
+async fn antigravity_cli_a_dropped_connection_resumes_once() {
+    if !has_sqlite3() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let recorder = Arc::new(Recorder::default());
+    let rt = antigravity_cli(dir.path(), "netdrop", &recorder, None);
+    let (_, outcome) = one_turn(&rt, &recorder).await;
+    assert_eq!(outcome.status, TurnEndStatus::Completed, "{outcome:?}");
+    assert_eq!(outcome.final_text.as_deref(), Some("resumed"));
+    assert_eq!(frames(&agy_log(dir.path()), "session/prompt").len(), 2);
+}
+
+/// t3code a578058a97: an answer of only whitespace is asked for once more,
+/// and a second one fails the turn instead of ending it without a word. One
+/// that follows a call of ZLO's own tools is left alone.
+#[tokio::test]
+async fn antigravity_cli_a_blank_answer_is_asked_for_again() {
+    if !has_sqlite3() {
+        return;
+    }
+    for (mode, status, prompts) in [
+        ("blank", TurnEndStatus::Completed, 2),
+        ("blanktwice", TurnEndStatus::Failed, 2),
+        ("blankown", TurnEndStatus::Completed, 1),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let recorder = Arc::new(Recorder::default());
+        let bridge = CliBridge::new(Duration::from_secs(5));
+        bridge.set_mcp_url("http://127.0.0.1:9/mcp".into());
+        let rt = antigravity_cli(dir.path(), mode, &recorder, Some(bridge));
+        let (_, outcome) = one_turn(&rt, &recorder).await;
+        assert_eq!(outcome.status, status, "{mode}: {outcome:?}");
+        let log = agy_log(dir.path());
+        assert_eq!(frames(&log, "session/prompt").len(), prompts, "{mode}");
+        match mode {
+            "blank" => assert_eq!(outcome.final_text.as_deref(), Some("pong")),
+            "blanktwice" => assert!(outcome.error.unwrap().contains("without an answer")),
+            _ => {}
+        }
+    }
+}
+
+/// t3code 34e6e0e058: a conversation whose saved media no longer fit one
+/// request fails every prompt, so the next turn starts a fresh session.
+#[tokio::test]
+async fn antigravity_cli_unsendable_media_start_a_fresh_session() {
+    if !has_sqlite3() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let recorder = Arc::new(Recorder::default());
+    let rt = antigravity_cli(dir.path(), "badmedia", &recorder, None);
+    let (thread, outcome) = one_turn(&rt, &recorder).await;
+    assert_eq!(outcome.status, TurnEndStatus::Failed, "{outcome:?}");
+    assert!(outcome.error.unwrap().contains("fresh session"));
+    rt.start_turn(&thread, input()).await.unwrap();
+    wait_for(|| recorder.finished.lock().unwrap().len() == 2).await;
+    let log = agy_log(dir.path());
+    assert_eq!(frames(&log, "session/new").len(), 2, "{log}");
+    assert!(frames(&log, "session/resume").is_empty(), "{log}");
+}
+
+/// t3code 901ad8c0c9: an agent that died because the disk is full says so.
+#[tokio::test]
+async fn antigravity_cli_a_full_disk_is_named() {
+    let dir = tempfile::tempdir().unwrap();
+    let recorder = Arc::new(Recorder::default());
+    let rt = antigravity_cli(dir.path(), "diskfull", &recorder, None);
+    let (_, outcome) = one_turn(&rt, &recorder).await;
+    assert_eq!(outcome.status, TurnEndStatus::Failed, "{outcome:?}");
+    assert!(outcome.error.unwrap().contains("the disk is full"));
+}
+
+/// t3code ff56ad18d3 / 7ac23fa7e6 / e389f8cbcc: once the log shows agy took
+/// the steer and answered it, the steer reads as read and a prompt that
+/// stays silent ends the turn; the answer is what followed the steer.
+#[tokio::test]
+async fn antigravity_cli_a_steers_answer_ends_a_silent_turn() {
+    if !has_sqlite3() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let recorder = Arc::new(Recorder::default());
+    let rt = antigravity_cli_with(dir.path(), "steerlog", &recorder, None, |c| {
+        c.prompt_silence = Duration::from_secs(2);
+    });
+    let thread = thread(&rt, "default").await;
+    rt.start_turn(&thread, input()).await.unwrap();
+    wait_for(|| agy_log(dir.path()).contains(r#""method":"session/prompt""#)).await;
+    let steer = SteerRequest {
+        id: SteerId::new("st-1").unwrap(),
+        text: "say BANANA".into(),
+        how: SteerHow::Steer,
+    };
+    assert_eq!(
+        rt.steer_message(&thread, &steer).await.unwrap(),
+        SteerOutcome::Steered
+    );
+    wait_for(|| !recorder.read.lock().unwrap().is_empty()).await;
+    assert!(
+        recorder.finished.lock().unwrap().is_empty(),
+        "read before its prompt is answered"
+    );
+    wait_for(|| !recorder.finished.lock().unwrap().is_empty()).await;
+    let outcome = recorder.finished.lock().unwrap()[0].clone();
+    assert_eq!(outcome.status, TurnEndStatus::Completed, "{outcome:?}");
+    assert_eq!(outcome.final_text.as_deref(), Some("BANANA"));
+    assert_eq!(*recorder.read.lock().unwrap(), ["st-1"], "reported once");
+}
+
+/// t3code 9be89ff8bc / 2325ccf6ae: the thread's model is sent before the
+/// first prompt even when the session names it already, and a session that
+/// resumes without its model list still runs it.
+#[tokio::test]
+async fn antigravity_cli_always_sends_the_threads_model() {
+    let dir = tempfile::tempdir().unwrap();
+    let recorder = Arc::new(Recorder::default());
+    let rt = antigravity_cli(dir.path(), "nolist", &recorder, None);
+    let thread = thread(&rt, "gemini-a").await;
+    for turns in 1..=2 {
+        rt.start_turn(&thread, input()).await.unwrap();
+        wait_for(|| recorder.finished.lock().unwrap().len() == turns).await;
+        let outcome = recorder.finished.lock().unwrap()[turns - 1].clone();
+        assert_eq!(outcome.status, TurnEndStatus::Completed, "{outcome:?}");
+        let sent = frames(&agy_log(dir.path()), "session/set_config_option");
+        assert_eq!(sent.len(), turns, "{sent:?}");
+        assert_eq!(sent[turns - 1]["params"]["value"], "gemini-a");
+    }
+}
+
+/// t3code e305ce735b: since 1.5.26 agy hides a client's MCP tools unless
+/// the session names their server, and the notes call them by name.
+#[tokio::test]
+async fn antigravity_cli_loads_zlos_own_tools_eagerly() {
+    for (mode, eager) in [("eager", true), ("plain", false)] {
+        let dir = tempfile::tempdir().unwrap();
+        let recorder = Arc::new(Recorder::default());
+        let bridge = CliBridge::new(Duration::from_secs(5));
+        bridge.set_mcp_url("http://127.0.0.1:9/mcp".into());
+        let rt = antigravity_cli(dir.path(), mode, &recorder, Some(bridge));
+        one_turn(&rt, &recorder).await;
+        let new = frames(&agy_log(dir.path()), "session/new").remove(0);
+        let params = &new["params"];
+        let named = &params["_meta"]["antigravity"]["eagerMcpServers"];
+        if eager {
+            assert_eq!(named[0], params["mcpServers"][0]["name"], "{new}");
+        } else {
+            assert!(named.is_null(), "{new}");
+        }
+    }
 }
 
 /// t3code #39806/#40858: agy keeps its `schedule` call running until the

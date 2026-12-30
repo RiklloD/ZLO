@@ -78,6 +78,7 @@ struct Tool {
     /// When the call started running.
     running_since: Option<std::time::Instant>,
     status: Status,
+    failed: bool,
     /// Output already sent, to send only what an update adds.
     output: String,
 }
@@ -96,6 +97,13 @@ pub(crate) struct LiveFold {
     /// `update_steps` calls seen, by call id (their later updates name
     /// them by id only).
     steps_calls: HashSet<String>,
+    /// ZLO's own MCP server in this session.
+    own_server: Option<String>,
+    /// The newest call since the latest prompt, when it is one of ZLO's own.
+    own_call: Option<String>,
+    /// A steer came: the model step it landed in may finish its reply
+    /// first, and what follows is another one.
+    steered_mid_reply: bool,
 }
 
 /// The names Antigravity gives its own subagent calls.
@@ -144,7 +152,8 @@ fn wake_delay(input: &Value) -> Option<std::time::Duration> {
 }
 
 /// Input fields that hold a command line.
-const COMMAND_FIELDS: [&str; 4] = ["CommandLine", "command_line", "commandLine", "command"];
+pub(super) const COMMAND_FIELDS: [&str; 4] =
+    ["CommandLine", "command_line", "commandLine", "command"];
 
 fn s<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
     v.get(key)
@@ -233,20 +242,51 @@ fn output_text(update: &Value) -> Option<String> {
     (!blocks.is_empty()).then(|| blocks.join("\n"))
 }
 
+/// How a finished command says it exited.
+fn exit_code(update: &Value) -> Option<i64> {
+    ["exit_code", "exitCode"]
+        .iter()
+        .find_map(|key| update["rawOutput"][*key].as_i64())
+}
+
 impl LiveFold {
+    pub(crate) fn for_server(own_server: Option<String>) -> Self {
+        Self {
+            own_server,
+            ..Self::default()
+        }
+    }
+
+    /// The latest prompt's last call was one of ZLO's own tools and it
+    /// worked: a message, a delegation or a watch can be the whole answer.
+    pub(crate) fn ended_on_own_tool(&self) -> bool {
+        self.own_call
+            .as_ref()
+            .and_then(|id| self.tools.get(id))
+            .is_some_and(|t| t.status == Status::Done && !t.failed)
+    }
+
     /// The live steps of one `session/update`'s `update`.
     pub(crate) fn push(&mut self, update: &Value) -> Vec<LiveStep> {
         match update.get("sessionUpdate").and_then(Value::as_str) {
             Some("agent_message_chunk") => self.chunk(update, Block::Text),
             Some("agent_thought_chunk") => self.chunk(update, Block::Thinking),
             Some("tool_call" | "tool_call_update") => self.tool(update),
+            Some("usage_update") => {
+                if std::mem::take(&mut self.steered_mid_reply) {
+                    self.last = None;
+                }
+                Vec::new()
+            }
             _ => Vec::new(),
         }
     }
 
     /// A steer starts a new block of reply text, in a new segment.
     pub(crate) fn steered(&mut self) -> Vec<LiveStep> {
+        self.steered_mid_reply = true;
         self.last = None;
+        self.own_call = None;
         vec![LiveStep::Break]
     }
 
@@ -278,6 +318,9 @@ impl LiveFold {
                     subject,
                 });
                 self.last = Some(Block::Tool);
+                let own = proxied_mcp(update)
+                    .is_some_and(|(server, _)| Some(&server) == self.own_server.as_ref());
+                self.own_call = own.then(|| id.to_string());
                 self.tools.entry(id.to_string()).or_insert(Tool {
                     execute: s(update, "kind") == Some("execute") && proxied_mcp(update).is_none(),
                     schedule: false,
@@ -285,6 +328,7 @@ impl LiveFold {
                     running_since: None,
                     daemon: update["rawInput"]["IsDaemon"].as_bool() == Some(true),
                     status: Status::Pending,
+                    failed: false,
                     output: String::new(),
                 })
             }
@@ -323,9 +367,13 @@ impl LiveFold {
             }
             Some(end @ ("completed" | "failed")) => {
                 tool.status = Status::Done;
+                // agy calls a command completed whatever its exit code
+                // (t3code a358da8dd4).
+                tool.failed = end == "failed"
+                    || (tool.execute && exit_code(update).is_some_and(|code| code != 0));
                 steps.push(LiveStep::ToolFinished {
                     call_id: id.to_string(),
-                    failed: end == "failed",
+                    failed: tool.failed,
                 });
             }
             _ => {}
@@ -511,6 +559,25 @@ mod tests {
         assert!(!f.background_running() && !f.busy());
         // A finished row ignores late repeats.
         assert!(f.push(&call("completed", Some("ab"))).is_empty());
+    }
+
+    /// t3code a358da8dd4: a command that exits non-zero failed, though agy
+    /// calls it completed.
+    #[test]
+    fn a_command_that_exits_non_zero_failed() {
+        for (code, failed) in [(1, true), (0, false)] {
+            let mut f = LiveFold::default();
+            let steps = f.push(&json!({
+                "sessionUpdate": "tool_call", "toolCallId": "c", "kind": "execute",
+                "status": "completed", "rawInput": {"CommandLine": "make"},
+                "rawOutput": {"output": "", "exit_code": code},
+            }));
+            let end = LiveStep::ToolFinished {
+                call_id: "c".into(),
+                failed,
+            };
+            assert_eq!(steps.last(), Some(&end));
+        }
     }
 
     #[test]

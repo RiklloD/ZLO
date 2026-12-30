@@ -54,12 +54,15 @@
 
 pub(crate) mod approve;
 mod compact;
+mod configure;
 pub(crate) mod context;
+mod disk_full;
 pub(crate) mod fold;
 pub mod image_gen;
 pub mod launch;
 pub(crate) mod live;
 mod locked;
+mod mcp_call;
 pub(crate) mod media;
 mod outcome;
 pub(crate) mod ownership;
@@ -67,6 +70,8 @@ mod paths;
 pub mod signin;
 pub(crate) mod sqlite;
 mod steer;
+mod steer_read;
+mod step_text;
 pub(crate) mod store;
 mod superseded;
 mod wake;
@@ -354,7 +359,7 @@ impl AntigravityRuntime {
         text: &str,
         effort: Option<String>,
         context: TurnContext,
-        attended: bool,
+        origin: TurnOrigin,
     ) -> Result<String, RuntimeError> {
         let key = thread
             .native_session_id
@@ -381,12 +386,13 @@ impl AntigravityRuntime {
             );
             return Ok(run_id);
         }
-        // A turn the person started may sign in, browser included. One ZLO
-        // started with no one present (a delegated brief, an auto-continue,
-        // a result delivery) gets the browser stubs: a sign-in that needs a
+        // A turn the person started (typed, or their own queued message
+        // going out) may sign in, browser included. One ZLO started with no
+        // one present (a delegated brief, an auto-continue, a result
+        // delivery) gets the browser stubs: a sign-in that needs a
         // browser fails the turn instead of opening one unattended.
         let mut command = launch::agent_command(&self.config, &work_dir);
-        if !attended {
+        if !matches!(origin, TurnOrigin::UserPrompt | TurnOrigin::QueueDrain) {
             let stubs = launch::browser_stubs(&self.config)
                 .await
                 .map_err(|e| RuntimeError::Unavailable(format!("browser stubs: {}", e.kind())))?;
@@ -473,6 +479,7 @@ impl AntigravityRuntime {
             sink: self.sink.clone(),
             thread_id: thread.thread_id.clone(),
             run_id: run_id.clone(),
+            origin,
             skills: Arc::clone(&self.skills),
             skill_reads: Mutex::new(self.skills.watch(&thread.thread_id)),
             sign_in: Arc::clone(&self.sign_in),
@@ -498,8 +505,10 @@ impl AntigravityRuntime {
                 bridge.turn_started(&thread_id, &run);
                 bridge.turn_works_in(&thread_id, &run, &folder);
             }
+            let profile = turn.config.profile_dir.clone();
             let (outcome, telemetry, steers) = turn.run(client, inbound, steer_rx).await;
             store::close_host(&mut child, pgid).await;
+            let outcome = disk_full::explained(&profile, pgid, outcome).await;
             // How the turn's steers settled goes to the engine before the
             // turn is reported: unread ones back to its queue (after Stop:
             // notices), unconfirmed ones as notices, never resent.
@@ -673,50 +682,6 @@ struct AgentTraits {
 
 pub(super) type PromptFuture = Pin<Box<dyn Future<Output = Result<Value, RpcError>> + Send>>;
 
-struct SteerReadReport {
-    sink: Weak<dyn TurnEventSink>,
-    thread_id: ThreadId,
-    run_id: String,
-    steer_id: String,
-}
-
-/// A steer's prompt that notes its answer in the ledger: answered, refused
-/// (an error answer), or gone (the connection ended first). When answered for
-/// a user steer, reports `SteerReadState::Read` to the engine immediately.
-fn reply_noted(
-    pending: PromptFuture,
-    reply: Option<Arc<Mutex<steer::Reply>>>,
-    read_report: Option<SteerReadReport>,
-) -> PromptFuture {
-    Box::pin(async move {
-        let answer = pending.await;
-        if let Some(reply) = reply {
-            *reply
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = match &answer {
-                Ok(_) => steer::Reply::Answered,
-                Err(RpcError::Remote { .. }) => steer::Reply::Refused,
-                Err(_) => steer::Reply::Gone,
-            };
-        }
-        if answer.is_ok()
-            && let Some(report) = read_report
-            && let Some(sink) = report.sink.upgrade()
-            && let Ok(steer_id) = ironclaw_orchestrator::runtime::SteerId::new(report.steer_id)
-        {
-            sink.steer_updated(
-                &report.thread_id,
-                &report.run_id,
-                &steer_id,
-                ironclaw_orchestrator::runtime::SteerReadState::Read,
-                now_ms(),
-            )
-            .await;
-        }
-        answer
-    })
-}
-
 /// T3 Code's notice for a steer nobody can say was read.
 fn not_confirmed(text: &str) -> String {
     format!(
@@ -747,19 +712,25 @@ fn send_prompt(
     Ok((Box::pin(reply.wait(PROMPT_TIMEOUT)), written))
 }
 
-/// The failure the session log shows behind a prompt that just settled
-/// with a clean stop; its steps are read (and the log's cursor moved past
-/// them) whatever its answer, so a later prompt is judged on its own.
-async fn settled_failure(
+/// What the session log shows behind a prompt that just settled with a
+/// clean stop: a failure, and whether its answer was blank. Its steps are
+/// read (and the log's cursor moved past them) whatever its answer, so a
+/// later prompt is judged on its own.
+async fn settled_prompt(
     log: Option<&mut outcome::SessionLog>,
     answer: &Result<Value, RpcError>,
-) -> Option<outcome::HiddenFailure> {
-    let step = log?.take().await;
-    let stop = answer.as_ref().ok()?.get("stopReason")?.as_str();
+) -> (Option<outcome::HiddenFailure>, bool) {
+    let step = match log {
+        Some(log) => log.take().await,
+        None => None,
+    };
+    let stop = answer.as_ref().ok().and_then(|r| r["stopReason"].as_str()); // silent-ok: an error answer is judged by its own text
     if !matches!(stop, Some("end_turn" | "refusal")) {
-        return None;
+        return (None, false);
     }
-    outcome::hidden_failure(stop, step.as_ref(), Some(now_ms()))
+    let failure = outcome::hidden_failure(stop, step.as_ref(), Some(now_ms()));
+    let blank = stop == Some("end_turn") && step.is_some_and(|s| s.blank);
+    (failure, blank)
 }
 
 /// One turn's protocol work, owned by its task.
@@ -781,6 +752,8 @@ struct Turn {
     sink: Weak<dyn TurnEventSink>,
     thread_id: ThreadId,
     run_id: String,
+    /// What the turn was started for.
+    origin: TurnOrigin,
     /// ZLO's MCP server for this turn; revoked when the turn is dropped.
     mcp: Option<McpToken>,
     /// The session's working folder (`cwd` of the agent and of ACP).
@@ -868,7 +841,7 @@ impl Turn {
         ledger: &mut steer::SteerLedger,
     ) -> (TurnOutcome, Telemetry) {
         let mut fold = PromptFold::default();
-        let mut live = LiveFold::default();
+        let mut live = LiveFold::for_server(self.mcp.as_ref().map(|m| m.name().to_string()));
         let (session_id, agent, recap) = match self.open(&client, &mut fold).await {
             Ok(opened) => opened,
             Err(outcome) => return (outcome, None),
@@ -923,12 +896,16 @@ impl Turn {
         // stop; earlier prompts' ones, read before later work buried them;
         // one logged by a prompt that then went silent.
         let mut settled: Option<outcome::HiddenFailure> = None;
+        // The last settled prompt's answer was only whitespace.
+        let mut blank = false;
         let mut earlier_hidden: Vec<outcome::HiddenFailure> = Vec::new();
         let mut silent_failure: Option<outcome::HiddenFailure> = None;
         let mut next_silence_check = Instant::now();
         let mut resumed = false;
-        // A steer's prompt went out this turn.
-        let mut steered = false;
+        // Steers sent and not yet seen read.
+        let mut unread = steer_read::Unread::default();
+        // When the latest prompt went out: a wake older than it owes no reply.
+        let mut prompt_at = now_ms();
         // A wake agy queued but has not replied to yet (checked at most
         // once per [`HOLD_SETTLE`]).
         let (mut wake_pending, mut next_wake_check) = (false, Instant::now());
@@ -958,11 +935,11 @@ impl Turn {
                     break;
                 }
                 // The reply finished but `session/prompt` never answered
-                // (t3code 2a7b91ba93): the turn is done, not hung. Never on
-                // a steered turn (a superseded prompt's reply can land after
-                // the steer's log mark), and only when nothing arrived while
-                // the log was read.
-                if outcome::finished_reply(step.as_ref()) && !steered && superseded.is_empty() {
+                // (t3code 2a7b91ba93): the turn is done, not hung. After a
+                // steer only a reply written once agy took it counts (the
+                // log knows), and only when nothing arrived while the log
+                // was read.
+                if step.as_ref().is_some_and(|s| s.answered) {
                     let mut arrived = false;
                     while let Ok(message) = inbound.try_recv() {
                         closed_by_usage =
@@ -985,13 +962,14 @@ impl Turn {
                     if let Some(result) = ready {
                         prompt = None;
                         answer = result;
-                        settled = settled_failure(Some(&mut *log), &answer).await;
+                        (settled, blank) = settled_prompt(Some(&mut *log), &answer).await;
                         continue;
                     }
                     let working = self.permissions.load(Ordering::SeqCst) != 0
                         || live.busy()
                         || live.background_running()
-                        || wake::pending_reply(&self.config.profile_dir, &session_id).await;
+                        || wake::pending_reply(&self.config.profile_dir, &session_id, prompt_at)
+                            .await;
                     if working {
                         continue;
                     }
@@ -1047,21 +1025,53 @@ impl Turn {
                     idle && ((closed_by_usage && quiet >= HOLD_SETTLE) || quiet >= HOLD_QUIET)
                 };
                 if finish {
-                    // A transient failure the session can carry on from
-                    // (a mid-turn 404): resend once before failing.
-                    if !resumed
-                        && agent.steers
-                        && let Some(text) = settled.as_ref().and_then(|f| f.resume_with)
-                    {
+                    if !failed && quiet_since.elapsed() < OPEN_REPLY_QUIET {
+                        if Instant::now() >= next_wake_check {
+                            next_wake_check = Instant::now() + HOLD_SETTLE;
+                            wake_pending = wake::pending_reply(
+                                &self.config.profile_dir,
+                                &session_id,
+                                prompt_at,
+                            )
+                            .await;
+                        }
+                        held |= wake_pending;
+                    } else {
+                        wake_pending = false;
+                    }
+                    if !wake_pending {
+                        // Nothing more is coming, and nothing was said.
+                        if std::mem::take(&mut blank)
+                            && settled.is_none()
+                            && fold.answer_text().is_empty()
+                            && !live.ended_on_own_tool()
+                            && !self.may_stay_silent(resumed)
+                        {
+                            settled = Some(outcome::blank_reply());
+                        }
+                        // A failure the session can carry on from (a mid-turn
+                        // 404, a dropped connection, a blank answer): resend
+                        // once before failing.
+                        let Some(text) = settled
+                            .as_ref()
+                            .and_then(|f| f.resume_with)
+                            .filter(|_| !resumed && agent.steers)
+                        else {
+                            break;
+                        };
                         resumed = true;
                         // Retried: its failure stands only if the retry fails.
                         settled = None;
+                        prompt_at = now_ms();
                         let Some((pending, _written)) =
                             self.send_locked(&client, &session_id, text)
                         else {
                             break;
                         };
                         tracing::debug!("antigravity: resuming after a transient failure");
+                        if let Some(log) = log.as_mut() {
+                            log.steered(text);
+                        }
                         let entries: Vec<HistoryMessage> = fold.take_partial();
                         if !entries.is_empty() {
                             journal::append(&transcript, &entries).await;
@@ -1077,18 +1087,6 @@ impl Turn {
                         quiet_since = Instant::now();
                         continue;
                     }
-                    if failed || quiet_since.elapsed() >= OPEN_REPLY_QUIET {
-                        break;
-                    }
-                    if Instant::now() >= next_wake_check {
-                        next_wake_check = Instant::now() + HOLD_SETTLE;
-                        wake_pending =
-                            wake::pending_reply(&self.config.profile_dir, &session_id).await;
-                    }
-                    if !wake_pending {
-                        break;
-                    }
-                    held = true;
                 }
             }
             tokio::select! {
@@ -1109,13 +1107,21 @@ impl Turn {
                     }
                     // This prompt's own steps, read now, before later work
                     // (a steer, a wake's reply) can bury them.
-                    settled = settled_failure(log.as_mut(), &answer).await;
+                    (settled, blank) = settled_prompt(log.as_mut(), &answer).await;
+                    // Work it left running may go on with tools and a short
+                    // note of its own: the answer given now still counts.
+                    if live.background_running() {
+                        fold.keep_answer();
+                    }
                 }
                 next = inbound.recv() => match next {
                     Some(message) => {
                         closed_by_usage =
                             self.handle(&client, &session_id, agent, message, &mut fold, &mut live);
                         quiet_since = Instant::now();
+                        if closed_by_usage {
+                            unread.look(log.as_mut()).await;
+                        }
                     }
                     // The agent is gone: a pending prompt fails as closed,
                     // and so does a turn held for a background command.
@@ -1145,12 +1151,13 @@ impl Turn {
                         closed_by_usage =
                             self.handle(&client, &session_id, agent, message, &mut fold, &mut live);
                     }
-                    let mut entries: Vec<HistoryMessage> = fold.take_partial();
+                    let mut entries: Vec<HistoryMessage> = fold.steered();
                     // What the earlier prompt logged is judged before the
                     // steer's own steps follow it: a failure stays the turn's.
                     if let Some(failure) = settled.take() {
                         earlier_hidden.push(failure);
                     }
+                    blank = false;
                     if let Some(log) = log.as_mut() {
                         let step = log.take().await;
                         if let Some(failure) =
@@ -1187,17 +1194,22 @@ impl Turn {
                             &self.run_id,
                             live.steered(),
                         );
-                            steered = true;
+                            prompt_at = now_ms();
+                            if let Some(log) = log.as_mut() {
+                                log.steered(&request.text);
+                            }
+                            let sent = request.text.clone();
                             let at = request.answer(Taken::Queued(written), ledger);
                             // This steer's own prompt: its answer is the
                             // evidence the ledger settles it on.
-                            let read_report = journaled.as_ref().map(|(_, id)| SteerReadReport {
+                            let report = journaled.as_ref().map(|(_, id)| steer_read::ReadReport {
                                 sink: self.sink.clone(),
                                 thread_id: self.thread_id.clone(),
                                 run_id: self.run_id.clone(),
                                 steer_id: id.clone(),
                             });
-                            let pending = reply_noted(pending, ledger.reply(at), read_report);
+                            unread.sent(&sent, ledger.reply(at), report.clone());
+                            let pending = steer_read::noted(pending, ledger.reply(at), report);
                             // The earlier prompt's answer (`end_turn`, by
                             // design of a steer) is still awaited for an error.
                             if let Some(earlier) = prompt.replace(pending) {
@@ -1256,7 +1268,7 @@ impl Turn {
                     .to_string(),
             };
             outcome = TurnOutcome {
-                final_text: Some(fold.answer_text()).filter(|t| !t.is_empty()),
+                final_text: Some(fold.final_text()).filter(|t| !t.is_empty()),
                 ..TurnOutcome::ended(TurnEndStatus::Interrupted, Some(error))
             };
         }
@@ -1301,7 +1313,7 @@ impl Turn {
                 final_text: outcome
                     .final_text
                     .take()
-                    .or_else(|| Some(fold.answer_text()).filter(|t| !t.is_empty())),
+                    .or_else(|| Some(fold.final_text()).filter(|t| !t.is_empty())),
                 usage: outcome.usage.take(),
                 ..hidden.outcome
             };
@@ -1362,6 +1374,17 @@ impl Turn {
         }
     }
 
+    /// Whether the turn may end on a blank answer: it only told the agent
+    /// something, or is a scheduled check that has nothing to report even
+    /// when asked again (`asked`).
+    fn may_stay_silent(&self, asked: bool) -> bool {
+        match self.origin {
+            TurnOrigin::ResultDelivery | TurnOrigin::ContextHandoff => true,
+            TurnOrigin::Schedule => asked,
+            _ => false,
+        }
+    }
+
     /// The first prompt as sent. An agent that appends to its system prompt
     /// got the context there; otherwise it goes ahead of the text, except
     /// for a native command (`/goal ...`), which must lead the prompt.
@@ -1370,17 +1393,17 @@ impl Turn {
             // Recalled memory is user-channel data even for an agent that
             // takes the notes in its system prompt; a native command keeps
             // the lead.
-            return match self.context.recalled.as_deref() {
+            return match self.context.recalled.as_deref().map(quoted) {
                 Some(recalled) if !self.text.trim_start().starts_with('/') => {
-                    crate::with_context(&self.text, Some(recalled))
+                    crate::with_context(&self.text, Some(&recalled))
                 }
                 _ => self.text.clone(),
             };
         }
         let context = crate::join_notes([
-            recap.map(str::to_string),
+            recap.map(quoted),
             self.context.inline.clone(),
-            self.context.recalled.clone(),
+            self.context.recalled.as_deref().map(quoted),
         ]);
         crate::with_context(&self.text, context.as_deref())
     }
@@ -1414,13 +1437,14 @@ impl Turn {
             appends: launch::appends_system_prompt(&init),
             media: media::PromptMedia::of(&init),
         };
+        let auth_method = launch::auth_method(&init, &self.config.auth_method);
         // Noted under the time the attempt started: an older attempt that
         // finishes later cannot overwrite it.
         let attempt = now_ms();
         let authed = client
             .request(
                 "authenticate",
-                json!({"methodId": self.config.auth_method}),
+                json!({"methodId": auth_method}),
                 self.config.auth_timeout,
             )
             .await;
@@ -1447,12 +1471,27 @@ impl Turn {
         }
 
         let cwd = self.work_dir.display().to_string();
+        // ZLO's own tools by name, as the notes give them: since 1.5.26 agy
+        // otherwise hides them behind `call_mcp_tool`.
+        let eager = self
+            .mcp
+            .as_ref()
+            .filter(|_| launch::takes_eager_servers(&init))
+            .map(|mcp| json!([mcp.name()]));
         let meta = |extra: Option<&str>| -> Value {
             let system =
                 crate::join_notes([extra.map(str::to_string), self.context.system.clone()]);
-            match system.filter(|_| agent.appends) {
-                Some(append) => json!({"antigravity": {"systemPrompt": {"append": append}}}),
-                None => Value::Null,
+            let mut meta = serde_json::Map::new();
+            if let Some(append) = system.filter(|_| agent.appends) {
+                meta.insert("systemPrompt".into(), json!({"append": append}));
+            }
+            if let Some(eager) = &eager {
+                meta.insert("eagerMcpServers".into(), eager.clone());
+            }
+            if meta.is_empty() {
+                Value::Null
+            } else {
+                json!({"antigravity": meta})
             }
         };
         let with_meta = |mut params: Value, meta: Value| {
@@ -1518,73 +1557,16 @@ impl Turn {
             *slot = Some((client.clone(), session_id.clone()));
         }
 
-        let mut options = result.get("configOptions").cloned().unwrap_or(Value::Null);
+        let options = result.get("configOptions").cloned().unwrap_or(Value::Null);
         store::save_models(&self.config.models_file(), &options).await;
         self.apply_mode(client, &session_id, &options, result.get("modes"))
             .await
             .map_err(|e| fold::failed(&e))?;
-        // A delegated `<model>-<level>` id is that model at that level
-        // (an explicit level wins).
-        let (model, effort) = match self
-            .model
-            .as_deref()
-            .and_then(|m| fold::split_effort(&options, m))
-        {
-            Some((family, level)) => (Some(family), self.effort.clone().or(Some(level))),
-            None => (self.model.clone(), self.effort.clone()),
-        };
-        if let Some(model) = model.as_deref().filter(|m| *m != DEFAULT_MODEL)
-            && fold::current_model(&options).as_deref() != Some(model)
-        {
-            if fold::pick_model(&options, model) == fold::ModelPick::Unavailable {
-                return Err(TurnOutcome::ended(
-                    TurnEndStatus::Failed,
-                    Some(format!(
-                        "antigravity: model {model} is not available for this account"
-                    )),
-                ));
-            }
-            options = self
-                .set_option(client, &session_id, "model", model, options)
-                .await?;
-        }
-        if let (Some(effort), Some(option)) = (effort.as_deref(), fold::effort_option(&options))
-            && option.get("currentValue").and_then(Value::as_str) != Some(effort)
-            && fold::effort_options(&options).iter().any(|e| e == effort)
-            && let Some(id) = option.get("id").and_then(Value::as_str).map(str::to_string)
-        {
-            options = self
-                .set_option(client, &session_id, &id, effort, options)
-                .await?;
-        }
+        let (options, model) = self.apply_model(client, &session_id, options).await?;
         // The model's own thinking levels, now that it is the session's.
         store::save_models(&self.config.models_file(), &options).await;
-        fold.model = fold::current_model(&options).or_else(|| model.clone());
-        if let Some(model) = model.as_deref().filter(|m| *m != DEFAULT_MODEL)
-            && fold::pick_model(&options, model) == fold::ModelPick::Legacy
-        {
-            fold.model = Some(model.to_string());
-        }
+        fold.model = model;
         Ok((session_id, agent, inline_recap))
-    }
-
-    async fn set_option(
-        &self,
-        client: &RpcClient,
-        session_id: &str,
-        config_id: &str,
-        value: &str,
-        options: Value,
-    ) -> Result<Value, TurnOutcome> {
-        let answer = client
-            .request(
-                "session/set_config_option",
-                json!({"sessionId": session_id, "configId": config_id, "value": value}),
-                CONFIG_TIMEOUT,
-            )
-            .await
-            .map_err(|e| fold::failed(&e))?;
-        Ok(answer.get("configOptions").cloned().unwrap_or(options))
     }
 
     /// The thread so far, for a fresh agent session that replaces a lost
@@ -1597,49 +1579,6 @@ impl Turn {
             return None;
         }
         Some(recap_text(&history))
-    }
-
-    /// Keep the agent in its ask-first `default` mode.
-    async fn apply_mode(
-        &self,
-        client: &RpcClient,
-        session_id: &str,
-        options: &Value,
-        modes: Option<&Value>,
-    ) -> Result<(), RpcError> {
-        const MODE: &str = "default";
-        let mode_option = options.as_array().and_then(|all| {
-            all.iter().find(|o| {
-                o.get("category").and_then(Value::as_str) == Some("mode")
-                    && o.get("type").and_then(Value::as_str) == Some("select")
-            })
-        });
-        if let Some(option) = mode_option {
-            if option.get("currentValue").and_then(Value::as_str) != Some(MODE)
-                && let Some(id) = option.get("id").and_then(Value::as_str)
-            {
-                client
-                    .request(
-                        "session/set_config_option",
-                        json!({"sessionId": session_id, "configId": id, "value": MODE}),
-                        CONFIG_TIMEOUT,
-                    )
-                    .await?;
-            }
-        } else if let Some(current) = modes
-            .and_then(|m| m.get("currentModeId"))
-            .and_then(Value::as_str)
-            && current != MODE
-        {
-            client
-                .request(
-                    "session/set_mode",
-                    json!({"sessionId": session_id, "modeId": MODE}),
-                    CONFIG_TIMEOUT,
-                )
-                .await?;
-        }
-        Ok(())
     }
 
     /// Fold one inbound message. Returns whether it was a `usage_update`
@@ -1671,6 +1610,11 @@ impl Turn {
                     }
                     return false;
                 }
+                let named = self
+                    .mcp
+                    .as_ref()
+                    .and_then(|mcp| mcp_call::by_name(update, mcp.name()));
+                let update = named.as_ref().unwrap_or(update);
                 if let Ok(mut reads) = self.skill_reads.lock() {
                     reads.push_acp(update);
                 }
@@ -1707,7 +1651,18 @@ impl Turn {
     /// Answer a permission request in the background: it waits for a
     /// person while updates keep flowing. A rejection's feedback is steered
     /// into the turn after the reject goes out, else queued for the next.
-    fn spawn_permission(&self, client: &RpcClient, agent: AgentTraits, id: Value, params: Value) {
+    fn spawn_permission(
+        &self,
+        client: &RpcClient,
+        agent: AgentTraits,
+        id: Value,
+        mut params: Value,
+    ) {
+        if let Some(mcp) = &self.mcp
+            && let Some(call) = mcp_call::by_name(&params["toolCall"], mcp.name())
+        {
+            params["toolCall"] = call;
+        }
         let client = client.clone();
         let scope = PermissionScope {
             bridge: self.bridge.clone(),
@@ -1755,6 +1710,20 @@ impl Turn {
             }
         });
     }
+}
+
+/// Quoted text for the prompt itself: agy runs a command it knows anywhere
+/// in a prompt, so a word joiner after the slash keeps a quoted `/clear`
+/// text (t3code a42329e46c). A path has a second slash and stays as it is.
+fn quoted(text: &str) -> String {
+    text.split_inclusive(char::is_whitespace)
+        .map(|word| match word.strip_prefix('/') {
+            Some(rest) if !rest.contains('/') && !rest.trim_end().is_empty() => {
+                format!("/\u{2060}{rest}")
+            }
+            _ => word.to_string(),
+        })
+        .collect()
 }
 
 /// The tag that fences a recap of earlier messages.
@@ -1937,15 +1906,17 @@ impl TurnRuntime for AntigravityRuntime {
             (input.goal.as_deref(), guidance.as_deref()),
         );
         context.recalled = crate::recalled_block(&input);
-        // Typed by the person, or their own queued message going out.
-        let attended = matches!(
-            input.origin,
-            TurnOrigin::UserPrompt | TurnOrigin::QueueDrain
-        );
         self.efforts
             .keep(&thread.thread_id, input.effort.as_deref());
         let run_id = self
-            .spawn_turn(claim, &thread, &input.text, input.effort, context, attended)
+            .spawn_turn(
+                claim,
+                &thread,
+                &input.text,
+                input.effort,
+                context,
+                input.origin,
+            )
             .await?;
         Ok(TurnAdmission::Started {
             run_id: Some(run_id),
@@ -2008,7 +1979,7 @@ impl TurnRuntime for AntigravityRuntime {
         );
         // A steer is the person's own message.
         let effort = self.efforts.of(&thread.thread_id);
-        self.spawn_turn(claim, thread, text, effort, context, true)
+        self.spawn_turn(claim, thread, text, effort, context, TurnOrigin::UserPrompt)
             .await?;
         Ok(SteerOutcome::Restarted)
     }
@@ -2183,6 +2154,16 @@ mod tests {
         let gate = Arc::new(crate::slot::PrepGate::default());
         rt.prep_gate = Some(Arc::clone(&gate));
         stop_before_launch(Arc::new(rt), gate, recorder, &marker).await;
+    }
+
+    /// t3code a42329e46c: a command quoted ahead of the prompt stays text;
+    /// a path and the user's own line breaks are left as they are.
+    #[test]
+    fn quoted_commands_do_not_run() {
+        assert_eq!(
+            quoted("User: /clear\n/goal ship it, see /home/a and a/b / c"),
+            "User: /\u{2060}clear\n/\u{2060}goal ship it, see /home/a and a/b / c"
+        );
     }
 
     // Review: the recap is fenced, labeled as data, and its text cannot

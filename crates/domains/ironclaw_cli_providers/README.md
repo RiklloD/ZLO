@@ -312,9 +312,9 @@ is spoken directly over newline JSON-RPC (`src/rpc.rs`); the
   ambient cloud credentials and API keys never reach it, and `BROWSER` is
   `/usr/bin/true`: a missing sign-in fails the turn after `auth_timeout`
   instead of opening a browser. The user's global skills
-  (`~/.gemini/config/skills`, `~/.gemini/antigravity-cli/skills`) are
-  linked into the private profile; only a missing entry, an empty
-  placeholder folder or a link to exactly that target is replaced (a link
+  (`~/.gemini/config/skills`, `~/.gemini/antigravity-cli/skills`) and rules
+  (`~/.gemini/config/rules`, `AGENTS.md`, `GEMINI.md`) are linked into the
+  private profile; only a missing entry, an empty placeholder folder or a link to exactly that target is replaced (a link
   pointing elsewhere is the user's and stays), and nothing is changed when
   a folder on the way inside the profile is a symlink. Every folder ZLO
   creates in the profile is 0700, and ZLO's own profile and its `config`
@@ -348,7 +348,8 @@ is spoken directly over newline JSON-RPC (`src/rpc.rs`); the
   images as `image` blocks (`image`), audio as `audio` blocks (`audio`,
   1.5.27+) else embedded resources, video and PDFs as embedded resources
   (`embeddedContext`), on the first prompt and on steers
-  (`antigravity/media.rs`; 8 files, 20 MiB each, 32 MiB together).
+  (`antigravity/media.rs`; 8 files, 20 MiB each, 24 MiB together: agy
+  refuses more in one prompt, and for good once a conversation holds more).
 - **Turns:** one agent process per turn: `initialize`, `authenticate`,
   `session/new` on the first turn (the agent's session id is kept in
   `~/.ironclaw/antigravity/sessions/<key>`), then `session/resume`. The
@@ -374,7 +375,10 @@ is spoken directly over newline JSON-RPC (`src/rpc.rs`); the
   first and waits for that reply to be written. A requester that gives up
   waiting (10 s) withdraws its request under a ticket the drive loop must
   take before sending, so a steer reported refused (and queued) is never
-  also sent (`antigravity/steer.rs`). Once taken, the loop queues the
+  also sent (`antigravity/steer.rs`). A steer reads as read once the session
+  log shows agy took it and finished a model step after it, else when its
+  prompt is answered (`antigravity/steer_read.rs`); the end of a reply it
+  interrupted is not counted as its answer. Once taken, the loop queues the
   prompt with no I/O in between, under the session lock Stop also takes
   for its cancel (no prompt goes out after a cancel), and the requester
   waits for the frame's actual write: a closed stdin refuses it. The superseded
@@ -446,10 +450,22 @@ is spoken directly over newline JSON-RPC (`src/rpc.rs`); the
   is rejected with the provider's reason as feedback; the rest ask. A
   server agy loaded from the profile's settings cannot know the name, so
   one that borrows `ironclaw` (or any other name) always asks.
+  Since 1.5.26 agy hides a client's MCP tools behind `call_mcp_tool`; the
+  session names ZLO's server in `_meta.antigravity.eagerMcpServers`, so the
+  tools keep the names the note gives. Such a call is titled
+  `Run mcp_<server>_<tool>` and is read as the same route call
+  (`antigravity/mcp_call.rs`); a command with that title never is.
 - **Session log:** `agy`'s SQLite session log is read for upstream
   failures a clean `end_turn` or a silent prompt hides
-  (`antigravity/outcome.rs`, `sqlite.rs`).
-- **Not ported from T3 Code:** subscription usage windows (they need an
+  (`antigravity/outcome.rs`, `step_text.rs`), through `sqlite3` or, on a
+  Linux without it, `python3` (`sqlite.rs`). A dropped connection, a mid-turn
+  404 and an answer of only whitespace are asked for once more in the same
+  turn. Saved media the model can no longer be sent retire the session like
+  a lost signature. An agent that dies because the disk is full says so
+  (`disk_full.rs`, from agy's own log).
+- **Not ported from T3 Code:** the user's own MCP servers
+  (`~/.gemini/config/mcp_config.json`; the private profile keeps them out),
+  subscription usage windows (they need an
   HTTP call with the account's refresh token: `ironclaw_usage`'s job),
   detached subagent transcripts, managed downloads, and remote sign-in.
 

@@ -169,13 +169,13 @@ impl AntigravityRuntime {
     ) -> Compacted {
         let client = opened.client;
         let ready = async {
-            client
+            let init = client
                 .request("initialize", store::initialize_params(), INIT_TIMEOUT)
                 .await?;
             client
                 .request(
                     "authenticate",
-                    json!({"methodId": self.config.auth_method}),
+                    json!({"methodId": launch::auth_method(&init, &self.config.auth_method)}),
                     self.config.auth_timeout,
                 )
                 .await?;

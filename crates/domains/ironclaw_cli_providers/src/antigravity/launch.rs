@@ -21,6 +21,9 @@ pub const EXPECTED_CLI_VERSION: &str = "1.5.23";
 /// The first `agy` release with an ACP server (`agy acp`); it also steers a
 /// running turn with the next `session/prompt`.
 const FIRST_ACP_CLI: (u64, u64, u64) = (1, 5, 0);
+/// The first `agy` release that loads a client's MCP servers behind
+/// `call_mcp_tool` unless the session names them eager (t3code e305ce735b).
+const FIRST_LAZY_MCP_CLI: (u64, u64, u64) = (1, 5, 26);
 
 /// The data folder, under `--gemini-dir`, the native CLI keeps its sign-in
 /// and conversations in. The legacy runtime uses the same name, which is
@@ -140,7 +143,10 @@ pub(super) fn agent_command(c: &AntigravityConfig, cwd: &Path) -> Command {
                 cmd.env("TMPDIR", tmp);
             }
             if let Some(ssh) = ssh_connection(cfg!(target_os = "macos")) {
-                cmd.env("SSH_CONNECTION", ssh);
+                // 1.5.30 and later take the storage by name (t3code
+                // e701838484); older ones only believe SSH.
+                cmd.env("SSH_CONNECTION", ssh)
+                    .env("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "1");
             }
         }
     }
@@ -268,10 +274,11 @@ async fn tighten(_path: &Path) -> std::io::Result<()> {
 
 /// What Antigravity reads for every project, relative to a Gemini
 /// directory: the skill folders, the skill manifest (`config/skills.json`,
-/// t3code #39765) and the global rules (`AGENTS.md`, `GEMINI.md`, t3code
-/// #39531).
-pub(crate) const USER_CONFIG_ENTRIES: [&str; 5] = [
+/// t3code #39765) and the global rules (`config/rules`, t3code #55557;
+/// `AGENTS.md`, `GEMINI.md`, t3code #39531).
+pub(crate) const USER_CONFIG_ENTRIES: [&str; 6] = [
     "config/skills",
+    "config/rules",
     "antigravity-cli/skills",
     "config/skills.json",
     "AGENTS.md",
@@ -281,7 +288,7 @@ pub(crate) const USER_CONFIG_ENTRIES: [&str; 5] = [
 /// The private profile isolates sign-in, hooks and MCP servers, so the
 /// user's own global skills (`~/.gemini/config/skills`,
 /// `~/.gemini/antigravity-cli/skills`, `~/.gemini/config/skills.json`) and
-/// rules (`~/.gemini/AGENTS.md`, `~/.gemini/GEMINI.md`) are linked into it;
+/// rules (`~/.gemini/config/rules`, `AGENTS.md`, `GEMINI.md`) are linked into it;
 /// a file the profile has of its own stays. Only a missing
 /// entry, an empty placeholder folder (the agent makes one on launch) or a
 /// link of ours (to exactly the managed target) is replaced; a folder with
@@ -411,10 +418,32 @@ pub(super) fn parse_version(raw: &str) -> Option<(u64, u64, u64)> {
 /// Whether an `initialize` answer comes from an agent that steers with a
 /// second `session/prompt` (`agentInfo.version` 1.5.0 or later).
 pub(super) fn steers_with_prompt(initialize: &Value) -> bool {
+    at_least(initialize, FIRST_ACP_CLI)
+}
+
+/// Whether the session's `_meta.antigravity.eagerMcpServers` is understood.
+pub(super) fn takes_eager_servers(initialize: &Value) -> bool {
+    at_least(initialize, FIRST_LAZY_MCP_CLI)
+}
+
+fn at_least(initialize: &Value, version: (u64, u64, u64)) -> bool {
     initialize["agentInfo"]["version"]
         .as_str()
         .and_then(parse_version)
-        .is_some_and(|v| v >= FIRST_ACP_CLI)
+        .is_some_and(|v| v >= version)
+}
+
+/// The method `authenticate` is sent. agy 1.5.29 dropped `oauth-business`:
+/// its Google sign-in offers Gemini Enterprise itself (t3code 72a341c801).
+pub(super) fn auth_method<'a>(initialize: &Value, configured: &'a str) -> &'a str {
+    let dropped = initialize["authMethods"]
+        .as_array()
+        .is_some_and(|all| !all.iter().any(|m| m["id"] == configured));
+    if configured == "oauth-business" && dropped {
+        "oauth-personal"
+    } else {
+        configured
+    }
 }
 
 /// Whether the agent appends `_meta.antigravity.systemPrompt.append` to its
@@ -614,6 +643,19 @@ mod tests {
             &json!({"agentInfo": {"version": "1.3.0"}})
         ));
         assert!(!steers_with_prompt(&json!({})));
+        // t3code 72a341c801: only a dropped `oauth-business` is replaced.
+        let offers = |id: &str| json!({"authMethods": [{"id": id}]});
+        let business = "oauth-business";
+        assert_eq!(auth_method(&offers(business), business), business);
+        assert_eq!(auth_method(&json!({}), business), business);
+        assert_eq!(
+            auth_method(&offers("oauth-personal"), business),
+            "oauth-personal"
+        );
+        assert_eq!(
+            auth_method(&offers("oauth-personal"), "gemini-api-key"),
+            "gemini-api-key"
+        );
         assert!(appends_system_prompt(&json!({
             "agentCapabilities": {"_meta": {"antigravity": {"systemPrompt": {"append": true}}}}
         })));
@@ -716,19 +758,27 @@ mod tests {
     async fn user_rules_and_skills_json_are_linked_and_the_profiles_own_stay() {
         let dir = tempfile::tempdir().unwrap();
         let (profile, user) = (dir.path().join("profile"), dir.path().join("gemini"));
-        std::fs::create_dir_all(user.join("config")).unwrap();
+        std::fs::create_dir_all(user.join("config/rules")).unwrap();
+        std::fs::write(user.join("config/rules/a.md"), "a rule").unwrap();
         std::fs::write(user.join("AGENTS.md"), "global agents rule").unwrap();
         std::fs::write(user.join("GEMINI.md"), "global gemini rule").unwrap();
         std::fs::write(user.join("config/skills.json"), "{}").unwrap();
         std::fs::create_dir_all(&profile).unwrap();
         link_user_skills(&profile, &user).await;
-        for rel in ["AGENTS.md", "GEMINI.md", "config/skills.json"] {
-            #[cfg(unix)]
-            assert_eq!(
-                std::fs::read_link(profile.join(rel)).unwrap(),
-                user.join(rel),
-                "{rel}"
-            );
+        for rel in [
+            "AGENTS.md",
+            "GEMINI.md",
+            "config/skills.json",
+            "config/rules/a.md",
+        ] {
+            if rel != "config/rules/a.md" {
+                #[cfg(unix)]
+                assert_eq!(
+                    std::fs::read_link(profile.join(rel)).unwrap(),
+                    user.join(rel),
+                    "{rel}"
+                );
+            }
             assert_eq!(
                 std::fs::read(profile.join(rel)).unwrap(),
                 std::fs::read(user.join(rel)).unwrap(),
@@ -776,12 +826,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let config = test_config(dir.path().join("p"), dir.path().join("s"), None);
         let command = agent_command(&config, &config.work_dir);
-        let ssh = command
-            .as_std()
-            .get_envs()
-            .find(|(k, _)| *k == "SSH_CONNECTION")
-            .and_then(|(_, v)| v.map(ToOwned::to_owned));
-        assert_eq!(ssh, ssh_connection(cfg!(target_os = "macos")));
+        let set = |name: &str| {
+            let mut all = command.as_std().get_envs();
+            all.find(|(k, _)| *k == name)
+                .and_then(|(_, v)| v.map(ToOwned::to_owned))
+        };
+        let macos = cfg!(target_os = "macos");
+        assert_eq!(set("SSH_CONNECTION"), ssh_connection(macos));
+        assert_eq!(set("AGY_CLI_FORCE_FILE_TOKEN_STORAGE").is_some(), !macos);
     }
 
     fn args(command: &Command) -> Vec<String> {
