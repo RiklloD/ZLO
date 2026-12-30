@@ -239,6 +239,7 @@ impl Keeper {
                 return Some(now_ms() + RETRY);
             }
         };
+        self.see_what_got_out(&engine).await;
         // Side by side: one that takes a minute to decide holds up no other.
         let looks = open.iter().map(|care| self.look(&engine, &surface, care));
         let next = futures::future::join_all(looks).await;
@@ -251,6 +252,40 @@ impl Keeper {
                 })
             })
             .min()
+    }
+
+    /// Work she called finished may be brought out later, by another project
+    /// too. Until git says it is, it does not fold away by itself.
+    async fn see_what_got_out(&self, engine: &Engine) {
+        let left = match engine.store().care_left(now_ms()).await {
+            Ok(left) => left,
+            Err(error) => {
+                tracing::debug!(%error, "finished work that is not out not read");
+                return;
+            }
+        };
+        for care in &left {
+            if let Err(error) = self.see_if_out(engine, care).await {
+                tracing::debug!(%error, thread_id = %care.thread_id, "not seen whether it is out");
+            }
+        }
+    }
+
+    async fn see_if_out(&self, engine: &Engine, care: &CareRecord) -> Result<()> {
+        let store = engine.store();
+        // First: one that cannot be read is not tried at every pass.
+        let later = Some(now_ms() + WAIT);
+        store.care_left_until(care, later).await?;
+        let Some(thread) = store.thread(&care.thread_id).await? else {
+            return store.care_left_until(care, None).await;
+        };
+        let landing = engine.landing(&thread).await?;
+        if landing.is_some_and(|l| is_left(&l, true)) {
+            return Ok(());
+        }
+        store.care_left_until(care, None).await?;
+        self.changed(&thread);
+        Ok(())
     }
 
     async fn look(
@@ -384,8 +419,9 @@ impl Keeper {
         };
         // Finished is what git says too, and that is asked for once.
         let changed = project.is_some_and(|p| p.changed.is_some_and(|c| !c.undone));
+        let left = landing.is_some_and(|l| is_left(&l, changed));
         if matches!(verdict, Verdict::Done(_))
-            && landing.is_some_and(|l| is_left(&l, changed))
+            && left
             && !steps.iter().any(|s| s.said == BRING_IT_OUT)
         {
             verdict = Verdict::Tell(BRING_IT_OUT.into());
@@ -405,7 +441,7 @@ impl Keeper {
                 let longer = 1 << u32::try_from(waited).unwrap_or(3).min(3);
                 (CareState::Looking, Some(now + WAIT * longer))
             }
-            Verdict::Done(_) => (CareState::Done, None),
+            Verdict::Done(_) => (CareState::Done, left.then_some(now + WAIT)),
             Verdict::Person(_) => (CareState::HandedBack, None),
         };
         // The agent may have gone on by itself while she thought.

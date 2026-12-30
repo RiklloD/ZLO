@@ -174,6 +174,72 @@ async fn a_project_on_an_agent_program_is_novas_from_the_first_word() {
     assert!(here.at(FLATS).await.nova.is_none());
 }
 
+/// Read is what came after her last word, and finished is what is on the main
+/// branch: until both are so, a project does not settle by itself.
+#[tokio::test]
+async fn finished_work_waits_until_it_is_read_and_out() {
+    let here = house().await;
+    let repo = here._dir.path().join("repo");
+    let git = |args: &[&str]| {
+        let mut run = std::process::Command::new("git");
+        run.current_dir(&repo).args([
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.com",
+            "-c",
+            "commit.gpgsign=false",
+        ]);
+        assert!(
+            run.args(args).output().unwrap().status.success(),
+            "{args:?}"
+        );
+    };
+    std::fs::create_dir(&repo).unwrap();
+    git(&["init", "-q", "-b", "main"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "one"]);
+    git(&["init", "-q", "--bare", "../origin.git"]);
+    git(&["remote", "add", "origin", "../origin.git"]);
+    git(&["push", "-q", "origin", "main"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "two"]);
+    let folder = repo.to_str().unwrap().to_string();
+    here.profile("lab", "Lab", |s| s.working_folder = Some(folder))
+        .await;
+    here.project(FLATS, "lab", "Fix the parser").await;
+    here.writes(FLATS, "Fix the parser").await;
+    let store = here.engine.store();
+    let owner = ProfileOwner::from(&scope());
+    here.finished(FLATS, "Fixed.").await;
+    here.changed(FLATS, false).await;
+
+    let done = "Do: done\nSay: The parser is fixed.";
+    let (keeper, _model) = keeper(&here, &[done, done]);
+    keeper.pass().await;
+    assert_eq!(here.told(FLATS).await.len(), 1, "asked to bring it out");
+    here.finished(FLATS, "It stays on my branch.").await;
+    here.changed(FLATS, false).await;
+    // The person looked before she says it is finished.
+    let read = now_ms() - 200_000;
+    let visit = InboxAction::Visit;
+    let marked = store.inbox_mark(&owner, &tid(FLATS), visit, None, read);
+    marked.await.unwrap();
+    keeper.pass().await;
+    let at = here.at(FLATS).await;
+    let nova = at.nova.unwrap();
+    assert_eq!(nova.state, NovaCareState::Done);
+    assert!(nova.left, "not on the main branch");
+    assert_eq!(at.state, MapProjectState::CompleteUnread);
+
+    // Somebody else brings it out: found by itself, when it is looked at again.
+    git(&["push", "-q", "origin", "main"]);
+    let care = store.care(&tid(FLATS)).await.unwrap().unwrap();
+    store.care_left_until(&care, Some(1)).await.unwrap();
+    keeper.pass().await;
+    assert!(!here.at(FLATS).await.nova.unwrap().left);
+    here.mark(FLATS, InboxAction::Visit).await;
+    assert_eq!(here.at(FLATS).await.state, MapProjectState::CompleteRead);
+}
+
 /// What it asks is hers to answer and no decision of the person's; a
 /// permission stays theirs.
 #[tokio::test]

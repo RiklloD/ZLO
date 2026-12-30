@@ -770,7 +770,9 @@ pub(in crate::orchestration) async fn mission_map(
             .facts
             .last_ended_at
             .is_some_and(|ended| ended > seen_cutoff)
-            || inbox_status == Some(InboxStatus::Woke);
+            || inbox_status == Some(InboxStatus::Woke)
+            // Opened before Nova called it finished: what came of it is new.
+            || care.is_some_and(|c| c.state == CareState::Done && c.updated_at > seen_cutoff);
         let idle_age = now.saturating_sub(thread.facts.last_activity_at);
         let is_stopped = thread.facts.stopped;
         let should_park = !keep
@@ -885,6 +887,7 @@ pub(in crate::orchestration) async fn mission_map(
                     CareState::Looking | CareState::TakenBack => NovaCareState::Looking,
                 },
                 note: c.note.clone(),
+                left: c.is_left(),
             }),
             tasks: project_tasks,
         };

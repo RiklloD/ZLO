@@ -283,6 +283,10 @@ pub struct NovaCare {
     /// What came of it, or what the person has to do.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    /// She called it finished, and its work is not on the main branch yet: it
+    /// does not settle by itself.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub left: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
