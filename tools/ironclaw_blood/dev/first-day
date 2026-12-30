@@ -75,8 +75,9 @@ def check():
 
     shot = lambda name: f"shot:{SHOTS}/{name}.png"
     # Claude is installed and signed in to with one press, Nova's models come by themselves, and the best one is picked.
+    # ZLO looks for the sign-in when its window comes back to the front, which none does off-screen: Close does the same.
     app = launch("sleep:4", shot("1-hello"), "click:720,826", "sleep:2", shot("2-connect"),
-                 "click:1346,235", "sleep:.4", shot("2-installing"), "sleep:12", shot("3-nova"),
+                 "click:1346,235", "sleep:.4", shot("2-installing"), "sleep:7", shot("2-terminal"), "click:1363,354", "sleep:5", shot("3-nova"),
                  "click:1367,461", "sleep:4", shot("4-work"),
                  "click:1355,340", "sleep:.3", shot("4-importing"), "sleep:7", shot("5-garden"), "sleep:200")
     if not say(bool(until(serving, 25)), "the first launch starts the engine"): return
@@ -102,7 +103,7 @@ def check():
     app = launch("sleep:3", "click:1171,843", "sleep:2", f"drop:{GIVEN}/list.txt", "sleep:1", shot("7-thread"), "sleep:200", thread=rows[0]["thread_id"])
     until(lambda: (SHOTS / "7-thread.png").exists(), 25)
     app.send_signal(signal.SIGTERM); ends(app, 12)
-    app = launch("sleep:3", "click:1190,98", "sleep:1.5", "click:1183,769", "sleep:1.5", shot("8-folder"), "sleep:200", page="profiles")
+    app = launch("sleep:3", "click:1190,98", "sleep:1.5", "move:868,600", "wheel:10", "sleep:1", "click:1183,672", "sleep:1.5", shot("8-folder"), "sleep:200", page="profiles")
     until(lambda: (SHOTS / "8-folder.png").exists(), 25)
     app.send_signal(signal.SIGTERM); ends(app, 12)
     say((SETTINGS / "onboarding.json").is_file(), "setup is written down as done")
