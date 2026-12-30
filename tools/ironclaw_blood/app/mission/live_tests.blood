@@ -281,6 +281,18 @@ test "read work settles by itself when its hours are up and kept work never" {
     assert s.mission.store.project("thesis-ch3") is .None
 }
 
+test "unfinished work never settles by itself and Nova's does once it is out" {
+    let s = read_thesis()
+    let hours = s.prefs.mission_settle_hours
+    let .Some(at) = s.mission.store.find("thesis-ch3") else { assert false; return }
+    s.mission.store.map.profiles[at.profile].projects[at.project].worktree_branch = .Some("zlo/thesis")
+    assert s.mission.store.next_auto_settle(hours) is .None
+    for left in [true, false] {
+        s.mission.store.map.profiles[at.profile].projects[at.project].nova = .Some(zlo.client.mission.NovaCare { state: .Known(.Done), left })
+        assert s.mission.store.next_auto_settle(hours) is .None == left
+    }
+}
+
 test "keep is pinned on the gateway and let go again" {
     let s = zlo.mission.stage.calm()
     for keep in [true, false] {

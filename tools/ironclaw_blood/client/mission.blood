@@ -139,6 +139,8 @@ pub struct NovaCare {
     pub state: zlo.client.Maybe<NovaCareState>
     /// What came of it, or what the person has to do.
     pub note: Option<str> = .None
+    /// She called it finished, and its work is not on the main branch yet.
+    pub left: bool = false
 }
 
 /// What came of a turn that others followed.

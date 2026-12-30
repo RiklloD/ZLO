@@ -87,10 +87,18 @@ pub struct CareRecord {
     pub updated_at: Millis,
     /// The stop or question she decided on last.
     pub seen: Option<String>,
-    /// When to look again although nothing happened.
+    /// When to look again although nothing happened. On one that is done:
+    /// git still shows work of it that is not out ([`Self::is_left`]).
     pub due_at: Option<Millis>,
     /// What came of it, or what the person has to do.
     pub note: Option<String>,
+}
+
+impl CareRecord {
+    /// She called it finished, and its work is not on the main branch yet.
+    pub fn is_left(&self) -> bool {
+        self.state == CareState::Done && self.due_at.is_some()
+    }
 }
 
 /// One thing she did.
@@ -246,6 +254,31 @@ impl Store {
             read_row,
         )
         .await
+    }
+
+    /// Finished ones whose work was not out, to look at again by `now`.
+    pub async fn care_left(&self, now: Millis) -> Result<Vec<CareRecord>> {
+        self.rows(
+            &format!("SELECT {COLS} FROM orch_care c WHERE c.state = 'done' AND c.due_at <= ?1"),
+            vec![Value::Integer(now)],
+            read_row,
+        )
+        .await
+    }
+
+    /// Look at the finished `of` again at `due`; `None`: its work is out.
+    pub async fn care_left_until(&self, of: &CareRecord, due: Option<Millis>) -> Result<()> {
+        self.exec(
+            "UPDATE orch_care SET due_at = ?3 \
+             WHERE thread_id = ?1 AND since = ?2 AND state = 'done'",
+            vec![
+                s(of.thread_id.as_str()),
+                Value::Integer(of.since),
+                due.map_or(Value::Null, Value::Integer),
+            ],
+        )
+        .await?;
+        Ok(())
     }
 
     pub async fn care_for_owner(

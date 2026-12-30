@@ -279,14 +279,22 @@ pub fn Store.add_planning(mut st: Store, profile_id: str, title: str, now_ms: i6
     .Some(id)
 }
 
+/// Whether a project may settle with nobody asking: read, not kept, and finished for good. Where Nova sees it
+/// through, that is her word and the work on the main branch; else it is one that left no code behind.
+fn settles_alone(p: zlo.client.mission.MapProject) -> bool {
+    if p.keep || !settles(p) { return false }
+    if p.nova is .Some(n) { return n.state is .Known(.Done) && !n.left }
+    p.state is .Known(.CompleteRead) && p.changed is .None && p.worktree_branch is .None
+}
+
 /// The read, finished project whose settle time comes first, and when: `hours` after it was
-/// read. Kept projects never settle by themselves.
+/// read.
 pub fn Store.next_auto_settle(st: Store, hours: u32) -> Option<(str, i64)> {
     let wait = hours.to_i64() * 3_600_000
     let best: Option<(str, i64)> = .None
     for f in st.map.profiles {
         for p in f.projects {
-            if !(p.state is .Known(.CompleteRead)) || p.keep || !settles(p) { continue }
+            if !settles_alone(p) { continue }
             let .Some(read_at) = p.visited_at else { continue }
             let at = read_at.saturating_add(wait)
             let sooner = match best { .Some(b) => at < b.1 || (at == b.1 && std.text.cmp(p.project_id, b.0) is .Less), .None => true }

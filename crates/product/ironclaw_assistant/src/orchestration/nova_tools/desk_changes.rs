@@ -325,7 +325,8 @@ impl Call<'_> {
                     .profile_id
                     .as_ref()
                     .is_some_and(|id| *id != profile.profile_id)
-                    || (tidy.action == TidyAction::PutAway && (p.keep || busy(&map, p)))
+                    || (tidy.action == TidyAction::PutAway
+                        && (p.keep || busy(&map, p) || p.nova.as_ref().is_some_and(|n| n.left)))
                 {
                     continue;
                 }

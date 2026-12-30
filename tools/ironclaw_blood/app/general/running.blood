@@ -221,7 +221,7 @@ priv fn mission(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32) {
     let park: Vec<str> = [hours(h) for h in PARK_HOURS]
     zlo.pages.rows(mut v, l, "mission") { mut v =>
         zlo.pages.setting_in(mut v, l, zlo.pages.row_stacks(w, zlo.pages.segments_width(mut v, l, settle)), "Settle read work after",
-            "A finished project you have read dims at once and folds into its profile's ledger after this long. Unread work never settles by itself, and every settle can be undone.") { mut v =>
+            "A finished project you have read dims at once and folds into its profile's ledger after this long. Unread work, and code that is not on the main branch yet, never settles by itself. Every settle can be undone.") { mut v =>
             zlo.pages.segments(mut v, l, "settle", settle, nearest(SETTLE_HOURS, s.prefs.mission_settle_hours), false, { ix => .General(.Set(.SettleHours(SETTLE_HOURS[ix]))) })
         }
         zlo.pages.rule(mut v, l, "r2")

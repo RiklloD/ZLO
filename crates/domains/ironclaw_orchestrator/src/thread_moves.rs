@@ -240,6 +240,18 @@ impl Store {
             .flatten())
     }
 
+    /// Whether the thread began on another computer and was moved here.
+    pub async fn has_arrived(&self, thread: &ThreadId) -> Result<bool> {
+        let row = self
+            .row(
+                "SELECT 1 FROM orch_thread_arrivals WHERE thread_id = ?1",
+                vec![s(thread.as_str())],
+                |r| Cols::new(r).int(),
+            )
+            .await?;
+        Ok(row.is_some())
+    }
+
     pub async fn complete_arrival(&self, thread: &ThreadId) -> Result<()> {
         self.exec(
             "UPDATE orch_thread_arrivals SET complete = 1 WHERE thread_id = ?1",
