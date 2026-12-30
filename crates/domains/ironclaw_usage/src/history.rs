@@ -717,6 +717,35 @@ fn scan_source(
     }
 }
 
+/// Codex compresses older rollouts (`….jsonl.zst`).
+fn is_transcript(path: &Path) -> bool {
+    let name = path.to_string_lossy();
+    name.ends_with(".jsonl") || name.ends_with(COMPRESSED)
+}
+
+const COMPRESSED: &str = ".jsonl.zst";
+
+/// The most a compressed transcript may unpack to: one that says it holds
+/// more is broken, and never fills the memory.
+const MAX_UNPACKED: u64 = 2 << 30;
+
+/// A compressed transcript unpacked whole; `None` for one that is damaged,
+/// empty or too long.
+fn unpack(path: &Path) -> Option<Vec<u8>> {
+    let file = std::fs::File::open(path).ok()?; // silent-ok: counted as unreadable by the scan
+    let mut bytes = Vec::new();
+    let read = zstd::Decoder::new(file)
+        .and_then(|unpacked| unpacked.take(MAX_UNPACKED + 1).read_to_end(&mut bytes));
+    match read {
+        Ok(_) if !bytes.is_empty() && bytes.len() as u64 <= MAX_UNPACKED => Some(bytes),
+        Ok(_) => None,
+        Err(error) => {
+            tracing::debug!(%error, "usage: compressed transcript unreadable");
+            None
+        }
+    }
+}
+
 fn walk(dir: &Path, out: &mut Vec<PathBuf>, failed: &mut u32) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         *failed += 1;
@@ -726,7 +755,7 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>, failed: &mut u32) {
         let path = entry.path();
         match entry.file_type() {
             Ok(t) if t.is_dir() => walk(&path, out, failed),
-            Ok(_) if path.extension().is_some_and(|e| e == "jsonl") => out.push(path),
+            Ok(_) if is_transcript(&path) => out.push(path),
             _ => {}
         }
     }
@@ -741,6 +770,22 @@ fn fnv1a(bytes: &[u8]) -> u64 {
     hash
 }
 
+/// Fold every whole line of `bytes`; returns where the last one ended.
+fn fold_lines(bytes: &[u8], format: Format, memo: &mut FileMemo) -> usize {
+    let mut start = 0usize;
+    while let Some(nl) = bytes[start..].iter().position(|b| *b == b'\n') {
+        let line = &bytes[start..start + nl];
+        match format {
+            Format::Claude => memo.records.extend(claude::parse(line)),
+            Format::Codex => memo.records.extend(codex::parse(line, &mut memo.codex)),
+            // Read by their own `scan`, never line by line.
+            Format::Antigravity | Format::OpenCode => {}
+        }
+        start += nl + 1;
+    }
+    start
+}
+
 /// Read `path` from its last resume point when the file only grew and the
 /// bytes before that point are unchanged, else from the start. `None` when
 /// the file could not be read (not memoised, so the next scan retries).
@@ -751,12 +796,18 @@ fn read_file(
     len: u64,
     mtime: Option<SystemTime>,
 ) -> Option<FileMemo> {
-    let mut file = std::fs::File::open(path).ok()?;
     let mut memo = FileMemo {
         len,
         mtime,
         ..FileMemo::default()
     };
+    if path.to_string_lossy().ends_with(COMPRESSED) {
+        // Read whole each time it changes: an offset into what it unpacks to
+        // is no place in the file.
+        fold_lines(&unpack(path)?, format, &mut memo);
+        return Some(memo);
+    }
+    let mut file = std::fs::File::open(path).ok()?;
     if previous.resume > 0 && len >= previous.resume {
         let guard_len = previous.resume.min(GUARD);
         let mut window = vec![0u8; usize::try_from(guard_len).ok()?];
@@ -772,17 +823,7 @@ fn read_file(
     file.seek(SeekFrom::Start(memo.resume)).ok()?;
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes).ok()?;
-    let mut start = 0usize;
-    while let Some(nl) = bytes[start..].iter().position(|b| *b == b'\n') {
-        let line = &bytes[start..start + nl];
-        match format {
-            Format::Claude => memo.records.extend(claude::parse(line)),
-            Format::Codex => memo.records.extend(codex::parse(line, &mut memo.codex)),
-            // Read by their own `scan`, never line by line.
-            Format::Antigravity | Format::OpenCode => {}
-        }
-        start += nl + 1;
-    }
+    let start = fold_lines(&bytes, format, &mut memo);
     // The unterminated tail is left for the next scan, once its writer ends
     // the line.
     memo.resume += start as u64;
@@ -870,6 +911,16 @@ mod tests {
             std::fs::create_dir_all(dir.path().join(sub)).unwrap();
             std::fs::write(dir.path().join(sub).join("rollout-c1.jsonl"), &rollout).unwrap();
         }
+        // An older one it compressed counts too; a damaged one is told as
+        // unreadable and costs nothing else.
+        let archive = dir.path().join("archived_sessions");
+        let older = rollout
+            .replace("\"c1\"", "\"c2\"")
+            .replace(":100,", ":7,")
+            .replace(":5}", ":2}");
+        let packed = zstd::encode_all(older.as_bytes(), 3).unwrap();
+        std::fs::write(archive.join("rollout-c2.jsonl.zst"), packed).unwrap();
+        std::fs::write(archive.join("rollout-c3.jsonl.zst"), [0u8; 4096]).unwrap();
         let prices = dir.path().join("prices.json");
         std::fs::write(
             &prices,
@@ -924,8 +975,12 @@ mod tests {
         assert_eq!(codex.len(), 1, "{codex:?}");
         assert_eq!(
             (codex[0].1, codex[0].2),
-            (5, 1),
-            "the moved copy counts once"
+            (5 + 2, 2),
+            "the moved copy counts once, the compressed one too"
+        );
+        assert_eq!(
+            history.sources.iter().find_map(|p| p.message.as_deref()),
+            Some("1 transcript files could not be read.")
         );
         assert!(codex[0].3 > 0., "priced through the bare alias");
     }

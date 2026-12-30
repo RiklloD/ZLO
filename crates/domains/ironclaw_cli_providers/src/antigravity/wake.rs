@@ -19,8 +19,17 @@ use super::paths::{self, Kind};
 
 const HIGH: &str = "MESSAGE_PRIORITY_HIGH";
 const LOW: &str = "MESSAGE_PRIORITY_LOW";
-/// At most this many inbox messages are looked at.
-const MAX_MESSAGES: usize = 256;
+/// The largest inbox read. A message stays in it for good, so a long thread
+/// has many (t3code 2250b38be8); only the unread ones are opened.
+const MAX_MESSAGES: usize = 8192;
+/// Steps of agy's transcript that are no tool result.
+const OTHER_STEPS: [&str; 5] = [
+    "PLANNER_RESPONSE",
+    "SYSTEM_MESSAGE",
+    "USER_INPUT",
+    "CHECKPOINT",
+    "ERROR_MESSAGE",
+];
 /// The largest inbox file read.
 const MAX_FILE_BYTES: u64 = 1024 * 1024;
 /// How much of the transcript's end is read for its last line.
@@ -55,10 +64,13 @@ async fn read_plain(path: &Path) -> Option<String> {
     tokio::fs::read_to_string(path).await.ok() // silent-ok: an unreadable record means nothing pending
 }
 
-/// Whether agy has a waking message it has not answered yet.
-pub(super) async fn pending_reply(profile: &Path, session_id: &str) -> bool {
+/// Whether agy still owes a reply: to a waking message of its own, or to a
+/// tool result it compacted the conversation after. `since` is when the
+/// latest prompt went out (unix ms): agy can leave a wake unread for good,
+/// and one that prompt did not drain owes nothing (t3code b6924680d7).
+pub(super) async fn pending_reply(profile: &Path, session_id: &str, since: i64) -> bool {
     if let Some(inbox) = generated(profile, session_id, &["messages"], Kind::Dir).await
-        && unread_waking_message(&inbox).await
+        && unread_waking_message(&inbox, since).await
     {
         return true;
     }
@@ -75,7 +87,7 @@ pub(super) async fn pending_reply(profile: &Path, session_id: &str) -> bool {
     }
 }
 
-async fn unread_waking_message(inbox: &Path) -> bool {
+async fn unread_waking_message(inbox: &Path, since: i64) -> bool {
     let Ok(mut entries) = tokio::fs::read_dir(inbox).await else {
         return false; // silent-ok: an unreadable inbox means nothing pending
     };
@@ -114,36 +126,51 @@ async fn unread_waking_message(inbox: &Path) -> bool {
         if message.get("id").and_then(Value::as_str).is_some_and(read) {
             continue;
         }
-        if message.get("priority").and_then(Value::as_str) == Some(HIGH) {
+        let sent = message
+            .get("timestamp")
+            .and_then(Value::as_str)
+            .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok()) // silent-ok: a message without a time counts as new
+            .map(|at| at.timestamp_millis());
+        if message.get("priority").and_then(Value::as_str) == Some(HIGH)
+            && sent.is_none_or(|at| at >= since)
+        {
             return true;
         }
     }
     false
 }
 
-/// The transcript ends on a `SYSTEM_MESSAGE` step (a dequeued wake) that
-/// is not a low-priority one: agy has not replied to it yet.
+/// The transcript ends on a `SYSTEM_MESSAGE` step (a dequeued wake) that is
+/// not a low-priority one, or on a tool result followed only by the
+/// checkpoints of a compaction: agy has not replied yet. A bare tool result
+/// proves nothing, since a turn can end on one.
 async fn last_step_waits(transcript: &Path) -> bool {
-    let Some(line) = last_line(transcript).await else {
+    let Some(tail) = tail(transcript).await else {
         return false;
     };
-    let Ok(step) = serde_json::from_str::<Value>(&line) else {
-        return false; // silent-ok: a torn line proves nothing
-    };
-    if step.get("type").and_then(Value::as_str) != Some("SYSTEM_MESSAGE") {
-        return false;
-    }
-    match step.get("content").and_then(Value::as_str) {
-        None => true,
-        Some(content) => {
-            content.contains(&format!("priority={HIGH}"))
-                || !content.contains(&format!("priority={LOW}"))
+    let mut compacted = false;
+    for line in tail.lines().rev().filter(|l| !l.trim().is_empty()) {
+        let Ok(step) = serde_json::from_str::<Value>(line) else {
+            return false; // silent-ok: a torn line proves nothing
+        };
+        let content = step.get("content").and_then(Value::as_str);
+        match step.get("type").and_then(Value::as_str) {
+            Some("CHECKPOINT") => compacted = true,
+            Some("SYSTEM_MESSAGE") => {
+                return content.is_none_or(|content| {
+                    content.contains(&format!("priority={HIGH}"))
+                        || !content.contains(&format!("priority={LOW}"))
+                });
+            }
+            Some(other) => return compacted && !OTHER_STEPS.contains(&other),
+            None => return false,
         }
     }
+    false
 }
 
-/// The last non-empty line within the file's last [`TAIL_BYTES`].
-async fn last_line(path: &Path) -> Option<String> {
+/// The whole lines within the file's last [`TAIL_BYTES`].
+async fn tail(path: &Path) -> Option<String> {
     let meta = tokio::fs::symlink_metadata(path).await.ok()?; // silent-ok: no transcript means nothing pending
     if !meta.file_type().is_file() || meta.len() == 0 {
         return None;
@@ -154,13 +181,11 @@ async fn last_line(path: &Path) -> Option<String> {
     let mut bytes = Vec::new();
     file.take(TAIL_BYTES).read_to_end(&mut bytes).await.ok()?; // silent-ok: as above
     let text = String::from_utf8_lossy(&bytes);
-    let trimmed = text.trim_end_matches(['\n', '\r']);
-    match trimmed.rfind('\n') {
-        Some(at) => Some(trimmed[at + 1..].to_string()),
-        // A tail that starts mid-line holds no whole line.
-        None if start > 0 => None,
-        None => Some(trimmed.to_string()).filter(|l| !l.is_empty()),
+    if start == 0 {
+        return Some(text.into_owned());
     }
+    // A tail that starts mid-line drops that line.
+    text.split_once('\n').map(|(_, whole)| whole.to_string())
 }
 
 #[cfg(test)]
@@ -181,24 +206,24 @@ mod tests {
     #[tokio::test]
     async fn an_unread_high_priority_message_is_a_pending_reply() {
         let (dir, root) = setup();
-        assert!(!pending_reply(dir.path(), "s-1").await);
+        assert!(!pending_reply(dir.path(), "s-1", 0).await);
         std::fs::write(
             root.join("messages/m1.json"),
             r#"{"id":"m1","priority":"MESSAGE_PRIORITY_HIGH"}"#,
         )
         .unwrap();
-        assert!(pending_reply(dir.path(), "s-1").await);
+        assert!(pending_reply(dir.path(), "s-1", 0).await);
         // Read: no longer pending.
         std::fs::write(root.join("messages/read.json"), r#"{"m1":true}"#).unwrap();
-        assert!(!pending_reply(dir.path(), "s-1").await);
+        assert!(!pending_reply(dir.path(), "s-1", 0).await);
         // A low-priority message never wakes the agent.
         std::fs::write(
             root.join("messages/m2.json"),
             r#"{"id":"m2","priority":"MESSAGE_PRIORITY_LOW"}"#,
         )
         .unwrap();
-        assert!(!pending_reply(dir.path(), "s-1").await);
-        assert!(!pending_reply(dir.path(), "../s-1").await);
+        assert!(!pending_reply(dir.path(), "s-1", 0).await);
+        assert!(!pending_reply(dir.path(), "../s-1", 0).await);
     }
 
     #[tokio::test]
@@ -210,19 +235,66 @@ mod tests {
             "{\"type\":\"USER_INPUT\"}\n{\"type\":\"SYSTEM_MESSAGE\",\"content\":\"task done priority=MESSAGE_PRIORITY_HIGH\"}\n",
         )
         .unwrap();
-        assert!(pending_reply(dir.path(), "s-1").await);
+        assert!(pending_reply(dir.path(), "s-1", 0).await);
         std::fs::write(
             &transcript,
             "{\"type\":\"SYSTEM_MESSAGE\",\"content\":\"note priority=MESSAGE_PRIORITY_LOW\"}\n",
         )
         .unwrap();
-        assert!(!pending_reply(dir.path(), "s-1").await);
+        assert!(!pending_reply(dir.path(), "s-1", 0).await);
         std::fs::write(
             &transcript,
             "{\"type\":\"SYSTEM_MESSAGE\"}\n{\"type\":\"PLANNER_RESPONSE\"}\n",
         )
         .unwrap();
-        assert!(!pending_reply(dir.path(), "s-1").await);
+        assert!(!pending_reply(dir.path(), "s-1", 0).await);
+    }
+
+    /// t3code b6924680d7 / 2250b38be8: a wake older than the latest prompt
+    /// owes no reply, and a long inbox is still read.
+    #[tokio::test]
+    async fn an_old_wake_is_not_waited_for_and_a_long_inbox_is_read() {
+        let (dir, root) = setup();
+        let mut receipts = serde_json::Map::new();
+        for n in 0..300 {
+            let message = format!(r#"{{"id":"o{n}","priority":"MESSAGE_PRIORITY_HIGH"}}"#);
+            std::fs::write(root.join(format!("messages/o{n}.json")), message).unwrap();
+            receipts.insert(format!("o{n}"), true.into());
+        }
+        let receipts = Value::Object(receipts).to_string();
+        std::fs::write(root.join("messages/read.json"), receipts).unwrap();
+        std::fs::write(
+            root.join("messages/m1.json"),
+            r#"{"id":"m1","priority":"MESSAGE_PRIORITY_HIGH","timestamp":"1970-01-01T00:00:05Z"}"#,
+        )
+        .unwrap();
+        assert!(pending_reply(dir.path(), "s-1", 4_000).await);
+        assert!(!pending_reply(dir.path(), "s-1", 6_000).await);
+    }
+
+    /// t3code f6faf3f663: a compaction after a tool result leaves the reply
+    /// to that result still to come; a bare tool result does not.
+    #[tokio::test]
+    async fn a_compaction_after_a_tool_result_waits_for_the_reply() {
+        let (dir, root) = setup();
+        let tool =
+            "{\"type\":\"PLANNER_RESPONSE\"}\n{\"type\":\"RUN_COMMAND\",\"status\":\"DONE\"}\n";
+        let checkpoint = "{\"type\":\"CHECKPOINT\"}\n";
+        for (lines, waits) in [
+            (tool.to_string(), false),
+            (format!("{tool}{checkpoint}"), true),
+            (
+                format!("{tool}{checkpoint}{{\"type\":\"PLANNER_RESPONSE\"}}\n"),
+                false,
+            ),
+            (
+                format!("{{\"type\":\"PLANNER_RESPONSE\"}}\n{checkpoint}"),
+                false,
+            ),
+        ] {
+            std::fs::write(root.join("logs/transcript.jsonl"), &lines).unwrap();
+            assert_eq!(pending_reply(dir.path(), "s-1", 0).await, waits, "{lines}");
+        }
     }
 
     #[tokio::test]
@@ -240,7 +312,7 @@ mod tests {
         let brain = root.parent().unwrap().parent().unwrap().to_path_buf();
         std::fs::remove_dir_all(&brain).unwrap();
         ironclaw_host_os::file::link_dir(elsewhere.path(), &brain).unwrap();
-        assert!(!pending_reply(dir.path(), "s-1").await);
+        assert!(!pending_reply(dir.path(), "s-1", 0).await);
     }
 
     #[cfg(unix)]
@@ -258,6 +330,6 @@ mod tests {
             root.join("messages/m1.json"),
         )
         .unwrap();
-        assert!(!pending_reply(dir.path(), "s-1").await);
+        assert!(!pending_reply(dir.path(), "s-1", 0).await);
     }
 }

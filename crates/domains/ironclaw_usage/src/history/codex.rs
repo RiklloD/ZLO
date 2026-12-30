@@ -376,6 +376,12 @@ pub(super) fn parse(line: &[u8], state: &mut State) -> Vec<Record> {
     if let Some(c) = cumulative {
         state.rebase(c, at);
     }
+    // Codex repeats a snapshot when it refreshes the limits: that does not
+    // report the requests still pending (t3code #67633).
+    let unchanged = cumulative.is_some() && cumulative == previous;
+    if unchanged {
+        state.unreported.clone_from(&pending);
+    }
     let Some(last) = last.filter(|_| !has_cumulative || cumulative.is_some()) else {
         return Vec::new();
     };
@@ -384,9 +390,7 @@ pub(super) fn parse(line: &[u8], state: &mut State) -> Vec<Record> {
         state.last_signature = None;
         return Vec::new();
     }
-    if let (Some(c), Some(p)) = (cumulative, previous)
-        && c == p
-    {
+    if unchanged {
         return Vec::new();
     }
     if last[TOTAL] != last[INPUT] + last[OUTPUT] {
@@ -403,6 +407,7 @@ pub(super) fn parse(line: &[u8], state: &mut State) -> Vec<Record> {
             // with identical counters.
             if restarted && state.sequence_start == Some(sequence_start) {
                 state.last_cumulative = previous;
+                state.unreported = pending;
                 if latest_at.is_none() {
                     state.latest_cumulative_at = None;
                 }
@@ -534,6 +539,33 @@ mod tests {
             records[1].dedupe.as_deref(),
             Some(r#"["codex","s1","resp-1"]"#)
         );
+    }
+
+    /// An interrupted turn's requests wait for a snapshot; one that only
+    /// repeats the last (a limits refresh) does not report them.
+    #[test]
+    fn a_repeated_snapshot_keeps_the_pending_requests() {
+        let snapshot = |t: &str, last: u64, total: u64| {
+            format!(
+                r#"{{"type":"event_msg","timestamp":"2026-10-24T10:00:{t}Z","payload":{{"type":"token_count","info":{{"last_token_usage":{{"input_tokens":{last},"output_tokens":0}},"total_token_usage":{{"input_tokens":{total},"output_tokens":0}}}}}}}}"#
+            )
+        };
+        let request = |t: &str, input: u64| {
+            format!(
+                r#"{{"type":"token_usage_record","timestamp":"2026-10-24T10:00:{t}Z","payload":{{"usage":{{"input_tokens":{input},"output_tokens":0}}}}}}"#
+            )
+        };
+        let lines = [
+            r#"{"type":"turn_context","timestamp":"2026-10-24T10:00:01Z","payload":{"model":"gpt-6.2-sol"}}"#.to_string(),
+            snapshot("02", 100, 100),
+            request("03", 50),
+            snapshot("04", 100, 100),
+            request("05", 30),
+            snapshot("06", 30, 180),
+        ];
+        let records = run(&lines.iter().map(String::as_str).collect::<Vec<_>>());
+        let sums: Vec<u64> = records.iter().map(|r| r.totals.sum()).collect();
+        assert_eq!(sums, [100, 50, 30]);
     }
 
     #[test]

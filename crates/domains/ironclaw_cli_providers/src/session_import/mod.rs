@@ -268,6 +268,8 @@ struct Pass<'a> {
     counts: SessionImportCounts,
     /// Earlier imports whose app was noted this run.
     backfilled: u32,
+    /// The names Codex keeps for its threads, read once a run needs them.
+    codex_names: tokio::sync::OnceCell<HashMap<String, String>>,
 }
 
 impl Pass<'_> {
@@ -550,6 +552,7 @@ impl SessionImporter {
                 projects: state.settings.projects.clone(),
                 counts: SessionImportCounts::default(),
                 backfilled: 0,
+                codex_names: tokio::sync::OnceCell::new(),
             };
             let candidates = self.candidates(spec.id).await;
             for candidate in candidates {

@@ -8,6 +8,8 @@ use ironclaw_orchestrator::runtime::{HistoryMessage, HistoryRole, RuntimeError};
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, BufReader};
 
+use super::updates::JournalUpdates;
+
 pub(super) async fn read(path: &Path, limit: usize) -> Result<Vec<HistoryMessage>, RuntimeError> {
     let unavailable =
         |e: std::io::Error| RuntimeError::Unavailable(format!("claude transcript: {}", e.kind()));
@@ -23,6 +25,7 @@ pub(super) async fn read(path: &Path, limit: usize) -> Result<Vec<HistoryMessage
     // scanned so a row inside the window still names a prompt before it, but
     // only the newest `limit` messages are kept.
     let mut run: Option<String> = None;
+    let mut updates = JournalUpdates::default();
     let mut out: VecDeque<HistoryMessage> = VecDeque::new();
     let mut line = Vec::new();
     loop {
@@ -39,6 +42,7 @@ pub(super) async fn read(path: &Path, limit: usize) -> Result<Vec<HistoryMessage
         let Ok(v) = serde_json::from_slice::<Value>(&line) else {
             continue;
         };
+        let update = updates.push(&v);
         let m = if let Some(mut m) = steer(&v) {
             // A steer sent mid-turn: the person's row, inside the run.
             m.run_id = run.clone();
@@ -50,6 +54,11 @@ pub(super) async fn read(path: &Path, limit: usize) -> Result<Vec<HistoryMessage
             };
             m.hidden = compact_scaffolding(&v, &m);
             m.at = timestamp(&v);
+            if m.text.is_empty()
+                && let Some(update) = update
+            {
+                m.text = update;
+            }
             // Hidden rows (a compaction's summary) stay in the current run.
             if m.role == HistoryRole::User && !m.hidden {
                 run = v["uuid"].as_str().map(str::to_string);
@@ -71,7 +80,7 @@ pub(super) async fn read(path: &Path, limit: usize) -> Result<Vec<HistoryMessage
 /// `origin.kind: "task-notification"`) and cross-session peer messages
 /// (`isMeta: true`, `origin.kind: "peer"`) in the same envelope; those are
 /// system events, not human steers.
-fn steer(v: &Value) -> Option<HistoryMessage> {
+pub(super) fn steer(v: &Value) -> Option<HistoryMessage> {
     if v.get("type")?.as_str()? != "attachment" {
         return None;
     }
@@ -271,6 +280,62 @@ pub(super) async fn cwd(path: &Path) -> Option<std::path::PathBuf> {
         }
     }
     None
+}
+
+/// Whether the transcript holds a conversation. The CLI writes bookkeeping
+/// rows first: a session that ended before its prompt was taken has only
+/// those, and can neither be resumed ("No conversation found") nor started
+/// again under its id ("already in use").
+pub(super) async fn has_conversation(path: &Path) -> bool {
+    let open = crate::session_import::lines::Lines::open(path, 0);
+    let Ok(mut lines) = open.await else {
+        return true; // silent-ok: an unreadable transcript is the CLI's to judge
+    };
+    loop {
+        match lines.next_line().await {
+            Ok(Some(line)) => {
+                let row = serde_json::from_slice::<Value>(&line).unwrap_or_default(); // silent-ok: a torn row is no message
+                if matches!(row["type"].as_str(), Some("user" | "assistant")) {
+                    return true;
+                }
+            }
+            // A row too long to read is a message with pictures.
+            Ok(None) => return lines.skipped > 0,
+            Err(error) => {
+                tracing::debug!(error = %error.kind(), "claude cli: transcript unreadable");
+                return true;
+            }
+        }
+    }
+}
+
+/// How much of a transcript's end is searched for the steers of its last turn.
+const STEER_TAIL: u64 = 8 * 1024 * 1024;
+
+/// Which of `steers` (their uuids) the journal says Claude read: it writes a
+/// message it takes mid-turn down with the uuid it came with.
+pub(super) async fn read_steers(path: &Path, steers: &[String]) -> Vec<String> {
+    let mut found = Vec::new();
+    let search = async {
+        let size = tokio::fs::metadata(path).await?.len();
+        let from = size.saturating_sub(STEER_TAIL);
+        let mut lines = crate::session_import::lines::Lines::open(path, from).await?;
+        while let Some(line) = lines.next_line().await? {
+            // silent-ok: the first line of a tail is cut, and other rows do not matter
+            let Ok(row) = serde_json::from_slice::<Value>(&line) else {
+                continue;
+            };
+            let id = steer(&row).and_then(|m| m.steer_id);
+            if let Some(id) = id.filter(|id| steers.contains(id)) {
+                found.push(id);
+            }
+        }
+        std::io::Result::Ok(())
+    };
+    if let Err(error) = search.await {
+        tracing::debug!(error = %error.kind(), "claude cli: transcript not searched for steers");
+    }
+    found
 }
 
 /// Clone `source` into `dest` for a native session fork (`fork_session_id`),
