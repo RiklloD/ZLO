@@ -327,3 +327,52 @@ test "a game's folder and its numbers are said plainly" {
     assert zlo.games.words.clock(74_350.0) == "1:14.3" && zlo.games.words.clock(7_400.0) == "0:07.4"
     assert zlo.games.words.count(1, "finding") == "1 finding" && zlo.games.words.count(3, "variant") == "3 variants"
 }
+
+/// The garden as it rests, seen from its own page, with the profiles `games` moved to the Games view.
+fn moved(games: [str]) -> zlo.State {
+    let s = state()
+    let _ = zlo.scenes.games.set(mut s, "games")
+    zlo.frame.show(mut s, .Mission)
+    let day = zlo.scenes.data.day_busy()
+    for f in mut day.profiles { f.in_games = games.any({ g => g == f.profile_id }) }
+    zlo.mission.set_map(mut s, move day)
+    s
+}
+
+fn in_view(s: zlo.State) -> Vec<str> { [s.mission.store.map.profiles[p.index].profile_id.clone() for p in s.mission.sky.planets if zlo.mission.in_section(s, p.index)] }
+
+test "a profile moved to the Games view stands there and not in the garden" {
+    provide { std.sys.Random.Fixed } {
+        let all = in_view(moved([])).len()
+        let s = moved(["zlo"])
+        assert in_view(s).len() == all - 1 && !in_view(s).contains("zlo")
+        let id = zlo.games.sky.planet_id("zlo")
+        assert s.games.sky.sky.planets.len() == 6
+        assert s.games.sky.sky.planet(id) is .Some(p) && !p.moons.is_empty()
+        // The planet leads to its projects, and the way out of them back to this sky.
+        zlo.frame.show(mut s, .Games)
+        zlo.games.on(mut s, .Sky(.Press { id: .Profile(id.clone()) }))
+        assert s.page is .Games && s.games.sky.focus == .Some(id.clone())
+        zlo.games.on(mut s, .Sky(.Press { id: .Profile(id.clone()) }))
+        assert s.page is .Mission && s.mission.focus == .Some("zlo")
+        assert in_view(s) == ["zlo"]
+        while zlo.mission.back(mut s) && s.page is .Mission {}
+        assert s.page is .Games && s.mission.focus is .None
+        // Back in the garden by the card's button, and there again when that is refused.
+        zlo.profiles.on(mut s, .MoveTo { id: "zlo", games: false })
+        assert s.games.sky.sky.planet(id) is .None && s.games.sky.focus is .None && in_view(s).len() == all
+        zlo.profiles.on(mut s, .Moved { id: "zlo", games: false, got: .Err(zlo.client.Failure { kind: .Api, message: "no" }) })
+        assert s.games.sky.sky.planet(id) is .Some(_) && !in_view(s).contains("zlo")
+    }
+}
+
+test "a profile that works on a game here has that game's planet" {
+    provide { std.sys.Random.Fixed } {
+        let s = moved(["zlo"])
+        s.games.list[4].profile = .Some("zlo")
+        zlo.games.sky.changed(mut s)
+        assert s.games.sky.sky.planets.len() == 5
+        assert zlo.games.sky.owner(s, s.games.list[4]) == .Some("zlo")
+        assert s.mission.store.map.profiles.any({ f => f.profile_id == "zlo" })
+    }
+}

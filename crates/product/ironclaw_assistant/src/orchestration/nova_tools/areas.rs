@@ -14,10 +14,11 @@ use ironclaw_orchestrator::model::{ProfileId, ThreadScope};
 use ironclaw_orchestrator::profiles::{ProfileRecord, profile_not_found};
 use ironclaw_product_contracts::profiles::{
     DEFAULT_PROFILE_ID, MAX_ABOUT_CHARS, NOVA_PROFILE_ID, PROFILE_CREATE_COMMAND_ID,
-    PROFILE_DELETE_COMMAND_ID, ProfileRequest, ProfileSettings, ProfileWriteRequest,
+    PROFILE_DELETE_COMMAND_ID, PROFILE_UPDATE_COMMAND_ID, ProfileRequest, ProfileSettings,
+    ProfileWriteRequest,
 };
 
-use super::desk::{Call, Closed, NewArea, Opened, Result, request};
+use super::desk::{Call, Closed, Moved, NewArea, Opened, Result, request};
 use super::desk_changes::busy;
 use super::words::line;
 
@@ -265,6 +266,30 @@ impl Call<'_> {
             id = format!("{base}-{n}");
         }
         Ok(id)
+    }
+
+    /// Puts a profile's planet in the Games view or the main garden. Nothing
+    /// but that one setting changes, so work that runs there goes on.
+    pub(super) async fn move_profile(&self, profile_id: &str, to_games: bool) -> Result<Moved> {
+        let id = ProfileId::new(profile_id)?;
+        let store = self.engine.store();
+        let record = store.profile(&self.owner(), &id, false).await?;
+        let mut settings = record.ok_or_else(|| profile_not_found(&id))?.settings;
+        let moved = Moved {
+            name: settings.display_name.clone(),
+            changed: settings.in_games != to_games,
+        };
+        if moved.changed {
+            settings.in_games = to_games;
+            let write = ProfileWriteRequest {
+                profile_id: profile_id.to_string(),
+                settings,
+                fresh: false,
+            };
+            self.invoke("Moving it", PROFILE_UPDATE_COMMAND_ID, &write)
+                .await?;
+        }
+        Ok(moved)
     }
 
     /// Deletes a profile, as the Profiles page archives it: its projects and

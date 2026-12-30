@@ -93,6 +93,8 @@ const ANSWERED: &str = "Before anything else, see if their message settles a que
 
 /// More hosted routes than there are programs to pair them with.
 const LANES_SHOWN: usize = 6;
+/// Profiles in the Games garden that are named.
+const GAMES_SHOWN: usize = 8;
 
 fn room_here(capacity: &GardenCapacity) -> String {
     let short = if capacity.pressure {
@@ -690,6 +692,7 @@ impl Page<'_> {
             /// The person's words that hold there.
             holds: Vec<String>,
             private: bool,
+            in_games: bool,
             on: Vec<String>,
             open: usize,
             opened: Option<Millis>,
@@ -719,6 +722,7 @@ impl Page<'_> {
                         stands: None,
                         holds: Vec::new(),
                         private: false,
+                        in_games: p.in_games,
                         on: Vec::new(),
                         open: 0,
                         opened: None,
@@ -787,6 +791,25 @@ impl Page<'_> {
                 out.push_str(&format!("- [{}] {}\n", word_ref(id), line(text, chars)));
             }
         }
+        let mut games: Vec<&str> = seats
+            .values()
+            .filter(|seat| seat.in_games)
+            .map(|seat| seat.name.as_str())
+            .collect();
+        let more = games.len().saturating_sub(GAMES_SHOWN);
+        games.truncate(GAMES_SHOWN);
+        let more = if more > 0 {
+            format!(" and {more} more")
+        } else {
+            String::new()
+        };
+        out.push_str(&match games.as_slice() {
+            [] => "\nGARDENS: main (every profile) and Games (none)\n".to_string(),
+            names => format!(
+                "\nGARDENS: Games ({}{more}) and main (every other profile)\n",
+                names.join(", ")
+            ),
+        });
         out.push_str("\nPROFILES (name, id, what it is for)\n");
         let mut quiet: Vec<String> = Vec::new();
         for id in &order {

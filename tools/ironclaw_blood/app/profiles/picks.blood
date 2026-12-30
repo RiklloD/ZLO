@@ -20,6 +20,8 @@ pub struct Picks {
     pub private: bool = false
     /// Nova does not see its projects through.
     pub by_hand: bool = false
+    /// Its planet stands in the Games view.
+    pub in_games: bool = false
 }
 
 /// `all` in order, each once.
@@ -45,7 +47,7 @@ pub fn Picks.of(s: zlo.client.profile.ProfileSettings) -> Picks {
     Picks {
         provider: s.default_provider.clone(), model: s.default_model.clone(), folder: s.working_folder.clone()
         memory: if s.supermemory is .Some(m) { .Some(m.container.clone()) } else { .None }
-        tools: set_of(tools), hidden_skills: set_of(s.hidden_skills), mcp: set_of(mcp), approval: s.approval_mode.clone(), private: s.private_to_nova, by_hand: s.managed_by_hand
+        tools: set_of(tools), hidden_skills: set_of(s.hidden_skills), mcp: set_of(mcp), approval: s.approval_mode.clone(), private: s.private_to_nova, by_hand: s.managed_by_hand, in_games: s.in_games
     }
 }
 
@@ -67,6 +69,7 @@ pub fn Picks.write(p: Picks, mut out: zlo.client.profile.ProfileSettings, base: 
     out.approval_mode = p.approval.clone()
     out.private_to_nova = p.private
     out.managed_by_hand = p.by_hand
+    out.in_games = p.in_games
 }
 
 /// The approval mode and allowlists the person did not change since `origin` (the picks the form
@@ -77,6 +80,7 @@ pub fn Picks.keep_untouched(p: Picks, origin: Picks, mut out: zlo.client.profile
     if p.approval == origin.approval { out.approval_mode = now.approval_mode.clone() }
     if p.private == origin.private { out.private_to_nova = now.private_to_nova }
     if p.by_hand == origin.by_hand { out.managed_by_hand = now.managed_by_hand }
+    if p.in_games == origin.in_games { out.in_games = now.in_games }
     if p.tools == origin.tools { out.allowed_capabilities = now.allowed_capabilities.clone() }
     if p.mcp == origin.mcp { out.enabled_mcp_servers = now.enabled_mcp_servers.clone() }
 }

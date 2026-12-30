@@ -2,6 +2,9 @@
 /// it), the moments of play that wait for an answer, and what the playtesters found. It is drawn by the garden's own
 /// rig and shader (`zlo.mission.orrery`), on a floor of its own colour, so it is plain at a glance which sky it is.
 ///
+/// The profiles the person moved out of the garden stand here too, each with its projects round it. One that works on
+/// a game here has that game's planet, and the way to its projects is on the game's card.
+///
 /// How near a game is to the light says how much it wants the person: a change to try and a blocker are innermost,
 /// what runs is next, the rest farther out. The light in the middle begins a new game.
 namespace zlo.games.sky
@@ -56,6 +59,8 @@ pub enum Msg {
     Wheel { dx: f32, dy: f32, gliding: bool }
     Key { key: ui.KeyIn, shift: bool }
     Press { id: zlo.mission.model.NodeId }
+    /// To the projects of a profile that stands here.
+    Visit { id: str }
     Light
     Look
 }
@@ -99,14 +104,60 @@ fn moons(g: zlo.client.games.Game) -> Vec<zlo.mission.sky.Moon> {
     out
 }
 
-/// Where everything stands: the same games give the same sky.
-pub fn place(games: Vec<zlo.client.games.Game>) -> zlo.mission.sky.Sky {
-    let n = std.num.max<u64>(games.len(), 1)
+/// The id a profile's planet has in this sky, where a game may have the same.
+pub fn planet_id(profile_id: str) -> str { "p|$profile_id" }
+
+/// The profile a planet of this sky stands for; nothing for a game's.
+pub fn profile_of(id: str) -> Option<str> { if id.starts_with("p|") { .Some(id[2..id.len()].clone()) } else { .None } }
+
+/// The profile of this sky that works on a game.
+pub fn owner(s: zlo.State, g: zlo.client.games.Game) -> Option<str> {
+    let .Some(id) = g.profile else { return .None }
+    if s.mission.store.map.profiles.any({ f => f.in_games && f.profile_id == id }) { .Some(id.clone()) } else { .None }
+}
+
+/// What a game says, or the agents of its profile where that is more urgent, and the line for it.
+fn stands(s: zlo.State, g: zlo.client.games.Game) -> (zlo.mission.sky.Sign, str) {
+    let own = (sign_of(g), under(g))
+    let .Some(id) = owner(s, g) else { return own }
+    let .Some(p) = s.mission.sky.planet(id) else { return own }
+    let theirs = p.tally.sign()
+    if theirs.calls() < own.0.calls() { (theirs, line_of(s, id)) } else { own }
+}
+
+/// The line under a profile's name, as the garden has it.
+fn line_of(s: zlo.State, profile_id: str) -> str {
+    let .Some(p) = s.mission.sky.planet(profile_id) else { return "" }
+    let .Some(f) = s.mission.store.profile(profile_id) else { return "" }
+    std.text.join([x.words.clone() for x in zlo.mission.words.under(p.tally, f)], ", ")
+}
+
+/// What a planet is called, what is said under it, and what it means.
+pub fn called(s: zlo.State, id: str) -> Option<(str, str, zlo.mission.sky.Sign)> {
+    if profile_of(id) is .Some(of) {
+        let .Some(name) = zlo.mission.profile_name(s, of) else { return .None }
+        let .Some(p) = s.mission.sky.planet(of) else { return .None }
+        return .Some((name, line_of(s, of), p.tally.sign()))
+    }
+    let .Some(g) = game(s, id) else { return .None }
+    let (sign, said) = stands(s, g)
+    .Some((g.name.clone(), said, sign))
+}
+
+/// Where everything stands: the same games and profiles give the same sky.
+pub fn place(s: zlo.State) -> zlo.mission.sky.Sky {
+    let games = s.games.list
+    let others: Vec<zlo.mission.sky.Planet> = []
+    for p in s.mission.sky.planets {
+        if p.index >= s.mission.store.map.profiles.len() || !s.mission.store.map.profiles[p.index].in_games { continue }
+        if !games.any({ g => g.profile == .Some(p.profile_id.clone()) }) { others.push(p.clone()) }
+    }
+    let n = std.num.max<u64>(games.len() + others.len(), 1)
     let planets: Vec<zlo.mission.sky.Planet> = []
     let worn: Vec<u64> = []
     for i in 0..games.len() {
         let g = games[i]
-        let sign = sign_of(g)
+        let sign = stands(s, g).0
         let orbit: u64 = match sign { .Asks | .Broken => 0, .Working | .News => 1, .Still => if n <= 5 { 2 } else { 2 + i % 2 } }
         // Two games wear the same glaze only once every glaze is worn.
         let dial = zlo.mission.glaze.preferred(g.id)
@@ -122,6 +173,11 @@ pub fn place(games: Vec<zlo.client.games.Game>) -> zlo.mission.sky.Sky {
             letters: zlo.client.words.char_count(g.name), tally, moons: moons(g), more: []
         })
     }
+    // In the garden's own size, distance and glaze: the same planet, in another sky.
+    for p in others {
+        let i = planets.len()
+        planets.push(zlo.mission.sky.Planet { profile_id: planet_id(p.profile_id), index: i, angle: zlo.mission.sky.bearing(i, n), ..p.clone() })
+    }
     zlo.mission.sky.step_aside(mut planets)
     let orbits: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
     let garden = zlo.mission.sky.ORBITS[1]
@@ -131,19 +187,20 @@ pub fn place(games: Vec<zlo.client.games.Game>) -> zlo.mission.sky.Sky {
     zlo.mission.sky.Sky { planets, orbits, garden }
 }
 
-/// The list changed: the sky follows.
+/// The games or the garden's map changed: the sky follows.
 pub fn changed(mut s: zlo.State) {
-    let sky = place(s.games.list)
-    let worn: Vec<zlo.mission.orrery.Worn> = []
-    for g in s.games.list {
-        let (hue, much) = zlo.mission.optics.profile_hue(g.name)
-        worn.push(zlo.mission.orrery.Worn { hue, much, said: zlo.client.words.char_count(under(g)) * 5 / 6 })
-    }
+    let sky = place(s)
     if s.games.sky.sky == sky { return }
+    let worn: Vec<zlo.mission.orrery.Worn> = []
+    for p in sky.planets {
+        let (name, said, _) = called(s, p.profile_id) ?? ("", "", zlo.mission.sky.Sign.Still)
+        let (hue, much) = zlo.mission.optics.profile_hue(name)
+        worn.push(zlo.mission.orrery.Worn { hue, much, said: zlo.client.words.char_count(said) * 5 / 6 })
+    }
     s.games.sky.rig.wear(sky.planets, worn)
     s.games.sky.sky = move sky
     s.games.sky.rig.scene.at(s.window.scale)
-    if s.games.sky.focus is .Some(id) { if !s.games.list.any({ g => g.id == id }) { s.games.sky.focus = .None } }
+    if s.games.sky.focus is .Some(id) { if s.games.sky.sky.planet(id) is .None { s.games.sky.focus = .None } }
 }
 
 /// The line under a game's name.
@@ -210,21 +267,33 @@ pub fn enter(mut s: zlo.State, id: str) {
     if s.games.sky.sky.planet(id) is .Some(p) { let angle = p.angle; s.games.sky.rig.face(angle) }
 }
 
-/// The game `by` places on from the one that is entered, or faced.
+/// Goes on in the garden's own page: at a profile that stands here, or at one of its projects.
+pub fn visit(mut s: zlo.State, id: zlo.mission.model.NodeId) {
+    zlo.frame.show(mut s, .Mission)
+    match id {
+        .Profile(of) => { zlo.mission.close_panels(mut s); zlo.mission.focus_profile(mut s, of) }
+        _ => zlo.mission.open_node(mut s, id)
+    }
+}
+
+/// The planet one place on from the one that is entered, or faced.
 fn walk(mut s: zlo.State, on: bool) {
-    let n = s.games.list.len()
+    let n = s.games.sky.sky.planets.len()
     if n == 0 { return }
     let here = s.games.sky.focus ?? (s.games.sky.rig.nearest() ?? "")
-    let i = s.games.list.find_index({ g => g.id == here }) ?? 0
+    let i = s.games.sky.sky.planets.find_index({ p => p.profile_id == here }) ?? 0
     let next = if s.games.sky.focus is .None { i } else if on { (i + 1) % n } else { (i + n - 1) % n }
-    let id = s.games.list[next].id.clone()
+    let id = s.games.sky.sky.planets[next].profile_id.clone()
     enter(mut s, id)
 }
 
+/// Into a planet the camera is at: a game's studio, a profile's projects.
+fn go_in(mut s: zlo.State, id: str) { if profile_of(id) is .Some(of) { visit(mut s, .Profile(of)) } else { zlo.games.studio.open(mut s, id) } }
+
 fn press(mut s: zlo.State, id: zlo.mission.model.NodeId) {
     match id {
-        .Profile(g) => if s.games.sky.focus == .Some(g.clone()) { zlo.games.studio.open(mut s, g) } else { enter(mut s, g) }
-        .Project(m) => if moon_of(m) is .Some((kind, g, own)) { zlo.games.studio.open_at(mut s, g, kind, own) }
+        .Profile(g) => if s.games.sky.focus == .Some(g.clone()) { go_in(mut s, g) } else { enter(mut s, g) }
+        .Project(m) => if moon_of(m) is .Some((kind, g, own)) { zlo.games.studio.open_at(mut s, g, kind, own) } else { visit(mut s, id) }
         _ => {}
     }
 }
@@ -279,10 +348,11 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
             .Left => walk(mut s, false)
             .Right => walk(mut s, true)
             .Tab => walk(mut s, !shift)
-            .Enter => if s.games.sky.focus is .Some(id) { zlo.games.studio.open(mut s, id) } else { walk(mut s, true) }
+            .Enter => if s.games.sky.focus.clone() is .Some(id) { go_in(mut s, id) } else { walk(mut s, true) }
             _ => {}
         }
         .Press { id } => press(mut s, id)
+        .Visit { id } => visit(mut s, .Profile(id))
         .Light => zlo.games.maker.toggle(mut s)
         .Look => s.games.sky.unseen = false
     }
@@ -409,6 +479,14 @@ fn moon_words(g: zlo.client.games.Game, id: str) -> Option<(str, str, zlo.missio
     .None
 }
 
+/// The same for whatever goes round a planet of this sky: round a profile's, its projects.
+fn said_of(s: zlo.State, home: str, id: str) -> Option<(str, str, zlo.mission.sky.Sign)> {
+    if profile_of(home) is .None { return if game(s, home) is .Some(g) { moon_words(g, id) } else { .None } }
+    let .Some(p) = s.mission.store.project(id) else { return .None }
+    let sign = zlo.mission.sky.sign_of(s.mission.store.map, p)
+    .Some((p.title.clone(), zlo.mission.words.project_line(s.mission.store.map, p, sign, s.wall_ms) ?? "", sign))
+}
+
 fn names(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) {
     let p = s.l.p
     let rig = s.games.sky.rig
@@ -424,20 +502,18 @@ fn names(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) {
     for i in 0..s.games.sky.sky.planets.len() {
         let id = s.games.sky.sky.planets[i].profile_id.clone()
         let .Some(t) = rig.planet_tag(i, id) else { continue }
-        let .Some(g) = game(s, id) else { continue }
-        let said = under(g)
-        button(mut v, .Profile(id.clone()), t, if said.is_empty() { g.name.clone() } else { "${g.name}, $said" })
+        let .Some((name, said, sign)) = called(s, id) else { continue }
+        button(mut v, .Profile(id.clone()), t, if said.is_empty() { name.clone() } else { "$name, $said" })
         if t.ink <= 0.01 { continue }
         zlo.mission.names.put(mut v, "name-$id", t.name[0] + wide / 2.0 * (1.0 - t.k), t.name[1], wide * t.k, .Center, true) { mut v =>
-            v.row("n", ui.Box { w: .Fixed { pt: t.room * t.k }, h: .Hug, justify: .Center }) { mut v => line(s, mut v, "t", g.name, 14.0 * t.k, zlo.kit.SANS_SEMIBOLD, p.text, t.ink) }
-            if !said.is_empty() { line(s, mut v, "said", said, 11.5 * t.k, zlo.kit.SANS_MEDIUM, zlo.mission.words.sign_ink(p, sign_of(g)), t.ink) }
+            v.row("n", ui.Box { w: .Fixed { pt: t.room * t.k }, h: .Hug, justify: .Center }) { mut v => line(s, mut v, "t", name, 14.0 * t.k, zlo.kit.SANS_SEMIBOLD, p.text, t.ink) }
+            if !said.is_empty() { line(s, mut v, "said", said, 11.5 * t.k, zlo.kit.SANS_MEDIUM, zlo.mission.words.sign_ink(p, sign), t.ink) }
         }
     }
     let .Some(home) = s.games.sky.focus else { return }
-    let .Some(g) = game(s, home) else { return }
     for m in rig.moons {
         if m.home_id != home { continue }
-        let .Some((title, sub, sign)) = moon_words(g, m.id) else { continue }
+        let .Some((title, sub, sign)) = said_of(s, home, m.id) else { continue }
         let t = m.tag
         button(mut v, .Project(m.id.clone()), t, "$title, $sub")
         if t.ink <= 0.01 { continue }
@@ -450,7 +526,7 @@ fn names(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) {
 
 /// What the light in the middle is for, under it while there is nothing else to look at.
 fn invitation(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32) {
-    if !s.games.list.is_empty() || s.games.maker.open || !s.games.read { return }
+    if !s.games.sky.sky.planets.is_empty() || s.games.maker.open || !s.games.read { return }
     let lamp = s.games.sky.rig.lamp
     v.col("first", ui.Box { w: .Fixed { pt: w }, h: .Hug, align: .Center, gap: 6.0, pad: ui.Insets { top: lamp.at[1] + lamp.r + 34.0 } }) { mut v =>
         line(s, mut v, "t", "No games yet", 18.0, zlo.kit.SANS_SEMIBOLD, s.l.p.text, 1.0)
