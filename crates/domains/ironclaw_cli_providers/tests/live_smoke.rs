@@ -316,7 +316,12 @@ async fn antigravity_live_sees_the_zlo_mcp_tools() {
             .and_then(|s| s.gates.first().cloned())
         {
             eprintln!("gate: {} {:?}", gate.tool_name, gate.body);
-            gates.push(gate.tool_name.clone());
+            // A call to an MCP tool is titled `mcp`; the text names the tool.
+            gates.push(format!(
+                "{} {}",
+                gate.tool_name,
+                gate.body.as_deref().unwrap_or_default()
+            ));
             assert!(bridge.resolve_gate(&thread.thread_id, &gate.gate_ref, GateAnswer::Approve));
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
@@ -694,6 +699,7 @@ async fn claude_live_steer_past_a_running_command() {
 #[tokio::test]
 #[ignore = "calls the real ACP agents"]
 async fn acp_agents_live() {
+    let mut ran = Vec::new();
     for agent in acp::agents::AGENTS {
         let found = std::env::var_os("PATH").and_then(|path| {
             std::env::split_paths(&path)
@@ -707,5 +713,7 @@ async fn acp_agents_live() {
         let config = acp::AcpConfig::new(dir.path(), agent, binary);
         let rt = acp::AcpRuntime::new(config, sink, None, &Default::default()).unwrap();
         one_turn(&rt, &recorder).await;
+        ran.push(agent.binary);
     }
+    assert!(!ran.is_empty(), "no ACP agent on PATH, nothing was tried");
 }

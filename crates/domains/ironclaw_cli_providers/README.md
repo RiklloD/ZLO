@@ -380,7 +380,7 @@ through `TurnEventSink::turn_telemetry` and served by
 Runs Google's Antigravity agent over ACP: the native `agy` CLI's
 `agy acp` stdio server when the installed `agy` is 1.5 or later (found on
 `PATH`, then `~/.local/bin`; checked against `launch::EXPECTED_CLI_VERSION`,
-`1.5.23`), else the legacy one-file runtime (`agy_acp_server.par` beside
+`1.6.5`), else the legacy one-file runtime (`agy_acp_server.par` beside
 `localharness_external`, 1.3.0) where Hermes or T3 Code installed it
 (`~/.hermes/plugin-data/t3code/antigravity-acp`, then
 `~/.t3/tools/antigravity-acp`). The native launch is
