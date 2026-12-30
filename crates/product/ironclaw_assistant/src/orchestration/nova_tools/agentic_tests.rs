@@ -189,6 +189,8 @@ async fn nova_does_what_she_promised_once_it_can_be_done() {
         "{}",
         woken[0]
     );
+    let shown = ironclaw_orchestrator::handoff::strip_context(&woken[0]);
+    assert_eq!(shown.map(str::trim), Some(""), "no app shows it as theirs");
     let state = here.briefing(true).await;
     assert!(state.contains("ZLO woke you for what you owe"), "{state}");
     here.run(MISSION_PROFILE_TOOL, shift, true).await.unwrap();

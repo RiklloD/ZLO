@@ -20,7 +20,6 @@ use serde::Deserialize;
 use serde_json::json;
 
 use super::garden::{Garden, Refusal};
-use super::promises::FROM_ZLO;
 use crate::orchestration::cli_attachments::{safe_segment, saved_files};
 use crate::reborn_services::{ATTACHMENT_READ_COMMAND, TIMELINE_VIEW};
 use crate::scoped_fs::project_filesystem_reader::mime_for_path;
@@ -302,7 +301,7 @@ impl Garden<'_> {
             .filter(|m| m.kind == "user")
             .filter_map(|m| m.content.as_deref())
             .map(|text| strip_context(text).unwrap_or(text).trim())
-            .filter(|text| !text.is_empty() && !text.starts_with(FROM_ZLO))
+            .filter(|text| !text.is_empty())
             .collect();
         let said: String = said.join("\n\n").chars().take(WORDS_MAX).collect();
         (!said.is_empty()).then_some(said)
