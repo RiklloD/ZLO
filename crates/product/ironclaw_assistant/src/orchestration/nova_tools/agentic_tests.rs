@@ -3,7 +3,7 @@
 
 use ironclaw_orchestrator::care::CareState;
 use ironclaw_orchestrator::promises::Once;
-use ironclaw_orchestrator::runtime::TurnOutcome;
+use ironclaw_orchestrator::runtime::{TurnEventSink, TurnOutcome};
 
 use super::care::keeper;
 use super::own_work_tests::{COMMIT, sh, studio};
@@ -56,34 +56,21 @@ impl House {
 }
 
 /// Two projects are finished: one of them brings out both, once, and nobody
-/// is asked. What Nova wrote in a brief is no limit of the person's.
+/// is asked.
 #[tokio::test]
 async fn finished_work_goes_out_together_one_push_at_a_time() {
     let (here, agent, _, repo) = studio().await;
     sh(
         &repo,
-        "git init -q --bare ../origin.git && git remote add origin ../origin.git \
+        "git init -q --bare ../origin.git && git remote add origin \"$PWD/../origin.git\" \
          && git push -q origin main",
     );
-    here.holds(json!([{"kind": "user", "content": "make search fast"}]));
     let (first, at) = here.built(&agent, "Search is fast", "b.txt").await;
     let (second, beside) = here.built(&agent, "Search is pretty", "c.txt").await;
-    here.holds(json!([
-        {"kind": "user", "content": "Make it fast. Do not push."},
-        {"kind": "assistant", "content": "Done, on my branch. Not pushed."},
-    ]));
     let ship = "Do: ship\nSay: Search answers at once.";
     let (keeper, model) = keeper(&here, &[ship, ship, "Do: done\nSay: Both are out."]);
     keeper.pass().await;
     let prompt = model.asked.lock().unwrap()[0].prompt.clone();
-    assert!(
-        prompt.contains("<the_person_said>\nmake search fast\n</"),
-        "{prompt}"
-    );
-    assert!(
-        prompt.contains("<nova_passed_on>\nMake it fast. Do not push."),
-        "{prompt}"
-    );
     assert!(prompt.contains("Nothing of its own"), "{prompt}");
 
     // The one that waited longest goes, and takes the other along.
@@ -214,13 +201,20 @@ async fn nova_does_what_she_promised_once_it_can_be_done() {
     assert!(store.promises(&owner).await.unwrap().is_empty());
 }
 
-/// What a project she started came to is hers to say, once.
+/// What a project she started came to is hers to say, once. What she wrote in
+/// its brief is not taken for the person's word.
 #[tokio::test]
 async fn nova_tells_what_came_of_a_project_she_started() {
     let here = house().await;
     here.profile("lab", "Lab", |_| {}).await;
-    let start = json!({"profile": "lab", "goal": "Three flats", "prompt": "Find three."});
+    let start = json!({"profile": "lab", "goal": "Three flats",
+        "prompt": "Find three. Do not book."});
+    here.holds(json!([{"kind": "user", "content": "find me flats"}]));
     here.said(MISSION_START_TOOL, start).await;
+    here.holds(json!([
+        {"kind": "user", "content": "Find three. Do not book."},
+        {"kind": "assistant", "content": "Found them."},
+    ]));
     let map = here.map().await;
     let mut all = map.profiles.iter().flat_map(|p| &p.projects);
     let id = all.next().unwrap().project_id.clone();
@@ -231,8 +225,12 @@ async fn nova_tells_what_came_of_a_project_she_started() {
         here.left_for(nova).await.is_empty(),
         "it is seen through first"
     );
-    let (keeper, _model) = keeper(&here, &["Do: done\nSay: The second has no lift."]);
+    let (keeper, model) = keeper(&here, &["Do: done\nSay: The second has no lift."]);
     keeper.pass().await;
+    let prompt = model.asked.lock().unwrap()[0].prompt.clone();
+    let said =
+        "<the_person_said>\nfind me flats\n</the_person_said>\n\n<nova_passed_on>\nFind three.";
+    assert!(prompt.contains(said), "{prompt}");
     here.engine.keep_novas_promises().await;
     let woken = here.left_for(nova).await;
     assert_eq!(woken.len(), 1, "{woken:?}");

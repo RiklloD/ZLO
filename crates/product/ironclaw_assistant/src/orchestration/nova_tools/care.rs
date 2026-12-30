@@ -527,10 +527,6 @@ impl Keeper {
             _ => Ok(()),
         };
         self.changed(thread);
-        // The line moves now, not at the next look at everything.
-        if state == CareState::Ready {
-            self.wake.notify_one();
-        }
         // Not heard: `due` brings her back to it.
         done.map(|()| due.unwrap_or(now + WAIT))
     }

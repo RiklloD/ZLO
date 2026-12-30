@@ -62,6 +62,8 @@ impl Keeper {
         for care in store.care_bringing_out(now - BRINGS).await? {
             if let Some(thread) = store.thread(&care.thread_id).await?
                 && let Some(landing) = engine.landing(&thread).await?
+                // One that is through holds up nobody, whatever it does next.
+                && to_bring(&landing, true)
             {
                 taken.push(landing.repo);
             }

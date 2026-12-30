@@ -393,14 +393,11 @@ impl Garden<'_> {
         };
         let what = format!("Say what came of \"{}\"", line(goal, 120));
         let because = self.their_words().await;
-        let owed = self.engine.store().promise(
-            &self.owner(),
-            &what,
-            because.as_deref(),
-            &once,
-            true,
-            now_ms(),
-        );
+        let owner = self.owner();
+        let owed =
+            self.engine
+                .store()
+                .promise(&owner, &what, because.as_deref(), &once, true, now_ms());
         if let Err(error) = owed.await {
             // The garden shows its result all the same.
             tracing::debug!(%error, project = %thread_ref(thread), "not kept that its result is owed");
