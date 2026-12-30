@@ -7,6 +7,7 @@ use ironclaw_product_contracts::surface::ProductSurfaceStreamResponse;
 use ironclaw_product_contracts::task_models::{TASK_COMPLETE_COMMAND_ID, TaskCompletionRequest};
 
 use super::super::care::Keeper;
+use super::own_work_tests::{COMMIT, sh, studio};
 use super::*;
 
 /// The surface with a model that decides as written down, one after the
@@ -168,7 +169,8 @@ async fn a_project_on_an_agent_program_is_novas_from_the_first_word() {
     let nova = here.at(FLATS).await.nova.unwrap();
     assert_eq!(nova.state, NovaCareState::Looking, "what the button reads");
 
-    here.mark(FLATS, InboxAction::TakeFromNova).await;
+    let back = json!({"action": "leave_to_person", "projects": [FLATS]});
+    here.said(MISSION_TIDY_TOOL, back).await;
     here.writes(FLATS, "I do it myself").await;
     assert_eq!(here.care(FLATS).await, Some(CareState::TakenBack));
     assert!(here.at(FLATS).await.nova.is_none());
@@ -178,31 +180,14 @@ async fn a_project_on_an_agent_program_is_novas_from_the_first_word() {
 /// branch: until both are so, a project does not settle by itself.
 #[tokio::test]
 async fn finished_work_waits_until_it_is_read_and_out() {
-    let here = house().await;
-    let repo = here._dir.path().join("repo");
-    let git = |args: &[&str]| {
-        let mut run = std::process::Command::new("git");
-        run.current_dir(&repo).args([
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@example.com",
-            "-c",
-            "commit.gpgsign=false",
-        ]);
-        assert!(
-            run.args(args).output().unwrap().status.success(),
-            "{args:?}"
-        );
-    };
-    std::fs::create_dir(&repo).unwrap();
-    git(&["init", "-q", "-b", "main"]);
-    git(&["commit", "-q", "--allow-empty", "-m", "one"]);
-    git(&["init", "-q", "--bare", "../origin.git"]);
-    git(&["remote", "add", "origin", "../origin.git"]);
-    git(&["push", "-q", "origin", "main"]);
-    git(&["commit", "-q", "--allow-empty", "-m", "two"]);
-    let folder = repo.to_str().unwrap().to_string();
+    let (here, _, _, repo) = studio().await;
+    sh(
+        &repo,
+        "git init -q --bare ../origin.git && git remote add origin ../origin.git \
+         && git push -q origin main && echo two > a.txt",
+    );
+    sh(&repo, COMMIT);
+    let folder = repo.to_string_lossy().into_owned();
     here.profile("lab", "Lab", |s| s.working_folder = Some(folder))
         .await;
     here.project(FLATS, "lab", "Fix the parser").await;
@@ -233,7 +218,7 @@ async fn finished_work_waits_until_it_is_read_and_out() {
     assert_eq!(at.state, MapProjectState::CompleteUnread);
 
     // Somebody else brings it out: found by itself, when it is looked at again.
-    git(&["push", "-q", "origin", "main"]);
+    sh(&repo, "git push -q origin main");
     let care = store.care(&tid(FLATS)).await.unwrap().unwrap();
     store.care_left_until(&care, Some(1)).await.unwrap();
     keeper.pass().await;
