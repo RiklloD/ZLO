@@ -4,6 +4,80 @@
 use serde_json::{Value, json};
 
 use super::agents::AskSetting;
+use crate::rpc::{Inbound, RpcClient};
+
+/// The agent's session as it stands before the prompt: its setup answer and
+/// what the agent changed since.
+#[derive(Debug, Default)]
+pub(super) struct Session {
+    pub(super) setup: Value,
+    /// The slash commands it lists; `None` until it does.
+    pub(super) commands: Option<Vec<String>>,
+}
+
+impl Session {
+    /// One message of the agent ahead of the prompt. A replayed history is
+    /// skipped (the journal has it), and a request gets an answer, or the
+    /// agent would wait for one.
+    pub(super) fn read(&mut self, client: &RpcClient, message: Inbound) {
+        match message {
+            Inbound::Notification { method, params } if method == "session/update" => {
+                self.update(&params["update"]);
+            }
+            Inbound::Notification { .. } => {}
+            Inbound::Request { id, method, .. } => refuse(client, &id, &method),
+        }
+    }
+
+    /// A change the agent makes to its own settings.
+    pub(super) fn update(&mut self, update: &Value) {
+        match text(update, "sessionUpdate") {
+            Some("config_option_update") if update["configOptions"].is_array() => {
+                self.setup["configOptions"] = update["configOptions"].clone();
+            }
+            Some("available_commands_update") => {
+                let commands = update["availableCommands"].as_array();
+                self.commands = commands.map(|all| {
+                    let names = all.iter().filter_map(|c| text(c, "name"));
+                    names.map(str::to_string).collect()
+                });
+            }
+            _ => {}
+        }
+    }
+
+    pub(super) fn has_command(&self, command: &str) -> bool {
+        let command = command.trim_start_matches('/');
+        self.commands
+            .as_ref()
+            .is_some_and(|all| all.iter().any(|c| c.trim_start_matches('/') == command))
+    }
+
+    /// The agent's own command `prompt` starts with. A path (`/etc/hosts
+    /// is wrong`) or a command the agent does not list is plain text.
+    pub(super) fn is_command(&self, prompt: &str) -> bool {
+        let Some(first) = prompt.split_whitespace().next() else {
+            return false;
+        };
+        first.strip_prefix('/').is_some_and(|name| {
+            !name.is_empty()
+                && !name.contains('/')
+                && (self.commands.is_none() || self.has_command(name))
+        })
+    }
+}
+
+/// The client offers no files, no terminal and nothing else.
+pub(super) fn refuse(client: &RpcClient, id: &Value, method: &str) {
+    let sent = if method == "session/request_permission" {
+        client.respond(id, json!({"outcome": {"outcome": "cancelled"}}))
+    } else {
+        client.respond_error(id, -32601, "method not supported by this client")
+    };
+    if let Err(error) = sent {
+        tracing::debug!(error = %error.label(), "acp: reply not sent");
+    }
+}
 
 /// One request that changes a session setting.
 #[derive(Debug, Clone, PartialEq)]
@@ -131,9 +205,71 @@ pub(super) fn change_to_ask(session: &Value, ask: AskSetting) -> Result<Change, 
     Err(())
 }
 
+/// The prompt's `usage` as the fold reads it: input with the cached part
+/// inside, output with the thinking. ACP leaves both open; the total tells.
+pub(super) fn whole_usage(answer: &mut Value) {
+    let usage = &mut answer["usage"];
+    if !usage.is_object() {
+        return;
+    }
+    let n = |key: &str| usage[key].as_u64().unwrap_or(0); // silent-ok: an Option, not a Result
+    let (input, output, read) = (n("inputTokens"), n("outputTokens"), n("cachedReadTokens"));
+    let (write, thought, total) = (n("cachedWriteTokens"), n("thoughtTokens"), n("totalTokens"));
+    let cached_apart = [0, thought]
+        .iter()
+        .any(|t| total == input + output + read + write + t)
+        || input < read;
+    let thought_apart = [0, read + write]
+        .iter()
+        .any(|c| total == input + output + thought + c);
+    if cached_apart {
+        usage["inputTokens"] = json!(input + read);
+    }
+    if thought_apart {
+        usage["outputTokens"] = json!(output + thought);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn usage_counts_the_cache_and_the_thinking_once() {
+        let whole = |usage: Value| {
+            let mut answer = json!({ "usage": usage });
+            whole_usage(&mut answer);
+            let n = |key: &str| answer["usage"][key].as_u64().unwrap();
+            (n("inputTokens"), n("outputTokens"))
+        };
+        // OpenCode 2.6.7: both apart.
+        assert_eq!(
+            whole(
+                json!({"inputTokens": 12589, "outputTokens": 43, "totalTokens": 40379,
+                         "thoughtTokens": 99, "cachedReadTokens": 27648})
+            ),
+            (40237, 142)
+        );
+        // Both already inside.
+        assert_eq!(
+            whole(
+                json!({"inputTokens": 1000, "outputTokens": 50, "totalTokens": 1050,
+                         "thoughtTokens": 20, "cachedReadTokens": 600})
+            ),
+            (1000, 50)
+        );
+    }
+
+    #[test]
+    fn a_path_is_no_command() {
+        let mut session = Session::default();
+        assert!(session.is_command("/compact now"));
+        assert!(!session.is_command("/etc/hosts is wrong"));
+        session.update(&json!({"sessionUpdate": "available_commands_update",
+                               "availableCommands": [{"name": "compact"}]}));
+        assert!(session.is_command(" /compact"));
+        assert!(!session.is_command("/tmp is full"));
+    }
 
     #[test]
     fn models_come_from_config_options_or_the_older_list() {

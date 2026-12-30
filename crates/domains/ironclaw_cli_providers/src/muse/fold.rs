@@ -33,7 +33,8 @@ pub(crate) struct TurnFold {
     seen: HashMap<String, i64>,
     /// Steps so far (messages and calls), to keep their order.
     steps: usize,
-    tool_items: HashSet<String>,
+    /// Tool items seen, with their place in `tools`.
+    tool_items: HashMap<String, usize>,
     /// Last model call: counted-once prompt tokens, cache read, cache write.
     last_prompt: Option<(u64, u64, u64)>,
     /// Sums over the turn's model calls.
@@ -175,12 +176,24 @@ impl TurnFold {
         let housekeeping = kind == "toolCall"
             && tool.is_some_and(|t| HOUSEKEEPING_TOOLS.contains(&t))
             && item.get("status").and_then(Value::as_str) != Some("failed");
-        if HIDDEN_KINDS.contains(&kind) || housekeeping || !self.tool_items.insert(id.to_string()) {
+        if HIDDEN_KINDS.contains(&kind) || housekeeping {
             return;
         }
+        let (name, about) = super::live::tool_row(item);
+        if let Some(known) = self.tool_items.get(id) {
+            // Its arguments were not whole when it started.
+            if let (Some(about), Some((_, label, _))) = (about, self.tools.get_mut(*known))
+                && let Some(name) = label.strip_suffix("()")
+            {
+                *label = format!("{name}({})", journal::tool_hint(&about));
+            }
+            return;
+        }
+        self.tool_items.insert(id.to_string(), self.tools.len());
         self.steps += 1;
-        self.tools
-            .push((self.steps, format!("{}()", tool.unwrap_or(kind)), at));
+        let about = about.as_deref().map(journal::tool_hint);
+        let label = format!("{name}({})", about.unwrap_or_default()); // silent-ok: an Option, not a Result
+        self.tools.push((self.steps, label, at));
     }
 
     /// The last agent message: the turn's answer.
@@ -314,22 +327,39 @@ impl TurnFold {
             .and_then(Value::as_str)
             .or_else(|| done.get("reason").and_then(Value::as_str))
             .unwrap_or_default();
-        let lower = text.to_ascii_lowercase();
         let quota = error["quota"].get("resetsAtMs").and_then(Value::as_i64);
+        if let Some(known) = self.known_failure(text, quota, now) {
+            return known;
+        }
+        let message = if kind == "authRequired" {
+            SIGN_IN_REQUIRED.to_string()
+        } else {
+            format!("muse turn {terminal} ({kind})")
+        };
+        (message, None)
+    }
+
+    /// A failure Muse words in a way the person can act on, whichever
+    /// request it answers.
+    pub(crate) fn known_failure(
+        &self,
+        text: &str,
+        quota: Option<i64>,
+        now: i64,
+    ) -> Option<(String, Option<i64>)> {
+        let lower = text.to_ascii_lowercase();
         // Credential proxies may drop `error.quota` from a 429; read the text too.
         let limited = quota.is_some()
             || (has_status(&lower, "429")
                 && (lower.contains("quota") || lower.contains("usage limit")));
         if limited {
             let resets = limit_reset(quota, &lower, self.limit_reading.as_ref(), now);
-            return (
+            return Some((
                 "usage_limit: the Muse Code subscription limit is reached".to_string(),
                 resets,
-            );
+            ));
         }
-        let message = if kind == "authRequired" {
-            "muse: sign-in required (run `muse login`)".to_string()
-        } else if lower.contains("lack access") {
+        let message = if lower.contains("lack access") {
             // Muse lists models an account may not be able to use.
             let model = self.model.as_deref().unwrap_or("this model");
             format!("muse: this account cannot use {model}; pick another model")
@@ -337,11 +367,13 @@ impl TurnFold {
             "muse: the Meta account has a billing issue; resolve it at dev.meta.ai, then retry"
                 .to_string()
         } else {
-            format!("muse turn {terminal} ({kind})")
+            return None;
         };
-        (message, None)
+        Some((message, None))
     }
 }
+
+pub(crate) const SIGN_IN_REQUIRED: &str = "muse: sign-in required (run `muse login`)";
 
 /// The latest instant chrono and JavaScript both hold.
 const LATEST_MS: i64 = 8_640_000_000_000_000;

@@ -709,7 +709,7 @@ impl Turn {
     ) -> (TurnOutcome, Telemetry) {
         let mut fold = TurnFold::default();
         if let Err(error) = self.open(&client, &mut fold).await {
-            return (open_failed(&error), None);
+            return (refused(&fold, &error, "session could not open"), None);
         }
         if self.cancelled.load(Ordering::SeqCst) {
             return (TurnOutcome::ended(TurnEndStatus::Cancelled, None), None);
@@ -724,7 +724,10 @@ impl Turn {
         let mut params = json!({
             "sessionId": self.session_id,
             "commandId": command_id(),
-            "input": [{"type": "text", "text": crate::with_context(&self.text, self.context.as_deref())}],
+            "input": prompt_input(
+                &crate::with_context(&self.text, self.context.as_deref()),
+                &crate::attachments::inline_images(&self.text).await,
+            ),
             "displayText": self.text,
             "workspaceRoots": [workspace_root(&self.cwd)],
             "ifBusy": "queue",
@@ -759,16 +762,11 @@ impl Turn {
         {
             Some(id) => id.to_string(),
             None => {
-                let label = admitted
-                    .err()
-                    .map_or_else(|| "no turn id".into(), |e| e.label());
-                return (
-                    TurnOutcome::ended(
-                        TurnEndStatus::Failed,
-                        Some(format!("muse refused the turn ({label})")),
-                    ),
-                    None,
-                );
+                let error = admitted.err().unwrap_or(RpcError::Remote {
+                    code: 0,
+                    message: "no turn id".into(),
+                });
+                return (refused(&fold, &error, "refused the turn"), None);
             }
         };
         fold.turn_id = Some(turn_id.clone());
@@ -849,7 +847,10 @@ impl Turn {
                         "sessionId": self.session_id,
                         "commandId": command_id(),
                         "expectedTurnId": turn_id,
-                        "input": [{"type": "text", "text": request.steer.text}],
+                        "input": prompt_input(
+                            &request.steer.text,
+                            &crate::attachments::inline_images(&request.steer.text).await,
+                        ),
                     });
                     let started = self
                         .door
@@ -1037,6 +1038,13 @@ impl Turn {
                 message: "muse returned a different session identity".into(),
             });
         }
+        // Muse would run the turn and show none of it (t3code #32154).
+        if result["history"]["noneReason"] == "projectionUnavailable" {
+            return Err(RpcError::Remote {
+                code: 0,
+                message: "the session has no live view".into(),
+            });
+        }
         fold.model = session
             .get("modelId")
             .and_then(Value::as_str)
@@ -1075,7 +1083,8 @@ impl Turn {
             }
             return;
         }
-        let owned = fold.owns(params["item"].get("turnId").and_then(Value::as_str));
+        let turn = params["item"].get("turnId").or(params.get("turnId"));
+        let owned = fold.owns(turn.and_then(Value::as_str));
         let steps = shown.push(method, params, owned);
         crate::codex::live::apply(Some(bridge), &self.thread_id, &self.run_id, root, steps);
     }
@@ -1247,14 +1256,36 @@ fn choice_for(approval: &Value, decision: &PermissionDecision) -> Option<String>
     }
 }
 
-fn open_failed(error: &RpcError) -> TurnOutcome {
+/// A request ahead of the turn Muse did not grant (`what`).
+fn refused(fold: &TurnFold, error: &RpcError, what: &str) -> TurnOutcome {
     let lower = error.message().to_ascii_lowercase();
-    let message = if lower.contains("auth") || lower.contains("login") {
-        "muse: sign-in required (run `muse login`)".to_string()
-    } else {
-        format!("muse session could not open ({})", error.label())
+    let known = fold.known_failure(error.message(), None, now_ms());
+    let (message, resets_at) = match (error, known) {
+        (RpcError::Closed, _) => (
+            "muse stopped before it was ready; run `muse` in a terminal to see why".to_string(),
+            None,
+        ),
+        (_, Some(known)) => known,
+        _ if lower.contains("auth") || lower.contains("login") => {
+            (fold::SIGN_IN_REQUIRED.to_string(), None)
+        }
+        _ => (format!("muse {what} ({})", error.label()), None),
     };
-    TurnOutcome::ended(TurnEndStatus::Failed, Some(message))
+    TurnOutcome {
+        usage_limit_resets_at: resets_at,
+        ..TurnOutcome::ended(TurnEndStatus::Failed, Some(message))
+    }
+}
+
+/// A prompt as Muse takes it: the text, then the attached pictures (their
+/// paths stay in the text).
+fn prompt_input(text: &str, images: &[crate::attachments::InlineImage]) -> Value {
+    let pictures = images
+        .iter()
+        .map(|image| json!({"type": "image", "base64Data": image.base64, "mediaType": image.mime}));
+    std::iter::once(json!({"type": "text", "text": text}))
+        .chain(pictures)
+        .collect()
 }
 
 /// `turn/start` and `session/start` take the canonical path (macOS `/tmp`
@@ -1606,6 +1637,43 @@ mod tests {
         assert_eq!(
             choice_for(&shell, &PermissionDecision::DENY).as_deref(),
             Some("stop")
+        );
+    }
+}
+
+#[cfg(test)]
+mod prompt_tests {
+    use super::*;
+
+    #[test]
+    fn pictures_follow_the_text() {
+        let image = crate::attachments::InlineImage {
+            mime: "image/png",
+            base64: "eA==".into(),
+        };
+        assert_eq!(
+            prompt_input("look", &[image]),
+            json!([{"type": "text", "text": "look"},
+                   {"type": "image", "base64Data": "eA==", "mediaType": "image/png"}])
+        );
+    }
+
+    #[test]
+    fn a_refused_turn_keeps_its_reason() {
+        let remote = |message: &str| RpcError::Remote {
+            code: -32000,
+            message: message.into(),
+        };
+        let told = |error: &RpcError| refused(&TurnFold::default(), error, "refused the turn");
+        let limited = told(&remote("429 usage limit; resets at 2099-01-01T00:00:00Z"));
+        assert!(limited.error.unwrap().starts_with("usage_limit:"));
+        assert!(limited.usage_limit_resets_at.is_some());
+        let words = |error| told(&error).error.unwrap();
+        assert!(words(remote("not authenticated")).contains("sign-in required"));
+        assert!(words(RpcError::Closed).contains("before it was ready"));
+        assert_eq!(
+            words(remote("/Users/x")),
+            "muse refused the turn (error -32000)"
         );
     }
 }

@@ -19,8 +19,33 @@ of `acp::agents::AGENTS` (program, arguments, how it is made to ask first), so
 another one is a row there and one in the app's `providers/catalog.blood`.
 Only agents that ask their client before they act belong in it: that request
 is the IronClaw approval. Messages sent mid-turn are queued. Checked live
-against OpenCode `2.6.7`; the others follow the ACP registry's launch commands
-and were not run (`live_smoke.rs`, `acp_agents_live`, runs what is installed).
+against OpenCode `2.6.7` (`tests/acp_agents.rs`, `opencode_live`); the others
+follow the ACP registry's launch commands and were not run (`live_smoke.rs`,
+`acp_agents_live`, runs what is installed). How a turn goes there:
+
+- **Opening** (`open.rs`): the stored session is resumed. When the agent lost
+  it, a new one gets a recap; when the agent dies or hangs over it, that
+  happens in a new process. A sign-in, limit or network failure keeps the
+  session. A new session's id is saved once the agent works on the prompt, so
+  one that never got its recap is not resumed. A long replay does not time
+  out: the wait counts from the agent's last message.
+- **Tools:** an agent that takes no MCP servers opens without ZLO's, and is
+  told it has none of the T3 tools (`prompts/acp_no_tools.md`).
+- **Updates** (`updates.rs`): each call is kept whole across its updates, so
+  its row, its approval card and the history say what it runs or touches; a
+  non-zero exit code fails it. Only the call name the agent itself sets makes
+  a call one of ZLO's tools, never a title or an input.
+- **Questions** (`forms.rs`): with a bridge, `elicitation/create` forms are
+  question forms. One that cannot be shown whole is declined.
+- **Ends** (`failure.rs`): a failure is told by its kind (sign-in, limit with
+  its reset, credit, overload, network, too long, too old), never in the
+  agent's own words. A turn in which nothing moves, runs or waits for the
+  person for 30 minutes is ended. Stop withdraws open questions after
+  `session/cancel`. Kimi hides failures behind `end_turn`; its log is read.
+- **Compaction** (`compact.rs`): OpenCode, Copilot and Kimi, with their own
+  `/compact`, when the session lists it.
+- **OpenCode** reads the thread's own attachments without asking; its
+  scheduler and its own subagents are off.
 
 Codex (checked against codex-cli `0.166.0`, `codex::EXPECTED_CLI_VERSION`)
 also streams what its app-server reports while a turn runs: reply and
@@ -523,7 +548,11 @@ dependency: its facade has no `turn/interrupt`, `model/list` or
   `workflow`; subject from the command, path, query or objective) with its
   streamed `visibleOutput`, and `session/todoListChanged` as the thread's
   plan. Muse's own housekeeping calls (`write_todos`, `request_user_input`,
-  `workflow`) draw no row. The journal still keeps only prompt and answer.
+  `workflow`) draw no row. A row waits until the call's arguments say what
+  it is about, or something follows it; a refused model request that Muse
+  tries again is a `retry` row until the model speaks; a subagent that never
+  launched ends as failed. The journal names each call the same way.
+- **Pictures** attached to a message go along as `image` input parts.
 - **Steer:** `turn/steer` with `expectedTurnId` into the running turn
   (`steer_in_turn`), through the shared `SteerDoor` (see Steering above);
   a refused steer is queued by the engine, `SteerHow::Restart` restarts.
@@ -562,7 +591,7 @@ dependency: its facade has no `turn/interrupt`, `model/list` or
   paths and billing URLs): sign-in required; "does not exist or you lack
   access" (Muse lists models an account cannot use) names the model and
   asks for another; HTTP 402 / billing; otherwise `muse turn <terminal>
-  (<kind>)`.
+  (<kind>)`. A refused `session/start` or `turn/start` is told the same way.
 - **Limits:** a usage limit is `error.quota`, or a 429 whose text says
   quota or usage limit (credential proxies drop `quota`). It becomes a
   `usage_limit:` failure resuming at the latest future reset among
@@ -595,8 +624,7 @@ dependency: its facade has no `turn/interrupt`, `model/list` or
   session's approval mode like any other.
 - **Not ported:** update detection (t3code reads Meta's release channel
   over HTTP and drives the launcher's `MUSE_SYNC_UPDATE`; hosts here run
-  with `MUSE_NO_AUTO_UPDATE=1`), retry rows (`turn/retryScheduled`),
-  subagent child threads, and `view/gap` recovery (one host per turn).
+  with `MUSE_NO_AUTO_UPDATE=1`), subagent child threads, and `view/gap` recovery (one host per turn).
 
 ## Codex Cloud (`codex-cloud`)
 

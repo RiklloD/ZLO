@@ -426,11 +426,7 @@ fn route(
             let result = match frame.get("error") {
                 Some(error) => Err(RpcError::Remote {
                     code: error.get("code").and_then(Value::as_i64).unwrap_or(0),
-                    message: error
-                        .get("message")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default()
-                        .to_string(),
+                    message: error_text(error),
                 }),
                 None => Ok(frame
                     .get_mut("result")
@@ -442,6 +438,23 @@ fn route(
         }
         (None, None) => tracing::debug!("{name}: frame without method or id"),
     }
+}
+
+/// A JSON-RPC error's message, with the cause ACP agents put beside a bare
+/// "Internal error" (`data.details`) and when a quota resets
+/// (`data.resetsAt`). Read to classify a failure, never shown.
+fn error_text(error: &Value) -> String {
+    let word = |v: &Value| v.as_str().map(str::to_string);
+    let data = &error["data"];
+    [
+        word(&error["message"]),
+        word(&data["details"]),
+        word(&data["resetsAt"]).map(|at| format!("resets at {at}")),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>()
+    .join(": ")
 }
 
 /// How long Stop waits after SIGTERM before SIGKILL.
@@ -510,14 +523,14 @@ pub(crate) async fn end_tree(child: &mut Child, pgid: i32, grace: Duration) {
 
 /// Windows: none. A detached descendant is still in its ancestor's job.
 #[cfg(windows)]
-async fn descendant_groups(_root: i32) -> Vec<i32> {
+pub(crate) async fn descendant_groups(_root: i32) -> Vec<i32> {
     Vec::new()
 }
 
 /// The process groups of every descendant of `root`, other than its own.
 /// Empty when the process table cannot be read (traced).
 #[cfg(unix)]
-async fn descendant_groups(root: i32) -> Vec<i32> {
+pub(crate) async fn descendant_groups(root: i32) -> Vec<i32> {
     let listed = tokio::time::timeout(
         Duration::from_secs(2),
         tokio::process::Command::new("ps")
