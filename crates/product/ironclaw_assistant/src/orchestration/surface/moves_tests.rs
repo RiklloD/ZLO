@@ -566,6 +566,7 @@ async fn a_send_through_the_surface_keeps_the_move_journal() {
         "thread_id": "mine", "to_environment_id": "env-laptop",
         "to_label": "Laptop", "to_thread_id": "far",
     });
+    let told = surface.mission_hints.revision();
     for _ in 0..2 {
         let answer = surface
             .thread_move(&caller, THREAD_MOVE_DONE_COMMAND_ID, done.clone(), &scope)
@@ -573,6 +574,11 @@ async fn a_send_through_the_surface_keeps_the_move_journal() {
             .unwrap();
         assert_eq!(answer["ok"], true, "{answer}");
     }
+    assert_eq!(
+        surface.mission_hints.revision(),
+        told + 2,
+        "the garden hears that it left"
+    );
     let closed = entry().await;
     assert_eq!(closed.state, MoveState::SourceClosed);
     assert_eq!(closed.remote_thread_id.as_deref(), Some("far"));
@@ -580,4 +586,70 @@ async fn a_send_through_the_surface_keeps_the_move_journal() {
     assert_eq!(refused().await, Err("thread_moved".into()));
     let again = export(0).await.unwrap();
     assert_eq!(again["error"], "thread_moved", "{again}");
+}
+
+/// A thread that landed was in no list and the garden was never told: it had
+/// left one computer and seemed to be on neither.
+#[tokio::test]
+async fn a_landed_thread_is_new_in_the_garden_and_the_garden_hears_of_it() {
+    let f = crate::orchestration::repo_surface_tests::fixture(false).await;
+    let home = f.repo.parent().unwrap().join("home");
+    let surface = OrchestratedProductSurface::new(Arc::new(EmptyTimeline), f.engine.clone(), None)
+        .with_home(crate::orchestration::profiles::ProfileHome::new(home));
+    let caller = ProductSurfaceCaller::new(
+        ironclaw_host_api::ids::TenantId::new("t").unwrap(),
+        ironclaw_host_api::ids::UserId::new("owner").unwrap(),
+        None,
+        None,
+    );
+    let scope = crate::orchestration::surface::scope_of(&caller);
+    let runtime = f.engine.store().thread(&ThreadId::new("mine").unwrap());
+    let runtime = runtime.await.unwrap().unwrap().runtime_id;
+    let part = |first_row: u64, done: bool| {
+        let input = json!({
+            "from_environment_id": "env-laptop", "from_label": "Laptop",
+            "header": {
+                "source_thread_id": "far", "title": "Cheap flats",
+                "runtime_id": runtime.as_str(), "handoff": "so far", "rows": 2,
+            },
+            "first_row": first_row, "rows": [{"kind": "user", "content": "hi"}], "done": done,
+        });
+        surface.thread_move(&caller, THREAD_MOVE_IMPORT_COMMAND_ID, input, &scope)
+    };
+    let project = |id: String| {
+        let view = surface.inbox_view(
+            &caller,
+            ironclaw_product_contracts::mission::MISSION_MAP_VIEW_ID,
+            json!({}),
+        );
+        async move {
+            let map = view.await.unwrap().unwrap();
+            let mut all = map["profiles"].as_array().unwrap().iter();
+            all.find_map(|p| {
+                let mut projects = p["projects"].as_array()?.iter();
+                projects.find(|x| x["project_id"] == id.as_str()).cloned()
+            })
+        }
+    };
+
+    let told = surface.mission_hints.revision();
+    part(0, false).await.unwrap();
+    assert_eq!(surface.mission_hints.revision(), told, "half of it is here");
+    let landed = part(1, true).await.unwrap();
+    assert_eq!(surface.mission_hints.revision(), told + 1);
+    let id = landed["thread_id"].as_str().unwrap().to_string();
+    let there = project(id.clone()).await.expect("in the garden");
+    assert_eq!(there["title"], "Cheap flats");
+    assert_eq!(there["state"], "complete_unread", "{there}");
+
+    // Opened once, it is read like any other.
+    let thread = ThreadId::new(id.clone()).unwrap();
+    let owner = ProfileOwner::from(&scope);
+    let store = f.engine.store();
+    let at = now_ms() + 1;
+    store
+        .inbox_mark(&owner, &thread, InboxAction::Visit, None, at)
+        .await
+        .unwrap();
+    assert_eq!(project(id).await.unwrap()["state"], "complete_read");
 }

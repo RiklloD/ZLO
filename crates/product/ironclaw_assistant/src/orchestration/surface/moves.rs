@@ -794,15 +794,30 @@ impl OrchestratedProductSurface {
             }
             THREAD_MOVE_IMPORT_COMMAND_ID => {
                 let req: ThreadMoveImportRequest = decode(input)?;
-                let value = answer(self.move_import(req, scope).await.and_then(to_json))?;
+                let done = req.done;
+                let landed = self.move_import(req, scope).await;
+                let whole = landed.as_ref().is_ok_and(|l| done || l.already_here);
+                let value = answer(landed.and_then(to_json))?;
                 self.inbox_hints.notify_caller(caller, None);
+                // The garden reads its map again only when told to.
+                if whole {
+                    let thread = value["thread_id"].as_str().map(str::to_string);
+                    self.mission_hints
+                        .notify_caller(caller, MissionHintKind::Structure, thread);
+                }
                 Ok(value)
             }
             _ => {
                 let req: ThreadMoveDoneRequest = decode(input)?;
                 let thread_id = req.thread_id.clone();
                 let value = answer(self.move_done(req, scope).await)?;
-                self.inbox_hints.notify_caller(caller, Some(thread_id));
+                self.inbox_hints
+                    .notify_caller(caller, Some(thread_id.clone()));
+                self.mission_hints.notify_caller(
+                    caller,
+                    MissionHintKind::Structure,
+                    Some(thread_id),
+                );
                 Ok(value)
             }
         }
