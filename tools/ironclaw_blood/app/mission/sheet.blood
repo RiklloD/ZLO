@@ -640,8 +640,9 @@ priv fn header(s: zlo.State, mut v: ui.View<zlo.Msg>, x: Sheet, f: Facts, name: 
     let p = s.l.p
     let g = zlo.mission.pane.GUTTER
     let at: Option<zlo.mission.pane.Place> = if f.profile_id.is_empty() { .None } else { .Some(zlo.mission.pane.Place { profile_id: f.profile_id.clone(), project: f.under.clone() }) }
+    let computer = if x.full && zlo.mission.thread.held(s, x.thread) { zlo.computers.moving.holder_name(s, x.thread) } else { "" }
     v.col("mc-sheet-head", ui.Box { w: .Fill, h: .Hug, gap: 12.0, pad: ui.Insets { left: g, top: 16.0 } }) { mut v =>
-        zlo.mission.pane.head(s, mut v, at, w - 2.0 * g, on, "mc-sheet-close", x.full && zlo.mission.thread.held(s, x.thread), !x.full && zlo.mission.aside.can(s, x.thread))
+        zlo.mission.pane.head(s, mut v, at, w - 2.0 * g, on, "mc-sheet-close", computer, !x.full && zlo.mission.aside.can(s, x.thread))
         v.col("name", ui.Box { w: .Fixed { pt: col + left - g }, h: .Hug, gap: 5.0, pad: ui.Insets { left: left - g } }) { mut v =>
             name.draw(mut v, s.l, "title")
             if !f.said.is_empty() {

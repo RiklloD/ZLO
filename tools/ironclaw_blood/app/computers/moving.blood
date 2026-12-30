@@ -47,6 +47,9 @@ pub fn continues_on(label: str) -> str { "This thread continues on $label. Open 
 /// The computer the open conversation of `thread` is on, by the app's key.
 pub fn holder(s: zlo.State, thread: str) -> str { let on = zlo.chat.on_of(s, thread); if on.is_empty() { s.computers.focus.key.clone() } else { on } }
 
+/// What that computer is called.
+pub fn holder_name(s: zlo.State, thread: str) -> str { zlo.computers.peers.label_of(s, holder(s, thread)) }
+
 /// Why `thread` takes no message; empty when it does.
 pub fn moved_away(s: zlo.State, thread: str) -> str { if row_of(s, holder(s, thread), thread) is .Some(r) && r.moved_to is .Some(m) { continues_on(m.label) } else { "" } }
 

@@ -96,3 +96,12 @@ test "the head of a whole conversation opens the menu of where it can go on" {
         assert zlo.compose.items(s, what).any({ x => x.label == "Continue on Studio" })
     }
 }
+
+test "the head of a whole conversation names the computer it runs on, not the one in use" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.mission.driving.garden(zlo.mission.driving.calm())
+        assert zlo.scenes.set(mut s, "mission-full-there")
+        assert zlo.computers.focus.label(s) != "Fedora"
+        assert zlo.hand.shows(zlo.hand.window(mut s), "Fedora")
+    }
+}
