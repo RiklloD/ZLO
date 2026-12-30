@@ -21,9 +21,9 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) {
             // over each other would each be rounded to a whole step, and the light would turn green.
             for i in 0..POOL {
                 let near = i.to_f32() / POOL.to_f32()
-                disc(mut c, lamp.at[0], lamp.at[1] + lamp.r, lamp.r * 8.0 * (1.0 - near), zlo.kit.tint(p.bg, zlo.kit.rgb(0xffd9a0), near * near * (3.0 - 2.0 * near) * if p.light { 0.30 } else { 0.15 }))
+                disc(mut c, lamp.at[0], lamp.at[1] + lamp.r, lamp.r * 8.0 * (1.0 - near), zlo.kit.tint(p.bg, p.lamp(0xffd9a0, 0xffbf7c), near * near * (3.0 - 2.0 * near) * if p.light { 0.30 } else { 0.15 }))
             }
-            disc(mut c, lamp.at[0], lamp.at[1], lamp.r, zlo.kit.rgb(0xffdcae))
+            disc(mut c, lamp.at[0], lamp.at[1], lamp.r, p.lamp(0xffdcae, 0xf2c688))
         }
         for g in rig.globes { if g.tag.r > 0.0 { let (hue, much) = g.wears(); disc(mut c, g.tag.at[0], g.tag.at[1], g.tag.r / 1.08, zlo.mission.optics.tint(hue, much)) } }
         for m in rig.moons {

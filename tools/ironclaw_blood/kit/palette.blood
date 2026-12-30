@@ -34,6 +34,8 @@ pub struct Palette {
     pub clear: bool = false
     /// The desktop shows through the window (Appearance, Translucent window). Only macOS does that.
     pub glass: bool = false
+    /// How far the light is on its way from the plain tone (0) to the warm one (1) (Appearance, Tone).
+    pub tone: f32 = 0.0
     pub hover: Wash
     pub active: Wash
     pub border: Wash
@@ -174,6 +176,12 @@ pub fn Palette.from_seed(t: ThemeSeed) -> Palette {
         success: rgb(t.success)
     }
 }
+
+/// The palette of theme `id` for one side of the scheme, in the plain or the warm tone.
+pub fn palette_for(id: str, light: bool, warm: bool) -> Palette { Palette { tone: if warm { 1.0 } else { 0.0 }, ..Palette.from_seed(theme_for(id, light, warm)) } }
+
+/// A colour of the light itself: `plain` in the plain tone, `warm` in the warm one.
+pub fn Palette.lamp(p: Palette, plain: u32, warm: u32) -> ui.Color { rgb(plain).mix_srgb(rgb(warm), p.tone) }
 
 /// Label colour on an accent fill.
 pub fn Palette.on_accent(p: Palette) -> ui.Color { on_fill(p.accent) }
@@ -354,6 +362,7 @@ pub fn Palette.toward(a: Palette, b: Palette, t: f32) -> Palette {
         border: a.border.toward(b.border, t)
         border_strong: a.border_strong.toward(b.border_strong, t)
         accent_wash: a.accent_wash.toward(b.accent_wash, t)
+        tone: a.tone + (b.tone - a.tone) * t
         ..b
     }
 }
@@ -361,4 +370,4 @@ pub fn Palette.toward(a: Palette, b: Palette, t: f32) -> Palette {
 fn Wash.toward(a: Wash, b: Wash, t: f32) -> Wash { Wash { ink: a.ink.mix_srgb(b.ink, t), alpha: a.alpha + (b.alpha - a.alpha) * t } }
 
 /// Whether two palettes look alike.
-pub fn Palette.alike(a: Palette, b: Palette) -> bool { a.bg == b.bg && a.surface == b.surface && a.text == b.text && a.accent == b.accent && a.muted == b.muted }
+pub fn Palette.alike(a: Palette, b: Palette) -> bool { a.bg == b.bg && a.surface == b.surface && a.text == b.text && a.accent == b.accent && a.muted == b.muted && a.tone == b.tone }

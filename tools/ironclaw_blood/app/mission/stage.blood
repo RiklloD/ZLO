@@ -398,7 +398,7 @@ fn look(s: zlo.State) -> zlo.mission.orrery.Look {
         focus: s.mission.focus.clone(), selected: s.mission.selected.clone(), hover: s.mission.hover.clone()
         hidden: move hidden, leaving: s.mission.settling.clone(), attends: zlo.mission.nova.attends(s)
         thinking: zlo.mission.nova.thinking(s) && zlo.mission.lively(s), ambient: zlo.mission.ambient(s), covered: covered(s)
-        light: p.light, ground: [p.bg.r, p.bg.g, p.bg.b]
+        light: p.light, tone: p.tone, ground: [p.bg.r, p.bg.g, p.bg.b]
     }
 }
 

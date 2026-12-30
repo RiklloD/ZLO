@@ -14,7 +14,8 @@ priv struct Choice {
     number: bool = false
 }
 
-priv const CHOICES: [Choice; 11] = [
+priv const CHOICES: [Choice; 12] = [
+    Choice { key: "app.tone", menu: .Tone, about: "The light: warm is amber, normal is paler and more neutral" }
     Choice { key: "app.light_theme", menu: .LightTheme, about: "The theme of the light side" }
     Choice { key: "app.dark_theme", menu: .DarkTheme, about: "The theme of the dark side" }
     Choice { key: "app.wallpaper_effect", menu: .Effect, about: "Redraws the wallpaper as dots, print or a screen" }

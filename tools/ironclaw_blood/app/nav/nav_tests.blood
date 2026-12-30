@@ -37,7 +37,7 @@ test "search leads to no setting that only Classic has" {
 test "appearance rows are searchable" {
     provide { std.sys.Random.Fixed } {
         let s = zlo.testing.state()
-        for name in ["opacity", "effect", "next picture", "status bar", "accent"] {
+        for name in ["warm", "opacity", "effect", "next picture", "status bar", "accent"] {
             let found = false
             for (_, hits) in search(s, name) { for h in hits { if h.entry.page == .Appearance { found = true } } }
             assert found

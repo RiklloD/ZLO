@@ -1,5 +1,5 @@
-/// Settings, Appearance, one decision per row: the color scheme, a theme for each side of it,
-/// an accent, then the wallpaper and its effect, motion, and text and layout. All of them are
+/// Settings, Appearance, one decision per row: the color scheme, how warm the light is, a theme for each
+/// side of the scheme, an accent, then the wallpaper and its effect, motion, and text and layout. All of them are
 /// preferences of this app that show at once.
 namespace zlo.appearance
 
@@ -20,6 +20,7 @@ fn pairs(list: [(str, str)]) -> Vec<(str, str)> { [(a.0.clone(), a.1.clone()) fo
 /// The options of select `m`: the value kept and what a person reads.
 pub fn options(s: zlo.State, m: zlo.general.Menu) -> Vec<(str, str)> {
     match m {
+        .Tone => pairs([("warm", "Warm"), ("normal", "Normal")])
         .LightTheme => [(t.id.clone(), t.name.clone()) for t in zlo.kit.THEMES if t.is_light()]
         .DarkTheme => [(t.id.clone(), t.name.clone()) for t in zlo.kit.THEMES if !t.is_light()]
         .Wallpaper => {
@@ -44,6 +45,7 @@ pub fn options(s: zlo.State, m: zlo.general.Menu) -> Vec<(str, str)> {
 pub fn current(s: zlo.State, m: zlo.general.Menu) -> str {
     let p = s.prefs
     match m {
+        .Tone => if p.warm() { "warm" } else { "normal" }
         .LightTheme => zlo.kit.theme_for(p.light_theme, true).id.clone()
         .DarkTheme => zlo.kit.theme_for(p.theme, false).id.clone()
         .Wallpaper => match p.paper_of() { .None => "none", .Aurora => "auto", .Scene { name } => name.clone(), .Image { .. } => "image", .Folder { .. } => "folder" }
@@ -70,6 +72,7 @@ fn shown(s: zlo.State, m: zlo.general.Menu) -> str {
 pub fn pick(m: zlo.general.Menu, value: str) -> Option<zlo.general.Msg> {
     let n = std.num.parse_u32(value) ?? 0
     .Some(match m {
+        .Tone => .Set(.Tone(value.clone()))
         .LightTheme | .DarkTheme => .Set(.Theme(value.clone()))
         .Wallpaper => match value {
             "none" => .Set(.Wallpaper(.None))
@@ -98,6 +101,11 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32) {
     cards(s, mut v, w)
     zlo.kit.gap_h(mut v, "after-cards", 16.0)
     zlo.pages.rows(mut v, l, "colors") { mut v =>
+        let tones = [o.1.clone() for o in options(s, .Tone)]
+        zlo.pages.setting_in(mut v, l, zlo.pages.row_stacks(w, zlo.pages.segments_width(mut v, l, tones)), "Tone", "Warm lights ZLO in amber, Normal in a paler, more neutral light.") { mut v =>
+            zlo.pages.segments(mut v, l, "tone", tones, if p.warm() { 0 } else { 1 }, false, { ix => .General(.Set(.Tone(if ix == 0 { "warm" } else { "normal" }))) })
+        }
+        zlo.pages.rule(mut v, l, "r0")
         choice(s, mut v, w, "Light theme", "Used when the scheme is light.", .LightTheme)
         zlo.pages.rule(mut v, l, "r1")
         choice(s, mut v, w, "Dark theme", "Used when the scheme is dark.", .DarkTheme)
@@ -177,8 +185,8 @@ fn choice(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, title: str, words: str,
 priv fn cards(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32) {
     let l = s.l
     let p = l.p
-    let dark = zlo.kit.Palette.from_seed(zlo.kit.theme_for(s.prefs.theme, false))
-    let light = zlo.kit.Palette.from_seed(zlo.kit.theme_for(s.prefs.light_theme, true))
+    let dark = zlo.kit.palette_for(s.prefs.theme, false, s.prefs.warm())
+    let light = zlo.kit.palette_for(s.prefs.light_theme, true, s.prefs.warm())
     let each = (zlo.pages.column(w) - 2.0 * CARD_GAP) / 3.0
     let at: f32 = match s.prefs.scheme { "system" => 0.0, "light" => 1.0, _ => 2.0 }
     // One edge that glides between the cards.

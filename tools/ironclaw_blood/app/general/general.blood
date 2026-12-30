@@ -39,6 +39,8 @@ pub enum Pref {
     Scheme(str)
     /// Goes to the light or the dark side by the theme's own brightness.
     Theme(str)
+    /// `warm` or `normal`.
+    Tone(str)
     Accent(str)
     Wallpaper(zlo.prefs.Wallpaper)
     Effect(str)
@@ -107,7 +109,7 @@ pub enum Job {
 
 /// The menus this area opens: one per select of Appearance.
 @derive(Copy, Eq, Show)
-pub enum Menu { LightTheme, DarkTheme, Wallpaper, Effect, Area, Opacity, Fit, Interval, Paper, Motion, Size, Width }
+pub enum Menu { Tone, LightTheme, DarkTheme, Wallpaper, Effect, Area, Opacity, Fit, Interval, Paper, Motion, Size, Width }
 
 // --- preferences ---
 
@@ -116,6 +118,7 @@ pub fn apply(mut p: zlo.prefs.Prefs, move change: Pref) {
     match move change {
         .Scheme(v) => p.scheme = v
         .Theme(id) => if zlo.kit.theme_for(id, true).id == id { p.light_theme = id } else { p.theme = id }
+        .Tone(v) => p.tone = v
         .Accent(v) => p.accent = v
         .Wallpaper(w) => p.wallpaper = .Known(move w)
         .Effect(v) => p.wallpaper_effect = v

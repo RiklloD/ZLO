@@ -4,6 +4,22 @@ Until the evening of 2026-12-23 the Blood app was to be the Rune app in another 
 Control goes on. What is new stands here, so that nobody takes it for a mistake of the port. Differences that are no
 additions are in [known-gaps.md](known-gaps.md).
 
+## The light
+
+Settings, Appearance, Tone picks between two lights since 2026-12-30: Warm, which is the default, and Normal, the light before it
+(`Prefs.tone`, `app.tone` for agents). `Palette.tone` runs from 0 (Normal) to 1 (Warm), so a change crosses over as a theme does; a colour of
+the light has one value for each (`Palette.lamp`), and the shader tells the tone by the lamp's blue (`amber`). Change one tone and the other
+stays as it is.
+
+Warm is the light of the film made of the garden (`~/Videos/zlo-teaser` on fedora). The lamp's light is `WARM` in
+`app/mission/orrery/cast.blood`, linear 1 : 0.64 : 0.32 (it was 1 : 0.79 : 0.54), and the sand in `orrery.wgsl` has a sand's own colour, so the
+two make 1 : 0.49 : 0.16 on the floor; the film has 1 : 0.48 : 0.17. The floor is as bright as before, because names are read on it.
+
+- The lantern's paper is rolled off by its strength, never colour by colour: red stops first that way, and amber turns yellow.
+- ZLO's own two themes have a warm pair in `kit/themes.blood` (`WARM`): brown-black and cream where the plain ones are grey. Every other theme
+  keeps its colours in both tones; only the garden's light changes there.
+- Lime, red and the ember are the same as before. Rings of progress stay cream, to be told from an ember.
+
 ## The timeline
 
 `app/mission/timeline.blood`, `ledger.blood`, `day.blood`; `T`, `⌘J`, or the sign at the title bar's right end. One pane beside the garden

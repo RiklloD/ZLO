@@ -32,6 +32,8 @@ pub struct Prefs {
     pub theme: str = "ironclaw"
     pub light_theme: str = "ironclaw-light"
     pub scheme: str = "dark"
+    /// The light: `warm`, amber as in the film of the garden, or `normal`.
+    pub tone: str = "warm"
     /// An accent preset over the theme's own, empty for the theme's.
     pub accent: str = ""
     /// `system`, `on` or `off`.
@@ -115,8 +117,10 @@ pub fn Prefs.migrate(mut p: Prefs) {
 
 pub fn Prefs.palette(p: Prefs, system_dark: bool) -> zlo.kit.Palette {
     let dark = p.dark(system_dark)
-    zlo.kit.Palette.from_seed(zlo.kit.theme_for(if dark { p.theme } else { p.light_theme }, !dark)).with_accent(p.accent)
+    zlo.kit.palette_for(if dark { p.theme } else { p.light_theme }, !dark, p.warm()).with_accent(p.accent)
 }
+
+pub fn Prefs.warm(p: Prefs) -> bool { p.tone != "normal" }
 
 pub fn Prefs.dark(p: Prefs, system_dark: bool) -> bool { if p.scheme == "light" { false } else if p.scheme == "system" { system_dark } else { true } }
 

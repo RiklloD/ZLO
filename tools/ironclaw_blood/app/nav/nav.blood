@@ -25,7 +25,7 @@ pub fn groups() -> Vec<Group> {
             Entry { page: .Settings, icon: zlo.kit.glyphs.SETTINGS.clone(), label: "General"
                 finds: ["Open at login", "Sign in automatically", "Check for updates", "Update all machines", "SnapShots", "Include app text", "SnapShot shortcut", "Screen Recording"] },
             Entry { page: .Appearance, icon: zlo.kit.glyphs.PALETTE.clone(), label: "Appearance"
-                finds: ["Color scheme", "Dark mode", "Light theme", "Dark theme", "Accent color", "Wallpaper", "Wallpaper effect", "Show wallpaper on", "Wallpaper opacity", "Wallpaper size", "Next picture", "Paper texture", "Translucent window", "Frosted menus", "Reduce motion", "Interface size", "Font size", "Conversation width", "Status bar"] },
+                finds: ["Color scheme", "Dark mode", "Tone", "Warm light", "Light theme", "Dark theme", "Accent color", "Wallpaper", "Wallpaper effect", "Show wallpaper on", "Wallpaper opacity", "Wallpaper size", "Next picture", "Paper texture", "Translucent window", "Frosted menus", "Reduce motion", "Interface size", "Font size", "Conversation width", "Status bar"] },
             Entry { page: .Voice, icon: zlo.kit.glyphs.MIC.clone(), label: "Voice"
                 finds: ["Dictation", "Microphone", "Speech recognition", "Dictation key", "Send on release", zlo.client.os_words.mac_or("On this Mac only", "On this computer only"), "Read replies aloud", "Spoken replies", "Reading pace", "Talk mode", "Pause before sending", "Wake word", "Hey ZLO", "Wake phrase"] },
             Entry { page: .Notifications, icon: zlo.kit.glyphs.BELL.clone(), label: "Notifications"

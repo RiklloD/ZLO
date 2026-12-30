@@ -49,6 +49,12 @@ pub const THEMES: [ThemeSeed; 23] = [
     ThemeSeed { id: "snow-country", name: "Snow Country", bg: 0xeceef1, shell: 0xd6dadf, raised: 0xc7cdd4, card: 0xf7f8f9, text: 0x252a32, muted: 0x585f6a, faint: 0x767b84, accent: 0x252a32, danger: 0xb03027, warning: 0x845500, success: 0x236b3f },
 ]
 
+/// ZLO's own pair in the warm tone (Appearance, Tone): brown-black and cream. The other themes keep their colours in it.
+priv const WARM: [ThemeSeed; 2] = [
+    ThemeSeed { id: "ironclaw", name: "ZLO", bg: 0x120e0b, shell: 0x191410, raised: 0x29221b, card: 0x1e1814, text: 0xf6f0e7, muted: 0xa69a8b, faint: 0x7d7061, accent: 0xdafa9c, danger: 0xe86f5b, warning: 0xdafa9c, success: 0xe4d6c3 },
+    ThemeSeed { id: "ironclaw-light", name: "ZLO Light", bg: 0xf8f2e8, shell: 0xf2eade, raised: 0xe8ddcc, card: 0xfffaf2, text: 0x18130e, muted: 0x574b3e, faint: 0x72654f, accent: 0x3d5c06, danger: 0xb03025, warning: 0x3d5c06, success: 0x54483a },
+]
+
 /// An accent the person can lay over any theme: its colour on dark and on light.
 pub struct Accent { pub id: str, pub name: str, pub on_dark: u32, pub on_light: u32 }
 
@@ -72,9 +78,10 @@ pub fn ThemeSeed.is_light(t: ThemeSeed) -> bool {
 
 /// The theme for one side of the scheme. An id from an older list, or one of the
 /// wrong brightness, falls back to ZLO's own.
-pub fn theme_for(id: str, light: bool) -> ThemeSeed {
-    for t in THEMES { if t.id == id && t.is_light() == light { return t.clone() } }
+pub fn theme_for(id: str, light: bool, warm: bool = false) -> ThemeSeed {
     let own = if light { DEFAULT_LIGHT_THEME } else { DEFAULT_THEME }
+    for t in THEMES { if t.id == id && t.id != own && t.is_light() == light { return t.clone() } }
+    if warm { for t in WARM { if t.id == own { return t.clone() } } }
     for t in THEMES { if t.id == own { return t.clone() } }
     THEMES[0].clone()
 }
