@@ -544,7 +544,7 @@ impl Engine {
     }
 }
 
-/// A build that a push to the main branch started, as GitHub tells it. A
+/// A build that a push to the main branch started, as the host of the repository tells it. A
 /// computer's background service may not have the folders `gh` is in.
 const RUNS: &str = "PATH=\"$PATH:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin\" \
     gh run list --event push --limit 20 --json status,headBranch \
@@ -552,7 +552,7 @@ const RUNS: &str = "PATH=\"$PATH:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/b
 
 impl Engine {
     /// Whether something that a push to `main` started still builds. `None`:
-    /// it cannot be seen here (no `gh`, not signed in, not on GitHub).
+    /// it cannot be seen here (no `gh`, not signed in, another host).
     pub async fn main_is_building(&self, folder: &Path, main: &str) -> Option<bool> {
         let runner = Arc::clone(&self.worktree_host.get()?.runner);
         let command = HostCommand {
