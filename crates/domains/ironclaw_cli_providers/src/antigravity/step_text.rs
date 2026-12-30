@@ -79,7 +79,9 @@ pub(super) fn invalid_media(text: &str, message: &str) -> bool {
             error["code"] == 400
                 && error["details"].as_array().is_some_and(|all| {
                     all.iter().any(|d| {
-                        d["@type"] == "type.googleapis.com/google.rpc.ErrorInfo"
+                        d["@type"]
+                            .as_str()
+                            .is_some_and(|t| t.ends_with(".rpc.ErrorInfo"))
                             && d["reason"] == "INVALID_MEDIA"
                     })
                 })

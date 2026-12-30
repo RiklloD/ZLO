@@ -442,7 +442,8 @@ fn route(
 
 /// A JSON-RPC error's message, with the cause ACP agents put beside a bare
 /// "Internal error" (`data.details`) and when a quota resets
-/// (`data.resetsAt`). Read to classify a failure, never shown.
+/// (`data.resetsAt`). Shown only
+/// redacted and in one line.
 fn error_text(error: &Value) -> String {
     let word = |v: &Value| v.as_str().map(str::to_string);
     let data = &error["data"];

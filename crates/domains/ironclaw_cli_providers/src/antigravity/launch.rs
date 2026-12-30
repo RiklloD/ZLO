@@ -434,7 +434,7 @@ fn at_least(initialize: &Value, version: (u64, u64, u64)) -> bool {
 }
 
 /// The method `authenticate` is sent. agy 1.5.29 dropped `oauth-business`:
-/// its Google sign-in offers Gemini Enterprise itself (t3code 72a341c801).
+/// its personal sign-in offers Gemini Enterprise itself (t3code 72a341c801).
 pub(super) fn auth_method<'a>(initialize: &Value, configured: &'a str) -> &'a str {
     let dropped = initialize["authMethods"]
         .as_array()
@@ -970,11 +970,21 @@ mod tests {
         );
         assert_eq!(version, VersionProbe::Version((1, 5, 11)));
         let pid = std::fs::read_to_string(&pid_file).unwrap();
-        let alive = std::process::Command::new("kill")
-            .args(["-0", pid.trim()])
-            .status()
-            .unwrap()
-            .success();
-        assert!(!alive, "the probe's descendant survived");
+        let alive = || {
+            std::process::Command::new("kill")
+                .args(["-0", pid.trim()])
+                .stderr(std::process::Stdio::null())
+                .status()
+                .unwrap()
+                .success()
+        };
+        // Killed, it still counts until its new parent has reaped it.
+        for _ in 0..100 {
+            if !alive() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(!alive(), "the probe's descendant survived");
     }
 }

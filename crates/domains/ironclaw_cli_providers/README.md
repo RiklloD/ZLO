@@ -47,7 +47,7 @@ follow the ACP registry's launch commands and were not run (`live_smoke.rs`,
 - **OpenCode** reads the thread's own attachments without asking; its
   scheduler and its own subagents are off.
 
-Codex (checked against codex-cli `0.166.0`, `codex::EXPECTED_CLI_VERSION`)
+Codex (checked against codex-cli `0.180.0`, `codex::EXPECTED_CLI_VERSION`)
 also streams what its app-server reports while a turn runs: reply and
 reasoning-summary deltas (the thinking row), tool rows with a bounded,
 throttled, display-redacted tail of command output, and the turn's
@@ -66,6 +66,33 @@ app-server's process group and a report guard live in the turn's task, so a
 panicking or dropped turn task still frees the session, ends the server
 and is reported failed. Reverting a turn in Codex's session (`thread/revert`) is a
 follow-up: see the orchestrator README.
+
+What a Codex turn does with trouble (T3 Code's rules, `codex/failure.rs`,
+`tests/codex_troubles.rs`):
+
+- No capacity (`serverOverloaded`): the turn goes on by itself from Codex's
+  own history, with no input, up to five times (2 s, doubling to 30 s).
+  A message of the person's ends the wait; Stop ends the turn.
+- Codex says it reconnects (`willRetry`) and nothing follows for ten
+  minutes: the turn is interrupted and fails with the error it hit.
+- A failure is told in one redacted line. A 429 is the plan's limit only
+  when a window is full; a limit without a reset time asks
+  `account/rateLimits/read` for it, so the resume can be armed.
+- A saved thread Codex no longer has (`no rollout found`), or whose
+  encrypted history the model refuses: its pointer is kept as
+  `<session>.retired-<ms>` and a new thread starts with the session notes
+  and a recap of the journal.
+- An app-server that dies: exit status and the error line of its stderr.
+
+Every thread is opened with `tools.update_plan.enabled` (off by default in
+Codex 0.18x, and then there is no plan), a ten-second limit on the person's
+own MCP servers at the first prompt, and the person's
+`model_reasoning_summary`, else `auto`. A helper's turn names the default
+speed when the person's `config.toml` sets a fast one. A file approval shows
+the file and its change, taken from the patch's `item/started`; a request for
+more access (`item/permissions/requestApproval`) is granted for that turn
+only. A hook's warning and an MCP server that fails to start (once per
+thread) become rows of the transcript.
 
 - **Family / layer:** `domains` / `substrates` · **Package:** `ironclaw_cli_providers`
 - **Use this when:** you change how a CLI agent runs a turn: process spawn,
