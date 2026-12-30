@@ -257,6 +257,7 @@ while IFS= read -r line; do
     *'"decision":'*) if [ "$MODE" = gatehold ]; then done_turn; fi ;;
     *'"method":"initialize"'*) reply "$id" '{"userAgent":"codex"}' ;;
     *'"method":"initialized"'*) ;;
+    *'"method":"config/read"'*) reply "$id" '{"config":{}}' ;;
     *'"method":"thread/start"'*|*'"method":"thread/resume"'*) reply "$id" '{"thread":{"id":"cx-1"},"model":"gpt-b"}' ;;
     *'"method":"turn/start"'*)
       touch "$DIR/starting"

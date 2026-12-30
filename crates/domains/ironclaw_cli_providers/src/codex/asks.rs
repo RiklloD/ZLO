@@ -36,6 +36,8 @@ pub(super) enum Reply {
     V1,
     /// An MCP tool-call elicitation: action accept / decline.
     Elicitation,
+    /// `item/permissions/requestApproval`: what is granted, for this turn.
+    Permissions,
 }
 
 /// The computer-use tool behind an MCP tool-call ask from ZLO's route
@@ -103,6 +105,8 @@ pub(super) fn spawn_route_ask(
             reason: crate::approval_reason::explicit(params, &["reason"]),
         },
         reply: Reply::Elicitation,
+        input: None,
+        access: None,
         route_call: Some(RouteCall {
             tool: tool.clone(),
             arguments,
@@ -139,6 +143,7 @@ pub(super) fn decline(client: &RpcClient, id: &Value, reply: Reply) {
         Reply::V2 => serde_json::json!({"decision": "decline"}),
         Reply::V1 => serde_json::json!({"decision": "denied"}),
         Reply::Elicitation => serde_json::json!({"action": "decline"}),
+        Reply::Permissions => granted(None),
     };
     if let Err(error) = client.respond(id, answer) {
         tracing::debug!(error = %error.label(), "codex: decline not sent");
@@ -150,6 +155,47 @@ fn accept(client: &RpcClient, id: &Value) {
     if let Err(error) = sent {
         tracing::debug!(error = %error.label(), "codex: tool-call approval not sent");
     }
+}
+
+/// The answer to a request for more access: what was asked, for the rest of
+/// this turn only, or nothing.
+fn granted(asked: Option<&Value>) -> Value {
+    let mut permissions = asked.cloned().unwrap_or_else(|| serde_json::json!({}));
+    if let Some(fields) = permissions.as_object_mut() {
+        fields.retain(|_, wanted| !wanted.is_null());
+    }
+    serde_json::json!({"permissions": permissions, "scope": "turn"})
+}
+
+/// The access a request names, one per line: folders to read or write, the
+/// network.
+pub(super) fn access_subject(permissions: &Value) -> Option<String> {
+    let files = &permissions["fileSystem"];
+    let mut lines: Vec<String> = Vec::new();
+    for access in ["read", "write"] {
+        for path in files[access].as_array().into_iter().flatten() {
+            lines.extend(path.as_str().map(|path| format!("{access} {path}")));
+        }
+    }
+    for entry in files["entries"].as_array().into_iter().flatten() {
+        let path = &entry["path"];
+        let place = ["path", "pattern", "value"]
+            .iter()
+            .find_map(|key| path.get(*key))
+            .unwrap_or(path);
+        let place = place
+            .as_str()
+            .map_or_else(|| place.to_string(), str::to_string);
+        let access = entry["access"].as_str().unwrap_or("access");
+        lines.push(format!("{access} {place}"));
+    }
+    if permissions["network"]["enabled"].as_bool() == Some(true) {
+        lines.push("use the network".into());
+    }
+    // Codex may list a path both ways.
+    let mut seen = std::collections::HashSet::new();
+    lines.retain(|line| seen.insert(line.clone()));
+    (!lines.is_empty()).then(|| lines.join("\n"))
 }
 
 /// A computer-use call on ZLO's route that Codex asked about: what it
@@ -165,6 +211,11 @@ pub(super) struct Approval {
     pub(super) id: Value,
     pub(super) request: PermissionRequest,
     pub(super) reply: Reply,
+    /// What the call would do, as its approval shows it (a file and its
+    /// change); `None` shows the request's subject.
+    pub(super) input: Option<Value>,
+    /// The access asked for ([`Reply::Permissions`]).
+    pub(super) access: Option<Value>,
     /// Set for a computer-use ask of ZLO's route (answered by holding the
     /// decision and accepting); `None` for every other approval.
     pub(super) route_call: Option<RouteCall>,
@@ -204,11 +255,17 @@ impl Approval {
 /// their feedback), never as a bare decline plus a steer.
 pub(super) async fn decide_and_reply(mut approval: Approval) {
     let claim = std::mem::take(&mut approval.claim);
-    let (tool_decision, mut receipt) = permissions::decide_tool_receipted(
+    let subject = approval.request.subject.clone();
+    let input = approval
+        .input
+        .take()
+        .unwrap_or_else(|| subject.map_or(Value::Null, Value::String));
+    let (tool_decision, mut receipt) = permissions::decide_input_receipted(
         approval.bridge.as_deref(),
         &approval.thread,
         &approval.run,
         &approval.request,
+        input,
         claim,
     )
     .await;
@@ -259,6 +316,7 @@ pub(super) async fn decide_and_reply(mut approval: Approval) {
         client,
         id,
         reply,
+        access,
         bridge,
         door,
         thread,
@@ -279,6 +337,8 @@ pub(super) async fn decide_and_reply(mut approval: Approval) {
         (PermissionDecision::Deny { .. }, Reply::Elicitation) => {
             serde_json::json!({"action": "decline"})
         }
+        (PermissionDecision::AllowOnce, Reply::Permissions) => granted(access.as_ref()),
+        (PermissionDecision::Deny { .. }, Reply::Permissions) => granted(None),
     };
     // The receipt follows the reply onto Codex's stdin: a steer that
     // declined this call goes out only after it.

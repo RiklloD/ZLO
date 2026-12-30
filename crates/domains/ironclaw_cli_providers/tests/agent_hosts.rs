@@ -1816,6 +1816,7 @@ while IFS= read -r line; do
       emit turn/completed '{"threadId":"cx-1","turn":{"id":"tu-1","status":"completed","error":null}}' ;;
     *'"method":"initialize"'*) reply "$id" '{"userAgent":"codex"}' ;;
     *'"method":"initialized"'*) ;;
+    *'"method":"config/read"'*) reply "$id" '{"config":{}}' ;;
     *'"method":"model/list"'*) reply "$id" '{"data":[{"id":"a","model":"gpt-a","isDefault":false,"hidden":false},{"id":"b","model":"gpt-b","isDefault":true,"hidden":false}],"nextCursor":null}' ;;
     *'"method":"thread/start"'*|*'"method":"thread/resume"'*) reply "$id" '{"thread":{"id":"cx-1"},"model":"gpt-b"}' ;;
     *'"method":"turn/start"'*)
@@ -1953,6 +1954,7 @@ while IFS= read -r line; do
   case "$line" in
     *'"method":"initialize"'*) reply "$id" '{"userAgent":"codex"}' ;;
     *'"method":"initialized"'*) ;;
+    *'"method":"config/read"'*) reply "$id" '{"config":{}}' ;;
     *'"method":"thread/start"'*|*'"method":"thread/resume"'*) reply "$id" '{"thread":{"id":"cx-1"},"model":"gpt-b"}' ;;
     *'"method":"turn/start"'*)
       reply "$id" '{"turn":{"id":"tu-1","status":"inProgress"}}'

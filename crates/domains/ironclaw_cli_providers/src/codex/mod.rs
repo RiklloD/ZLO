@@ -30,9 +30,12 @@
 mod actions;
 mod asks;
 mod compact;
+mod defaults;
+mod failure;
 mod fold;
 pub(crate) mod import;
 pub(crate) mod live;
+mod notices;
 mod plan;
 mod server;
 mod session;
@@ -66,9 +69,14 @@ use ironclaw_product_contracts::orchestration::{ThreadAction, ThreadActionOutcom
 use server::{close_server, connect, connect_bounded, handshake, spawn_app_server};
 
 /// The Codex release the wire handling was checked against.
-pub const EXPECTED_CLI_VERSION: &str = "0.166.0";
+pub const EXPECTED_CLI_VERSION: &str = "0.180.0";
 
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long a turn may wait on facts it can do without (the person's Codex
+/// settings, when a limit resets).
+const ASIDE_TIMEOUT: Duration = Duration::from_secs(5);
+/// How often a turn the model had no capacity for is carried on by itself.
+const CAPACITY_RETRIES: u32 = 5;
 /// How many already-received messages a steer folds before its cut, at
 /// most, before Stop is looked at again.
 const DRAIN_BATCH: usize = 64;
@@ -151,6 +159,26 @@ struct LiveTurn {
 
 type Door = Arc<SteerDoor<LiveTurn>>;
 
+/// How long a turn bears with a provider in trouble (T3 Code's bounds).
+#[derive(Debug, Clone, Copy)]
+pub struct Patience {
+    /// Codex says it tries again, and the model says nothing for this long:
+    /// the turn ends failed instead of working forever.
+    pub retrying: Duration,
+    /// The first pause before a turn the model had no capacity for is
+    /// carried on; each later one is twice as long, up to 30 s.
+    pub pause: Duration,
+}
+
+impl Default for Patience {
+    fn default() -> Self {
+        Self {
+            retrying: Duration::from_secs(600),
+            pause: Duration::from_secs(2),
+        }
+    }
+}
+
 struct ActiveTurn {
     pgid: i32,
     door: Door,
@@ -206,6 +234,9 @@ pub struct CodexRuntime {
     /// so steers and review actions stay in the same folder.
     work_dirs: Mutex<HashMap<ThreadId, ThreadFolder>>,
     efforts: crate::last_effort::LastEfforts,
+    patience: Patience,
+    /// MCP servers of the person's whose failed start was told.
+    told_servers: Arc<notices::ToldServers>,
     #[cfg(test)]
     prep_gate: Option<Arc<crate::slot::PrepGate>>,
 }
@@ -235,6 +266,8 @@ impl CodexRuntime {
             )),
             work_dirs: Mutex::new(HashMap::new()),
             efforts: Default::default(),
+            patience: Patience::default(),
+            told_servers: Arc::default(),
             #[cfg(test)]
             prep_gate: None,
         })
@@ -261,6 +294,12 @@ impl CodexRuntime {
     /// [`STEER_TIMEOUT`]); tests shorten it.
     pub fn with_steer_timeout(mut self, timeout: Duration) -> Self {
         self.steer_timeout = timeout;
+        self
+    }
+
+    /// Bear with a provider in trouble for this long (tests shorten it).
+    pub fn with_patience(mut self, patience: Patience) -> Self {
+        self.patience = patience;
         self
     }
 
@@ -298,7 +337,7 @@ impl CodexRuntime {
         &self,
         thread: &ThreadRecord,
         text: &str,
-        context: Option<&str>,
+        context: TurnContext,
         effort: Option<&str>,
         kind: TurnKind,
         claim: Claim,
@@ -341,7 +380,7 @@ impl CodexRuntime {
         // Ends the server's whole group on every exit that skips the turn's
         // own teardown: an early return, a panic or a dropped task.
         let mut group = GroupGuard::new(pgid, "codex: dropped server group");
-        let (client, inbound) = connect_bounded(&mut child, pgid, self.write_timeout)?;
+        let (client, inbound, stderr) = connect_bounded(&mut child, pgid, self.write_timeout)?;
 
         let cancelled = claim.cancel_flag();
         let (door, steer_rx) = SteerDoor::new();
@@ -366,7 +405,7 @@ impl CodexRuntime {
             cwd,
             model: thread.model.clone(),
             text: text.to_string(),
-            context: context.map(str::to_string),
+            context,
             effort: effort.map(str::to_string),
             cancelled,
             door,
@@ -380,6 +419,9 @@ impl CodexRuntime {
             skills: Arc::clone(&self.skills),
             skill_reads: std::sync::Mutex::new(self.skills.watch(&thread.thread_id)),
             route_granted: AtomicBool::new(false),
+            patience: self.patience,
+            told_servers: Arc::clone(&self.told_servers),
+            file_changes: Mutex::default(),
         };
         let idle = compact::IdleArm::new(self, thread);
         let bridge = self.bridge.clone();
@@ -408,7 +450,8 @@ impl CodexRuntime {
                 bridge.turn_works_in(&thread_id, &run, &folder);
             }
             let (outcome, telemetry, steers) = turn.run(client, inbound).await;
-            close_server(&mut child, pgid).await;
+            let exit = close_server(&mut child, pgid).await;
+            let outcome = server::explain_exit(outcome, exit, &stderr);
             group.disarm();
             // Steers held for a start that never came go back to the engine
             // before the turn is reported (and before the session frees).
@@ -586,6 +629,18 @@ impl CodexRuntime {
     }
 }
 
+/// What goes ahead of a turn's prompt, never journaled.
+#[derive(Default)]
+struct TurnContext {
+    /// Session notes (a thread's first turn here), this turn's notes, memory.
+    notes: Option<String>,
+    /// The session notes alone, when `notes` lacks them: a Codex thread that
+    /// had to start over needs them again.
+    if_fresh: Option<String>,
+    /// Another agent handed this turn over; nobody asked for Fast.
+    delegated: bool,
+}
+
 struct Turn {
     config: Arc<CodexConfig>,
     /// IronClaw's session key (`native_session_id`).
@@ -595,8 +650,7 @@ struct Turn {
     cwd: PathBuf,
     model: Option<String>,
     text: String,
-    /// Profile preamble and thread goal, sent ahead of `text` but never journaled.
-    context: Option<String>,
+    context: TurnContext,
     /// The thread's effort pick; over the configured default.
     effort: Option<String>,
     cancelled: Arc<AtomicBool>,
@@ -616,6 +670,26 @@ struct Turn {
     /// This turn registered ZLO's route with Codex (a token was minted and
     /// sent): only then is a tool-call ask from `ironclaw` ZLO's own.
     route_granted: AtomicBool,
+    patience: Patience,
+    told_servers: Arc<notices::ToldServers>,
+    /// The changes of each patch being applied, by item: Codex's ask names
+    /// only the item.
+    file_changes: Mutex<HashMap<String, Value>>,
+}
+
+/// What a turn folds Codex's messages into.
+struct Folds {
+    turn: TurnFold,
+    live: live::LiveFold,
+    notices: notices::Notices,
+}
+
+/// The Codex thread a turn runs in.
+struct OpenThread {
+    id: String,
+    /// What goes ahead of the prompt.
+    context: Option<String>,
+    defaults: defaults::Defaults,
 }
 
 type Telemetry = Option<ironclaw_orchestrator::telemetry::TurnTelemetry>;
@@ -696,10 +770,14 @@ impl Turn {
         client: &RpcClient,
         codex_thread: &str,
         root: &str,
-        fold: &mut TurnFold,
-        live: &mut live::LiveFold,
+        folds: &mut Folds,
         message: Inbound,
     ) -> bool {
+        let Folds {
+            turn: fold,
+            live,
+            notices,
+        } = folds;
         match message {
             Inbound::Notification { method, params } => {
                 if params
@@ -709,6 +787,8 @@ impl Turn {
                 {
                     return false;
                 }
+                self.keep_file_change(&method, &params);
+                notices.push(&self.told_servers, &self.thread_id, &method, &params);
                 let steps = live.push(&method, &params);
                 live::apply(
                     self.bridge.as_deref(),
@@ -744,7 +824,11 @@ impl Turn {
         steers: &mut mpsc::UnboundedReceiver<SteerRequest>,
         unread: &mut Settled,
     ) -> (TurnOutcome, Telemetry) {
-        let mut fold = TurnFold::default();
+        let mut folds = Folds {
+            turn: TurnFold::default(),
+            live: live::LiveFold::default(),
+            notices: notices::Notices::default(),
+        };
         // The bridge's tools (orchestrator, history, memory, computer use)
         // for this turn only: revoked when `drive` returns.
         let mcp = TurnMcpToken::mint(self.bridge.as_ref(), &self.thread_id, &self.run_id);
@@ -757,10 +841,11 @@ impl Turn {
                 run_id: self.run_id.clone(),
             });
         }
-        let codex_thread = match self.open(&client, &mut fold, mcp.as_ref()).await {
-            Ok(id) => id,
+        let opened = match self.open(&client, &mut folds.turn, mcp.as_ref()).await {
+            Ok(opened) => opened,
             Err(error) => return (open_failed(&error), None),
         };
+        let codex_thread = opened.id.clone();
         if self.cancelled.load(Ordering::SeqCst) {
             return (TurnOutcome::ended(TurnEndStatus::Cancelled, None), None);
         }
@@ -776,46 +861,22 @@ impl Turn {
             journal::append(&transcript, std::slice::from_ref(&user_row)).await;
         }
 
-        let Some(admitted) = self.start(&client, &codex_thread).await else {
-            // Stop reached the turn first: its prompt is never sent.
-            return (TurnOutcome::ended(TurnEndStatus::Cancelled, None), None);
-        };
-        let turn_id = match admitted
-            .as_ref()
-            .ok()
-            .and_then(|r| r["turn"].get("id"))
-            .and_then(Value::as_str)
-        {
-            Some(id) => id.to_string(),
-            None => {
-                let label = admitted
-                    .err()
-                    .map_or_else(|| "no turn id".into(), |e| e.label());
-                return (
-                    TurnOutcome::ended(
-                        TurnEndStatus::Failed,
-                        Some(format!("codex refused the turn ({label})")),
-                    ),
-                    None,
-                );
+        let mut turn_id = match self.start(&client, &opened).await {
+            Some(Ok(id)) => id,
+            Some(Err(error)) => {
+                return (TurnOutcome::ended(TurnEndStatus::Failed, Some(error)), None);
             }
+            // Stop reached the turn first: its prompt is never sent.
+            None => return (TurnOutcome::ended(TurnEndStatus::Cancelled, None), None),
         };
-        fold.turn_id = Some(turn_id.clone());
+        folds.turn.turn_id = Some(turn_id.clone());
         // Codex took the prompt: what it carried is what the meter reports.
         if let TurnKind::Prompt(Some(delivery)) = &self.kind {
             delivery.delivered();
         }
         // Which native turn this run is, and where it works: Review's
         // workspace check reads the root back.
-        if let Err(error) = session::append(
-            &self.config.state_dir,
-            &self.session,
-            &session::turn_record(&self.run_id, &turn_id, &root),
-        )
-        .await
-        {
-            tracing::debug!(%error, "codex: turn not recorded");
-        }
+        self.record_turn(&turn_id, &root).await;
         if !matches!(self.kind, TurnKind::Prompt(_)) {
             journal::append(&transcript, std::slice::from_ref(&user_row)).await;
         }
@@ -830,33 +891,59 @@ impl Turn {
         if !self.door.open(live_turn) {
             // Stop came while `turn/start` was in flight and found no turn
             // to interrupt: interrupt it now that it has an id.
-            let params = json!({"threadId": codex_thread, "turnId": turn_id});
-            if let Err(error) = client
-                .request("turn/interrupt", params, rpc::KILL_GRACE)
-                .await
-            {
-                tracing::debug!(error = %error.label(), "codex: late interrupt not admitted");
-            }
+            self.interrupt(&client, &codex_thread, &turn_id).await;
         }
         // Codex answers `turn/steer` with the turn it joined; any answer
         // to an `expectedTurnId` request is for this turn.
         let mut pipe = SteerPipe::new(&self.run_id, self.steer_timeout, Box::new(|_| true));
 
-        let mut live = live::LiveFold::for_turn(fold.turn_id.clone());
+        folds.live = live::LiveFold::for_turn(Some(turn_id.clone()));
         let mut flush = tokio::time::interval(LIVE_FLUSH_EVERY);
         let mut done = false;
         let mut lost_input = false;
-        while !done {
+        let mut gave_up = false;
+        let mut retries = 0;
+        // A steer that came while the turn waited for capacity.
+        let mut early: Option<SteerRequest> = None;
+        loop {
+            if done {
+                // The model had no capacity: Codex's history holds the prompt
+                // and the work so far, so the turn goes on from there.
+                if folds.turn.failure() != Some(failure::Class::Overloaded)
+                    || lost_input
+                    || gave_up
+                    || retries >= CAPACITY_RETRIES
+                {
+                    break;
+                }
+                retries += 1;
+                if !self.wait_for_capacity(retries, steers, &mut early).await {
+                    break;
+                }
+                let Some(Ok(next)) = self.continue_turn(&client, &opened).await else {
+                    break;
+                };
+                turn_id = next;
+                folds.turn.carry_on(turn_id.clone());
+                folds.live = live::LiveFold::for_turn(Some(turn_id.clone()));
+                self.door.update(|live| live.turn_id = turn_id.clone());
+                self.record_turn(&turn_id, &root).await;
+                if self.door.stopping() {
+                    // Stop interrupted the turn before this one.
+                    self.interrupt(&client, &codex_thread, &turn_id).await;
+                }
+                done = false;
+            }
             tokio::select! {
                 message = inbound.recv() => match message {
                     Some(message) => {
-                        done = self.on_inbound(&client, &codex_thread, &root, &mut fold, &mut live, message).await;
+                        done = self.on_inbound(&client, &codex_thread, &root, &mut folds, message).await;
                     }
                     None => done = true,
                 },
                 // The next steer. Stop's flag is looked at again where the
                 // frame is queued (under the door's lock).
-                Some(request) = steers.recv(), if !self.cancelled.load(Ordering::SeqCst) => {
+                Some(request) = next_steer(&mut early, steers), if !self.cancelled.load(Ordering::SeqCst) => {
                     let input = codex_input(&request.steer.text, &request.steer.text).await;
                     // Fold what Codex already sent, so the cut is where its
                     // reply really stands (a bounded batch: Stop is looked
@@ -867,7 +954,7 @@ impl Turn {
                         }
                         match inbound.try_recv() {
                             Ok(message) => {
-                                done = self.on_inbound(&client, &codex_thread, &root, &mut fold, &mut live, message).await;
+                                done = self.on_inbound(&client, &codex_thread, &root, &mut folds, message).await;
                             }
                             Err(_) => break,
                         }
@@ -880,7 +967,7 @@ impl Turn {
                         self.record(&transcript, settled, unread).await;
                         continue;
                     }
-                    let segment = fold.take_segment();
+                    let segment = folds.turn.take_segment();
                     let params = json!({
                         "threadId": codex_thread,
                         "expectedTurnId": turn_id,
@@ -904,6 +991,11 @@ impl Turn {
                     if let Some(bridge) = &self.bridge {
                         bridge.flush_details(&self.thread_id, &self.run_id);
                     }
+                    if folds.turn.give_up_retrying(self.patience.retrying) {
+                        self.interrupt(&client, &codex_thread, &turn_id).await;
+                        gave_up = true;
+                        done = true;
+                    }
                 }
                 // Codex can no longer be reached: end the turn now.
                 () = client.writer_failed() => {
@@ -922,18 +1014,46 @@ impl Turn {
         if stopped {
             pipe.stop();
         }
+        if let Some(request) = early.take() {
+            let settled = pipe.refuse(request);
+            self.record(&transcript, settled, unread).await;
+        }
         let settled = pipe.finish(&self.door, steers, stopped).await;
         self.record(&transcript, settled, unread).await;
+        let Folds {
+            turn: mut fold,
+            mut notices,
+            ..
+        } = folds;
+        if fold.wants_limit_reading() && !lost_input {
+            fold.limit_reading = defaults::limit_reading(&client)
+                .await
+                .or(fold.limit_reading);
+        }
+        let rejected = fold.failure() == Some(failure::Class::HistoryRejected);
         let mut outcome = fold.outcome(self.cancelled.load(Ordering::SeqCst));
+        if stopped && fold.failure() == Some(failure::Class::Overloaded) {
+            // Stopped while it waited for capacity.
+            outcome = TurnOutcome::ended(TurnEndStatus::Cancelled, None);
+        }
+        if let Some(why) = notices.stopped_by.take()
+            && !stopped
+            && outcome.status == TurnEndStatus::Cancelled
+        {
+            outcome = TurnOutcome::ended(TurnEndStatus::Interrupted, Some(why));
+        }
         if lost_input && outcome.status == TurnEndStatus::Completed {
             outcome = TurnOutcome::ended(
                 TurnEndStatus::Failed,
                 Some("codex: the server stopped taking input".into()),
             );
         }
-        let entries: Vec<HistoryMessage> = fold
-            .final_entries()
+        let told = notices
+            .take()
             .into_iter()
+            .map(|notice| journal::message(HistoryRole::System, notice, Vec::new()));
+        let entries: Vec<HistoryMessage> = told
+            .chain(fold.final_entries())
             .map(|entry| HistoryMessage {
                 run_id: Some(self.run_id.clone()),
                 ..entry
@@ -942,36 +1062,134 @@ impl Turn {
         if !entries.is_empty() {
             journal::append(&transcript, &entries).await;
         }
+        if rejected {
+            // Every later turn would send the same history and fail again.
+            retire_thread(&self.config, &self.session).await;
+        }
         (outcome, fold.telemetry(&self.config.runtime_id))
     }
 
-    /// `turn/start` with the prompt, or `review/start` for a review.
+    async fn record_turn(&self, turn_id: &str, root: &str) {
+        let record = session::turn_record(&self.run_id, turn_id, root);
+        if let Err(error) = session::append(&self.config.state_dir, &self.session, &record).await {
+            tracing::debug!(%error, "codex: turn not recorded");
+        }
+    }
+
+    async fn interrupt(&self, client: &RpcClient, codex_thread: &str, turn_id: &str) {
+        let params = json!({"threadId": codex_thread, "turnId": turn_id});
+        if let Err(error) = client
+            .request("turn/interrupt", params, rpc::KILL_GRACE)
+            .await
+        {
+            tracing::debug!(error = %error.label(), "codex: late interrupt not admitted");
+        }
+    }
+
+    /// Wait before the `attempt`th try for capacity. A message of the
+    /// person's ends the wait (it joins the turn as it goes on, `early`).
+    /// `false` once Stop has reached the turn.
+    async fn wait_for_capacity(
+        &self,
+        attempt: u32,
+        steers: &mut mpsc::UnboundedReceiver<SteerRequest>,
+        early: &mut Option<SteerRequest>,
+    ) -> bool {
+        let pause = self.patience.pause * 2u32.saturating_pow(attempt.saturating_sub(1));
+        let over = tokio::time::sleep(pause.min(Duration::from_secs(30)));
+        tokio::pin!(over);
+        let mut look = tokio::time::interval(Duration::from_millis(100));
+        loop {
+            if self.cancelled.load(Ordering::SeqCst) || self.door.stopping() {
+                return false;
+            }
+            tokio::select! {
+                () = &mut over => return true,
+                Some(request) = next_steer(early, steers) => {
+                    *early = Some(request);
+                    return true;
+                }
+                _ = look.tick() => {}
+            }
+        }
+    }
+
+    /// Remember what a patch would change while Codex asks about it.
+    fn keep_file_change(&self, method: &str, params: &Value) {
+        let item = &params["item"];
+        let (Some("fileChange"), Some(id)) = (item["type"].as_str(), item["id"].as_str()) else {
+            return;
+        };
+        let Ok(mut changes) = self.file_changes.lock() else {
+            return;
+        };
+        match method {
+            "item/started" => {
+                changes.insert(id.to_string(), item["changes"].clone());
+            }
+            "item/completed" => {
+                changes.remove(id);
+            }
+            _ => {}
+        }
+    }
+
+    /// `turn/start` with the prompt, or `review/start` for a review: the
+    /// turn's id, or why Codex refused it.
     /// `None` when Stop reached the turn first: the frame is queued under the
     /// door's lock, so it goes out before Stop or never.
     async fn start(
         &self,
         client: &RpcClient,
-        codex_thread: &str,
-    ) -> Option<Result<Value, RpcError>> {
+        opened: &OpenThread,
+    ) -> Option<Result<String, String>> {
         let (method, params) = match &self.kind {
             TurnKind::Review(target) => {
-                ("review/start", actions::review_params(codex_thread, target))
+                ("review/start", actions::review_params(&opened.id, target))
             }
-            _ => ("turn/start", self.start_params(codex_thread).await),
+            _ => {
+                let text = crate::with_context(&self.text, opened.context.as_deref());
+                let input = codex_input(&text, &self.text).await;
+                ("turn/start", self.start_params(opened, input))
+            }
         };
+        self.request_turn(client, method, params).await
+    }
+
+    /// Carry the failed turn on from Codex's own history: no input, so the
+    /// prompt is not sent twice.
+    async fn continue_turn(
+        &self,
+        client: &RpcClient,
+        opened: &OpenThread,
+    ) -> Option<Result<String, String>> {
+        let params = self.start_params(opened, json!([]));
+        self.request_turn(client, "turn/start", params).await
+    }
+
+    async fn request_turn(
+        &self,
+        client: &RpcClient,
+        method: &str,
+        params: Value,
+    ) -> Option<Result<String, String>> {
         let queued = self.door.start(|| client.start_request(method, params))?;
-        Some(match queued {
+        let admitted = match queued {
             Ok(reply) => reply.wait(COMMAND_TIMEOUT).await,
             Err(error) => Err(error),
+        };
+        Some(match admitted {
+            Ok(reply) => reply["turn"]["id"]
+                .as_str()
+                .map(str::to_string)
+                .ok_or_else(|| "codex refused the turn (no turn id)".into()),
+            Err(RpcError::Closed) => Err(server::EXITED.into()),
+            Err(error) => Err(refused("codex refused the turn", &error)),
         })
     }
 
-    async fn start_params(&self, codex_thread: &str) -> Value {
-        let text = crate::with_context(&self.text, self.context.as_deref());
-        let mut params = json!({
-            "threadId": codex_thread,
-            "input": codex_input(&text, &self.text).await,
-        });
+    fn start_params(&self, opened: &OpenThread, input: Value) -> Value {
+        let mut params = json!({"threadId": opened.id, "input": input});
         if let Some(model) = &self.model {
             params["model"] = json!(model);
         }
@@ -982,29 +1200,70 @@ impl Turn {
         {
             params["effort"] = json!(effort);
         }
+        params["summary"] = json!(opened.defaults.summary);
+        if self.context.delegated && opened.defaults.fast {
+            params["serviceTierForTurn"] = json!("default");
+        }
         params
     }
 
     /// `initialize`, then resume the saved Codex thread or start one, in
-    /// the sandbox and approval policy above. Returns the Codex thread id.
+    /// the sandbox and approval policy above.
     async fn open(
         &self,
         client: &RpcClient,
         fold: &mut TurnFold,
         mcp: Option<&TurnMcpToken>,
-    ) -> Result<String, RpcError> {
-        let (id, model) = open_session(
+    ) -> Result<OpenThread, RpcError> {
+        let opened = open_session(
             client,
             &self.config,
-            &self.session,
-            &self.cwd,
-            self.model.as_deref(),
-            self.policy().await,
-            mcp,
+            &OpenAs {
+                session: &self.session,
+                cwd: &self.cwd,
+                model: self.model.as_deref(),
+                policy: self.policy().await,
+                mcp,
+                start_over: true,
+            },
         )
         .await?;
-        fold.model = model;
-        Ok(id)
+        fold.model = opened.model;
+        // A thread that had one before and starts over: Codex lost it, or
+        // could no longer send it to the model.
+        let recap = if opened.fresh {
+            self.recap().await
+        } else {
+            None
+        };
+        let context = match recap {
+            Some(recap) => crate::join_notes([
+                self.context.if_fresh.clone(),
+                Some(recap),
+                self.context.notes.clone(),
+            ]),
+            None => self.context.notes.clone(),
+        };
+        Ok(OpenThread {
+            id: opened.id,
+            context,
+            defaults: defaults::Defaults::read(client, &self.cwd).await,
+        })
+    }
+
+    /// The conversation so far, for a Codex thread that knows none of it.
+    async fn recap(&self) -> Option<String> {
+        let transcript = self.config.transcript(&self.session);
+        // Nothing said yet, or no plain file (a stuck one never answers).
+        let said = tokio::fs::metadata(&transcript).await;
+        if !said.is_ok_and(|file| file.is_file() && file.len() > 0) {
+            return None;
+        }
+        let mut history = journal::read(&transcript, crate::antigravity::RECAP_MESSAGES)
+            .await
+            .unwrap_or_default(); // silent-ok: a missing recap only costs the agent context
+        history.retain(|m| !m.hidden && !m.text.trim().is_empty());
+        (!history.is_empty()).then(|| crate::antigravity::recap_text(&history))
     }
 
     /// Server requests: approvals go through the shared seam; everything a
@@ -1031,6 +1290,11 @@ impl Turn {
                     .and_then(Value::as_str)
                     .map(str::to_string),
                 Reply::V2,
+            )),
+            "item/permissions/requestApproval" => Some((
+                "more access".to_string(),
+                asks::access_subject(&params["permissions"]),
+                Reply::Permissions,
             )),
             "item/fileChange/requestApproval" => Some((
                 "apply_patch".to_string(),
@@ -1094,6 +1358,14 @@ impl Turn {
             .or_else(|| params.get("callId"))
             .and_then(Value::as_str)
             .map(str::to_string);
+        // Codex's ask names only the item: the files and what changes in
+        // them came with its start (T3 Code #18248).
+        let input = call_id
+            .as_ref()
+            .filter(|_| request.tool == "apply_patch")
+            .and_then(|id| self.file_changes.lock().ok()?.get(id).cloned())
+            .and_then(|changes| live::change_input(&changes));
+        let access = params.get("permissions").cloned();
         let claim = permissions::claim(self.bridge.as_deref(), &self.thread_id, &self.run_id)
             .with_call_id(call_id);
         tokio::spawn(asks::decide_and_reply(asks::Approval {
@@ -1101,6 +1373,8 @@ impl Turn {
             id,
             request,
             reply,
+            input,
+            access,
             route_call: None,
             claim,
             bridge: self.bridge.clone(),
@@ -1111,41 +1385,65 @@ impl Turn {
     }
 }
 
-/// `initialize`, then resume `session`'s saved Codex thread or start one
-/// in the given `(approval policy, sandbox)`. Returns the Codex thread id
-/// and the model Codex picked.
+/// How a session's Codex thread is opened.
+struct OpenAs<'a> {
+    session: &'a str,
+    cwd: &'a Path,
+    model: Option<&'a str>,
+    /// `(approval policy, sandbox)`.
+    policy: (&'static str, &'static str),
+    mcp: Option<&'a TurnMcpToken>,
+    /// Start a new thread when Codex no longer has the saved one.
+    start_over: bool,
+}
+
+struct Opened {
+    id: String,
+    /// The model Codex picked.
+    model: Option<String>,
+    /// A thread that knows nothing yet.
+    fresh: bool,
+}
+
+/// `initialize`, then resume the session's saved Codex thread or start one.
 async fn open_session(
     client: &RpcClient,
     config: &CodexConfig,
-    session: &str,
-    cwd: &Path,
-    model: Option<&str>,
-    (approval, sandbox): (&str, &str),
-    mcp: Option<&TurnMcpToken>,
-) -> Result<(String, Option<String>), RpcError> {
+    open: &OpenAs<'_>,
+) -> Result<Opened, RpcError> {
     handshake(client).await?;
-    let cwd = session::canonical(cwd);
-    let file = config.thread_file(session);
-    let saved = saved_thread(config, session).await;
+    let (approval, sandbox) = open.policy;
     let mut params = json!({
-        "cwd": cwd,
+        "cwd": session::canonical(open.cwd),
         "approvalPolicy": approval,
         "sandbox": sandbox,
     });
-    if let Some(model) = model {
+    if let Some(model) = open.model {
         params["model"] = json!(model);
     }
-    if let Some(mcp) = mcp {
+    if let Some(mcp) = open.mcp {
         params["config"] = mcp.codex_config();
     }
-    let result = match &saved {
-        Some(id) => {
-            params["threadId"] = json!(id);
-            params["excludeTurns"] = json!(true);
-            client
-                .request("thread/resume", params, COMMAND_TIMEOUT)
-                .await?
+    let mut resumed = None;
+    if let Some(id) = saved_thread(config, open.session).await {
+        let mut params = params.clone();
+        params["threadId"] = json!(id);
+        params["excludeTurns"] = json!(true);
+        match client
+            .request("thread/resume", params, COMMAND_TIMEOUT)
+            .await
+        {
+            Ok(result) => resumed = Some(result),
+            Err(error) if open.start_over && error.message().contains("no rollout found") => {
+                tracing::debug!("codex: the saved thread is gone; starting over");
+                retire_thread(config, open.session).await;
+            }
+            Err(error) => return Err(error),
         }
+    }
+    let fresh = resumed.is_none();
+    let result = match resumed {
+        Some(result) => result,
         None => {
             params["serviceName"] = json!("ironclaw");
             client
@@ -1161,21 +1459,56 @@ async fn open_session(
             code: 0,
             message: "codex returned no thread id".into(),
         })?;
-    if saved.as_deref() != Some(id.as_str()) {
-        if let Some(dir) = file.parent()
-            && let Err(error) = tokio::fs::create_dir_all(dir).await
-        {
-            tracing::debug!(error = %error.kind(), "codex: thread dir not created");
-        }
-        if let Err(error) = tokio::fs::write(&file, &id).await {
-            tracing::debug!(error = %error.kind(), "codex: thread id not saved");
-        }
+    if saved_thread(config, open.session).await.as_deref() != Some(id.as_str()) {
+        save_thread(config, open.session, &id).await;
     }
     let model = result
         .get("model")
         .and_then(Value::as_str)
         .map(str::to_string);
-    Ok((id, model))
+    Ok(Opened { id, model, fresh })
+}
+
+async fn save_thread(config: &CodexConfig, session: &str, id: &str) {
+    let file = config.thread_file(session);
+    if let Some(dir) = file.parent()
+        && let Err(error) = tokio::fs::create_dir_all(dir).await
+    {
+        tracing::debug!(error = %error.kind(), "codex: thread dir not created");
+    }
+    if let Err(error) = tokio::fs::write(&file, id).await {
+        tracing::debug!(error = %error.kind(), "codex: thread id not saved");
+    }
+}
+
+/// Stop resuming a Codex thread that is gone or that the model no longer
+/// takes. The pointer is kept beside (`<session>.retired-<ms>`), never
+/// deleted; the next turn starts a new thread with a recap.
+async fn retire_thread(config: &CodexConfig, session: &str) {
+    let file = config.thread_file(session);
+    let retired = file.with_extension(format!("retired-{}", now_ms()));
+    if let Err(error) = tokio::fs::rename(&file, &retired).await {
+        tracing::debug!(error = %error.kind(), "codex: saved thread not retired");
+    }
+}
+
+/// The next steer: one that came early, else the next at the door.
+async fn next_steer(
+    early: &mut Option<SteerRequest>,
+    steers: &mut mpsc::UnboundedReceiver<SteerRequest>,
+) -> Option<SteerRequest> {
+    match early.take() {
+        Some(request) => Some(request),
+        None => steers.recv().await,
+    }
+}
+
+/// `what`, with Codex's own words when it gave any.
+fn refused(what: &str, error: &RpcError) -> String {
+    match crate::approval_reason::bounded(error.message()) {
+        Some(said) => format!("{what}: {said}"),
+        None => format!("{what} ({})", error.label()),
+    }
 }
 
 /// The Codex thread id saved for `session`; `None` before its first turn.
@@ -1237,10 +1570,12 @@ async fn deliver_later(
 
 fn open_failed(error: &RpcError) -> TurnOutcome {
     let lower = error.message().to_ascii_lowercase();
-    let message = if lower.contains("auth") || lower.contains("login") {
-        "codex: sign-in required (run `codex login`)".to_string()
+    let message = if *error == RpcError::Closed {
+        server::EXITED.to_string()
+    } else if lower.contains("auth") || lower.contains("login") {
+        failure::SIGN_IN_REQUIRED.to_string()
     } else {
-        format!("codex thread could not open ({})", error.label())
+        refused("codex thread could not open", error)
     };
     TurnOutcome::ended(TurnEndStatus::Failed, Some(message))
 }
@@ -1339,7 +1674,17 @@ impl TurnRuntime for CodexRuntime {
         let turn = crate::context_meter::Notes::default()
             .instructions(listed.requested)
             .then(crate::input_notes(&input));
-        let context = crate::prompt_context(session.as_ref(), &turn, &input);
+        let context = TurnContext {
+            notes: crate::prompt_context(session.as_ref(), &turn, &input),
+            if_fresh: match session {
+                Some(_) => None,
+                None => crate::session_context(listed.profile.as_ref()).text(),
+            },
+            delegated: matches!(
+                input.origin,
+                TurnOrigin::DelegatedBrief | TurnOrigin::AgentSend
+            ),
+        };
         // Recorded once Codex took the prompt: a failed launch keeps the
         // thread's earlier record.
         let delivery = self
@@ -1361,7 +1706,7 @@ impl TurnRuntime for CodexRuntime {
             .spawn_turn(
                 &thread,
                 &input.text,
-                context.as_deref(),
+                context,
                 input.effort.as_deref(),
                 TurnKind::Prompt(Some(delivery)),
                 claim,
@@ -1442,7 +1787,7 @@ impl TurnRuntime for CodexRuntime {
         };
         let effort = self.efforts.of(&thread.thread_id);
         let (effort, kind) = (effort.as_deref(), TurnKind::Prompt(None));
-        self.spawn_turn(thread, text, None, effort, kind, claim)
+        self.spawn_turn(thread, text, TurnContext::default(), effort, kind, claim)
             .await?;
         Ok(SteerOutcome::Restarted)
     }
@@ -1502,7 +1847,14 @@ impl TurnRuntime for CodexRuntime {
                 }
                 let label = actions::review_label(&target);
                 let run_id = self
-                    .spawn_turn(thread, &label, None, None, TurnKind::Review(target), claim)
+                    .spawn_turn(
+                        thread,
+                        &label,
+                        TurnContext::default(),
+                        None,
+                        TurnKind::Review(target),
+                        claim,
+                    )
                     .await?;
                 Ok(ThreadActionOutcome::Started {
                     run_id: Some(run_id),

@@ -2,6 +2,7 @@
 //! transcript entry and telemetry. Pure: the process side feeds them in.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::time::{Duration, Instant};
 
 use ironclaw_orchestrator::model::now_ms;
 use ironclaw_orchestrator::runtime::{
@@ -10,6 +11,7 @@ use ironclaw_orchestrator::runtime::{
 use ironclaw_orchestrator::telemetry::TurnTelemetry;
 use serde_json::Value;
 
+use super::failure::{self, Class};
 use crate::journal;
 
 /// Items that carry conversation, not tool work.
@@ -47,6 +49,11 @@ pub(crate) struct TurnFold {
     completed: Option<Value>,
     /// Last `error` notification that will not be retried.
     error: Option<Value>,
+    /// Codex says it tries again, since when, and the error it hit; over
+    /// once the model says or does something.
+    retrying: Option<(Instant, Value)>,
+    /// Pictures Codex made, where it saved them.
+    images: Vec<String>,
     /// A review turn's findings (`exitedReviewMode`); they are its answer.
     review: Option<String>,
     /// Agent messages Codex reported complete.
@@ -74,6 +81,9 @@ impl TurnFold {
 
     /// One server notification. Returns `true` once the turn has completed.
     pub(crate) fn push(&mut self, method: &str, params: &Value) -> bool {
+        if method.starts_with("item/") && self.owns(params) {
+            self.retrying = None;
+        }
         match method {
             "item/agentMessage/delta" if self.owns(params) => {
                 let id = params
@@ -130,8 +140,12 @@ impl TurnFold {
                 }
             }
             "error" if self.owns(params) => {
+                let error = params.get("error").cloned();
                 if params.get("willRetry").and_then(Value::as_bool) != Some(true) {
-                    self.error = params.get("error").cloned();
+                    self.error = error;
+                } else {
+                    let since = self.retrying.take().map_or_else(Instant::now, |(at, _)| at);
+                    self.retrying = Some((since, error.unwrap_or_default())); // silent-ok: an error without a body still counts as a retry
                 }
             }
             "turn/completed" => {
@@ -140,6 +154,7 @@ impl TurnFold {
                     || turn.get("id").and_then(Value::as_str) == self.turn_id.as_deref()
                 {
                     self.completed = Some(turn.clone());
+                    self.attach_images();
                     return true;
                 }
             }
@@ -167,6 +182,11 @@ impl TurnFold {
         if HIDDEN_ITEMS.contains(&kind) || !self.tool_items.insert(id.to_string()) {
             return;
         }
+        if kind == "imageGeneration"
+            && let Some(path) = item.get("savedPath").and_then(Value::as_str)
+        {
+            self.images.push(path.to_string());
+        }
         let label = match kind {
             "commandExecution" => "shell".to_string(),
             "fileChange" => "apply_patch".to_string(),
@@ -176,12 +196,39 @@ impl TurnFold {
                 .unwrap_or("mcp")
                 .to_string(),
             "webSearch" => "web_search".to_string(),
+            "imageGeneration" => "image_generation".to_string(),
             other => other.to_string(),
         };
         let step = self.next_step();
         let at = self.seen_at(id);
         self.tools
             .push((step, journal::tool_call(&label, item), at));
+    }
+
+    /// A picture the answer does not name is linked under it: Codex saves it
+    /// in a folder of its own, where nobody would look (T3 Code #19066).
+    fn attach_images(&mut self) {
+        let missing: Vec<String> = std::mem::take(&mut self.images)
+            .into_iter()
+            .filter(|path| {
+                let link = path.replace(' ', "%20");
+                let named = |text: &str| text.contains(path.as_str()) || text.contains(&link);
+                !self.messages.values().any(|(_, text)| named(text))
+            })
+            .map(|path| format!("[Generated image]({})", path.replace(' ', "%20")))
+            .collect();
+        if missing.is_empty() {
+            return;
+        }
+        let links = missing.join("\n\n");
+        let last = self.messages.values_mut().max_by_key(|(order, _)| *order);
+        match last {
+            Some((_, text)) if !text.trim().is_empty() => {
+                text.push_str("\n\n");
+                text.push_str(&links);
+            }
+            _ => self.message("generated-images").1 = links,
+        }
     }
 
     fn next_step(&mut self) -> usize {
@@ -300,17 +347,69 @@ impl TurnFold {
         Some(t)
     }
 
-    /// When the plan limit resets, from the latest rate-limit snapshot
-    /// (unix ms): the later of the windows that are full.
-    fn resets_at(&self) -> Option<i64> {
-        let reading = self.limit_reading.as_ref()?;
+    /// The plan's windows that are used up and have not reset yet: when each
+    /// does (unix ms; `None` when Codex does not say).
+    fn full_windows(&self) -> Vec<Option<i64>> {
+        let reading = self.limit_reading.as_ref();
         ["primary", "secondary"]
             .iter()
-            .filter_map(|w| reading.get(*w))
+            .filter_map(|w| reading?.get(*w))
             .filter(|w| w.get("usedPercent").and_then(Value::as_f64).unwrap_or(0.) >= 100.)
-            .filter_map(|w| w.get("resetsAt").and_then(Value::as_i64))
-            .max()
-            .map(|s| s * 1000)
+            .map(|w| w.get("resetsAt").and_then(Value::as_i64).map(|s| s * 1000))
+            .filter(|at| at.is_none_or(|at| at > now_ms()))
+            .collect()
+    }
+
+    /// When the plan limit resets: once every full window has. `None` while
+    /// one of them does not say when.
+    fn resets_at(&self) -> Option<i64> {
+        let full: Option<Vec<i64>> = self.full_windows().into_iter().collect();
+        full?.into_iter().max()
+    }
+
+    /// Why the turn failed, if it did.
+    fn failed_with(&self) -> Option<&Value> {
+        let turn = self.completed.as_ref()?;
+        if turn.get("status").and_then(Value::as_str) != Some("failed") {
+            return None;
+        }
+        turn.get("error")
+            .filter(|e| !e.is_null())
+            .or(self.error.as_ref())
+    }
+
+    /// How the turn failed, if it did.
+    pub(crate) fn failure(&self) -> Option<Class> {
+        self.failed_with().map(failure::class)
+    }
+
+    /// The turn failed on a limit whose reset Codex has not told: a first
+    /// request can be refused before any reading was sent.
+    pub(crate) fn wants_limit_reading(&self) -> bool {
+        matches!(self.failure(), Some(Class::UsageLimit | Class::RateLimited))
+            && self.resets_at().is_none()
+    }
+
+    /// Codex has said for `budget` that it tries again, and the model never
+    /// answered: the turn ends failed with the error it hit.
+    pub(crate) fn give_up_retrying(&mut self, budget: Duration) -> bool {
+        let Some((_, error)) = self
+            .retrying
+            .take_if(|(since, _)| since.elapsed() >= budget)
+        else {
+            return false;
+        };
+        self.completed = Some(serde_json::json!({"status": "failed", "error": error}));
+        true
+    }
+
+    /// The failed turn is carried on as Codex's turn `turn_id`; what was
+    /// said, run and spent so far stays.
+    pub(crate) fn carry_on(&mut self, turn_id: String) {
+        self.turn_id = Some(turn_id);
+        self.completed = None;
+        self.error = None;
+        self.retrying = None;
     }
 
     pub(crate) fn outcome(&self, cancelled: bool) -> TurnOutcome {
@@ -319,10 +418,7 @@ impl TurnFold {
             if cancelled {
                 return TurnOutcome::ended(TurnEndStatus::Cancelled, None);
             }
-            return TurnOutcome::ended(
-                TurnEndStatus::Failed,
-                Some("codex app-server exited before the turn completed".into()),
-            );
+            return TurnOutcome::ended(TurnEndStatus::Failed, Some(super::server::EXITED.into()));
         };
         match turn.get("status").and_then(Value::as_str) {
             Some("completed") => TurnOutcome {
@@ -334,28 +430,14 @@ impl TurnFold {
                 ..TurnOutcome::ended(TurnEndStatus::Cancelled, None)
             },
             _ => {
-                let error = turn
-                    .get("error")
-                    .filter(|e| !e.is_null())
-                    .or(self.error.as_ref());
-                let info = error.map(|e| &e["codexErrorInfo"]);
-                let code = info
-                    .and_then(|i| {
-                        i.as_str()
-                            .map(str::to_string)
-                            .or_else(|| i.as_object()?.keys().next().cloned())
-                    })
-                    .unwrap_or_else(|| "unknown".into());
-                let limited = code == "usageLimitExceeded";
-                // Raw failure text can carry paths or provider bodies; keep classes.
-                let message = match code.as_str() {
-                    "usageLimitExceeded" => {
-                        "usage_limit: the ChatGPT plan limit for Codex is reached".to_string()
-                    }
-                    "unauthorized" => "codex: sign-in required (run `codex login`)".to_string(),
-                    "contextWindowExceeded" => "codex: the context window is full".to_string(),
-                    other => format!("codex turn failed ({other})"),
+                let error = self.failed_with();
+                let window_full = !self.full_windows().is_empty();
+                let limited = match error.map(failure::class) {
+                    Some(Class::UsageLimit) => true,
+                    Some(Class::RateLimited) => window_full,
+                    _ => false,
                 };
+                let message = failure::words(error, window_full);
                 TurnOutcome {
                     usage,
                     usage_limit_resets_at: if limited { self.resets_at() } else { None },

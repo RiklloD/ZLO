@@ -8,7 +8,7 @@
 //! Plan items (`turn/plan/updated`, `item/plan/delta`) are not handled here.
 
 use ironclaw_host_api::ids::ThreadId;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::bridge::CliBridge;
 
@@ -192,9 +192,21 @@ fn tool_row(item: &Value) -> Option<LiveStep> {
             None,
         ),
         "dynamicToolCall" => (s(item, "tool").unwrap_or("tool").to_string(), None),
+        // The query comes with the finished search, a page only as `action`.
         "webSearch" => (
             "web_search".to_string(),
-            s(item, "query").map(str::to_string),
+            s(item, "query")
+                .filter(|q| !q.trim().is_empty())
+                .or_else(|| s(&item["action"], "url"))
+                .map(str::to_string),
+        ),
+        "imageGeneration" => (
+            "image_generation".to_string(),
+            s(item, "revisedPrompt").map(str::to_string),
+        ),
+        "imageView" => (
+            "view_image".to_string(),
+            s(item, "path").map(str::to_string),
         ),
         _ => return None,
     };
@@ -221,27 +233,114 @@ fn preview_diff(changes: &Value) -> String {
         let (Some(path), Some(diff)) = (s(change, "path"), s(change, "diff")) else {
             continue;
         };
-        if diff.trim().is_empty() {
-            continue;
+        let kind = change["kind"]["type"].as_str().unwrap_or("update");
+        let moved = s(&change["kind"], "move_path").filter(|to| *to != path);
+        if diff.starts_with("diff --git") {
+            out.push_str(diff);
+        } else if kind == "update" {
+            if diff.trim().is_empty() && moved.is_none() {
+                continue;
+            }
+            let new = moved.unwrap_or(path);
+            out.push_str(&format!("diff --git a/{path} b/{new}\n"));
+            if moved.is_some() {
+                out.push_str(&format!("rename from {path}\nrename to {new}\n"));
+            }
+            if !diff.starts_with("--- ") && !diff.trim().is_empty() {
+                out.push_str(&format!("--- a/{path}\n+++ b/{new}\n"));
+            }
+            out.push_str(diff);
+        } else {
+            out.push_str(&whole_file_diff(path, diff, kind == "add"));
         }
-        let headed = diff.starts_with("diff --git") || diff.starts_with("--- ");
-        if !headed {
-            let kind = change["kind"]["type"].as_str().unwrap_or("update");
-            let (old, new) = match kind {
-                "add" => ("/dev/null".to_string(), format!("b/{path}")),
-                "delete" => (format!("a/{path}"), "/dev/null".to_string()),
-                _ => (format!("a/{path}"), format!("b/{path}")),
-            };
-            out.push_str(&format!(
-                "diff --git a/{path} b/{path}\n--- {old}\n+++ {new}\n"
-            ));
-        }
-        out.push_str(diff);
-        if !diff.ends_with('\n') {
+        if !out.ends_with('\n') {
             out.push('\n');
         }
     }
     out
+}
+
+/// The diff of a file that comes or goes whole: Codex sends its contents,
+/// not a hunk.
+fn whole_file_diff(path: &str, contents: &str, added: bool) -> String {
+    let (mode, sign) = if added {
+        ("new", '+')
+    } else {
+        ("deleted", '-')
+    };
+    let mut out = format!("diff --git a/{path} b/{path}\n{mode} file mode 100644\n");
+    if contents.is_empty() {
+        return out;
+    }
+    let count = contents.lines().count();
+    out.push_str(&if added {
+        format!("--- /dev/null\n+++ b/{path}\n@@ -0,0 +1,{count} @@\n")
+    } else {
+        format!("--- a/{path}\n+++ /dev/null\n@@ -1,{count} +0,0 @@\n")
+    });
+    for line in contents.lines() {
+        out.push(sign);
+        out.push_str(line);
+        out.push('\n');
+    }
+    out
+}
+
+/// What the person is shown of a file change they have to allow, as the
+/// bridge reads one: the file and what it loses and gains; of several files,
+/// or a move, the names. `None`: Codex named no file.
+pub(super) fn change_input(changes: &Value) -> Option<Value> {
+    let changes: Vec<&Value> = changes.as_array()?.iter().collect();
+    let name = |change: &Value| {
+        let path = s(change, "path")?;
+        Some(match s(&change["kind"], "move_path") {
+            Some(to) if to != path => format!("{path} \u{2192} {to}"),
+            _ => path.to_string(),
+        })
+    };
+    if let [one] = changes.as_slice()
+        && s(&one["kind"], "move_path").is_none()
+    {
+        let (path, diff) = (s(one, "path")?, s(one, "diff").unwrap_or_default());
+        return Some(match one["kind"]["type"].as_str() {
+            Some("add") => json!({"file_path": path, "content": diff}),
+            Some("delete") => json!({"file_path": path, "old_string": diff, "new_string": ""}),
+            _ => json!({"file_path": path, "edits": hunks(diff)}),
+        });
+    }
+    let names: Vec<String> = changes.into_iter().filter_map(name).collect();
+    (!names.is_empty()).then(|| Value::String(names.join("\n")))
+}
+
+/// Each hunk of a unified diff as the text it replaces and the text it puts
+/// there.
+fn hunks(diff: &str) -> Vec<Value> {
+    let mut hunks: Vec<(String, String)> = Vec::new();
+    for line in diff.lines() {
+        if line.starts_with("@@") {
+            hunks.push(Default::default());
+            continue;
+        }
+        // Before the first hunk there are only file headers.
+        let Some((old, new)) = hunks.last_mut() else {
+            continue;
+        };
+        let mut chars = line.chars();
+        let sign = chars.next();
+        let text = chars.as_str();
+        if sign != Some('+') && sign != Some('\\') {
+            old.push_str(text);
+            old.push('\n');
+        }
+        if sign != Some('-') && sign != Some('\\') {
+            new.push_str(text);
+            new.push('\n');
+        }
+    }
+    hunks
+        .into_iter()
+        .map(|(old, new)| json!({"old_string": old, "new_string": new}))
+        .collect()
 }
 
 /// Hand the steps to the bridge (`None`: nobody watches live turns).
@@ -285,7 +384,6 @@ pub(crate) fn apply(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     fn fold() -> LiveFold {
         LiveFold::for_turn(Some("t1".into()))
@@ -430,6 +528,24 @@ mod tests {
                 &json!({"turnId": "t1", "itemId": "p2", "changes": changes})
             )
             .is_empty()
+        );
+    }
+
+    /// Codex sends a new or deleted file as its bare contents, and a move
+    /// only as `move_path` (T3 Code #57812, #57813).
+    #[test]
+    fn whole_files_and_moves_make_a_real_diff() {
+        let diff = preview_diff(&json!([
+            {"path": "new.txt", "kind": {"type": "add"}, "diff": "hi\nyou\n"},
+            {"path": "old.txt", "kind": {"type": "delete"}, "diff": "bye\n"},
+            {"path": "a.rs", "kind": {"type": "update", "move_path": "b.rs"}, "diff": ""}]));
+        assert_eq!(
+            diff,
+            "diff --git a/new.txt b/new.txt\nnew file mode 100644\n--- /dev/null\n\
+             +++ b/new.txt\n@@ -0,0 +1,2 @@\n+hi\n+you\n\
+             diff --git a/old.txt b/old.txt\ndeleted file mode 100644\n--- a/old.txt\n\
+             +++ /dev/null\n@@ -1,1 +0,0 @@\n-bye\n\
+             diff --git a/a.rs b/b.rs\nrename from a.rs\nrename to b.rs\n"
         );
     }
 

@@ -65,6 +65,7 @@ while IFS= read -r line; do
   case "$line" in
     *'"method":"initialize"'*) reply "$id" '{"userAgent":"codex"}' ;;
     *'"method":"initialized"'*) ;;
+    *'"method":"config/read"'*) reply "$id" '{"config":{}}' ;;
     *'"method":"thread/resume"'*) reply "$id" '{"thread":{"id":"__THREAD__"},"model":"gpt-b"}' ;;
     *'"method":"thread/start"'*) reply "$id" '{"thread":{"id":"fresh"},"model":"gpt-b"}' ;;
     *'"method":"turn/start"'*)

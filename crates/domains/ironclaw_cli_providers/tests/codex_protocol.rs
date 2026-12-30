@@ -66,6 +66,7 @@ while IFS= read -r line; do
   case "$line" in
     *'"method":"initialize"'*) reply "$id" '{"userAgent":"codex/0.166.0"}' ;;
     *'"method":"initialized"'*) ;;
+    *'"method":"config/read"'*) reply "$id" '{"config":{}}' ;;
     *'"method":"thread/start"'*|*'"method":"thread/resume"'*) reply "$id" '{"thread":{"id":"cx-1"},"model":"gpt-5.5"}' ;;
     *'"method":"turn/start"'*)
       reply "$id" '{"turn":{"id":"tu-1","status":"inProgress"}}'
@@ -519,6 +520,7 @@ while IFS= read -r line; do
   case "$line" in
     *'"method":"initialize"'*) reply "$id" '{"userAgent":"codex/0.172.0"}' ;;
     *'"method":"initialized"'*) ;;
+    *'"method":"config/read"'*) reply "$id" '{"config":{}}' ;;
     *'"method":"thread/start"'*|*'"method":"thread/resume"'*) reply "$id" '{"thread":{"id":"cx-1"},"model":"gpt-5.5"}' ;;
     *'"method":"turn/start"'*)
       reply "$id" '{"turn":{"id":"tu-1","status":"inProgress"}}'
@@ -635,6 +637,7 @@ while IFS= read -r line; do
   case "$line" in
     *'"method":"initialize"'*) reply "$id" '{"userAgent":"codex/0.172.0"}' ;;
     *'"method":"initialized"'*) ;;
+    *'"method":"config/read"'*) reply "$id" '{"config":{}}' ;;
     *'"method":"thread/start"'*|*'"method":"thread/resume"'*) reply "$id" '{"thread":{"id":"cx-1"},"model":"gpt-5.5"}' ;;
     *'"method":"turn/start"'*)
       reply "$id" '{"turn":{"id":"tu-1","status":"inProgress"}}'
@@ -834,6 +837,7 @@ while IFS= read -r line; do
   case "$line" in
     *'"method":"initialize"'*) reply "$id" '{"userAgent":"codex/0.172.0"}' ;;
     *'"method":"initialized"'*) ;;
+    *'"method":"config/read"'*) reply "$id" '{"config":{}}' ;;
     *'"method":"thread/start"'*|*'"method":"thread/resume"'*)
       URL=$(printf '%s' "$line" | sed -n 's/.*"url":"\([^"]*\)".*/\1/p')
       AUTH=$(printf '%s' "$line" | sed -n 's/.*"Authorization":"\([^"]*\)".*/\1/p')
