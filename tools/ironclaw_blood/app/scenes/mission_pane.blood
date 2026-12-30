@@ -521,6 +521,13 @@ fn round_end(mut s: zlo.State) {
 /// The conversation of the finished project, over the garden.
 fn full(mut s: zlo.State) { result(mut s); zlo.mission.sheet.widen(mut s, "thesis-ch3") }
 
+/// The same conversation, on a linked computer.
+fn full_there(mut s: zlo.State) {
+    full(mut s)
+    s.computers.peers.push(zlo.computers.peers.Peer { key: "fedora", label: "Fedora", conn: .Ready })
+    if zlo.chat.find(s, "thesis-ch3") is .Some(i) { s.chat.talks[i].on = "fedora" }
+}
+
 /// Fills `s` with scene `name`; false when it is not one of these. `-light` is the same by day.
 pub fn set(mut s: zlo.State, name: str) -> bool {
     let light = name.ends_with("-light") || name.starts_with("mission-light-")
@@ -544,6 +551,7 @@ pub fn set(mut s: zlo.State, name: str) -> bool {
         "mission-sheet-picture" => picture(mut s)
         "mission-work" => { result(mut s); zlo.mission.sheet.on(mut s, .Work) }
         "mission-full" => full(mut s)
+        "mission-full-there" => full_there(mut s)
         "mission-research-sheet" => { zlo.scenes.mission.focused_on(mut s, "research"); sheet_on(mut s, .Task("res-backtest"), [asked("Backtest the forecast over the last 12 months and report the error per month.")]) }
         "mission-look" => {
             picture(mut s)

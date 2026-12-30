@@ -210,7 +210,7 @@ priv fn cloud(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, name: str, help: 
 priv fn places(s: zlo.State, thread: str) -> Vec<(zlo.kit.Item, Option<zlo.Msg>)> {
     let out: Vec<(zlo.kit.Item, Option<zlo.Msg>)> = [
         (zlo.kit.Item.header("Run on"), .None)
-        (zlo.kit.Item { checked: true, ..zlo.kit.Item.new(zlo.computers.peers.label_of(s, zlo.computers.moving.holder(s, thread)), zlo.kit.glyphs.MONITOR) }, .None)
+        (zlo.kit.Item { checked: true, ..zlo.kit.Item.new(zlo.computers.moving.holder_name(s, thread), zlo.kit.glyphs.MONITOR) }, .None)
     ]
     for (line, does) in move zlo.computers.moving.menu(s, zlo.computers.moving.holder(s, thread), thread) { out.push((move line, .Some(move does))) }
     out.push((zlo.kit.Item.new("Manage computers…"), .Some(.Frame(.Show { page: .Computers }))))
