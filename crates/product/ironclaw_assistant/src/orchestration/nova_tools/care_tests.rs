@@ -150,6 +150,30 @@ async fn a_project_the_person_starts_is_seen_through_by_nova() {
     assert_eq!(here.care(FLATS).await, Some(CareState::Looking));
 }
 
+/// Claude, Codex and the like have a session before the first word: such a
+/// project is Nova's as any other, until the person takes it back.
+#[tokio::test]
+async fn a_project_on_an_agent_program_is_novas_from_the_first_word() {
+    let here = house().await;
+    here.profile("lab", "Lab", |_| {}).await;
+    here.project(FLATS, "lab", "Fix the parser").await;
+    let store = here.engine.store();
+    let runtime = store.thread(&tid(FLATS)).await.unwrap().unwrap().runtime_id;
+    store
+        .set_thread_runtime(&tid(FLATS), &runtime, None, None, Some("session-1"))
+        .await
+        .unwrap();
+    here.writes(FLATS, "Fix the parser").await;
+    assert_eq!(here.care(FLATS).await, Some(CareState::Looking));
+    let nova = here.at(FLATS).await.nova.unwrap();
+    assert_eq!(nova.state, NovaCareState::Looking, "what the button reads");
+
+    here.mark(FLATS, InboxAction::TakeFromNova).await;
+    here.writes(FLATS, "I do it myself").await;
+    assert_eq!(here.care(FLATS).await, Some(CareState::TakenBack));
+    assert!(here.at(FLATS).await.nova.is_none());
+}
+
 /// What it asks is hers to answer and no decision of the person's; a
 /// permission stays theirs.
 #[tokio::test]

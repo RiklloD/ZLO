@@ -141,10 +141,12 @@ async fn try_person_wrote(engine: &Engine, scope: &ThreadScope, id: &ThreadId) -
     if store.care(id).await?.is_some() {
         return store.care_again(id, now_ms()).await;
     }
-    // Only as it begins: what was there before stays whose it was.
+    // Only as it begins: what was there before stays whose it was. A session
+    // id says nothing of that: agent programs have theirs before any word.
     let begins = thread.last_user_at.is_none()
+        && thread.turn_started_at.is_none()
         && thread.turn_ended_at.is_none()
-        && thread.native_session_id.is_none();
+        && !store.has_arrived(id).await?;
     if !begins || engine.is_hosted(&thread)? || !may_look_after(engine, &thread).await? {
         return Ok(());
     }
