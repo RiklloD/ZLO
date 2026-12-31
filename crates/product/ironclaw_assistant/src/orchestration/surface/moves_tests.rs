@@ -52,21 +52,29 @@ async fn a_path_named_twice_is_stripped_everywhere() {
 #[tokio::test]
 async fn session_profile_folder_files_and_attached_folders_are_carried_and_secrets_skipped() {
     let dir = tempfile::tempdir().unwrap();
-    let home = dir.path();
+    // Keep a `.cache` ancestor above `home` so the test also pins that
+    // `SKIP_DIR_NAMES` is checked relative to `user_home`, not its parents.
+    let home = dir.path().join(".cache/home");
+    let home = home.as_path();
     let session_dir = home.join(".ironclaw/profiles/default/zurich-flats");
     tokio::fs::create_dir_all(session_dir.join("node_modules"))
+        .await
+        .unwrap();
+    tokio::fs::create_dir_all(session_dir.join(".cache"))
         .await
         .unwrap();
     let shortlist = session_dir.join("SHORTLIST.md");
     let sibling = session_dir.join("geocache.json");
     let secret = session_dir.join(".env");
     let ignored = session_dir.join("node_modules/pkg.js");
+    let cached = session_dir.join(".cache/cached.txt");
     tokio::fs::write(&shortlist, "# Shortlist").await.unwrap();
     tokio::fs::write(&sibling, "{}").await.unwrap();
     tokio::fs::write(&secret, "SECRET=1").await.unwrap();
     tokio::fs::write(&ignored, "module.exports = {}")
         .await
         .unwrap();
+    tokio::fs::write(&cached, "skip me").await.unwrap();
 
     let attached_dir = home.join("Desktop/docs");
     tokio::fs::create_dir_all(&attached_dir).await.unwrap();
@@ -109,8 +117,8 @@ async fn session_profile_folder_files_and_attached_folders_are_carried_and_secre
         !plan
             .files
             .iter()
-            .any(|f| f.name == ".env" || f.name == "pkg.js"),
-        "secrets and node_modules must never be carried: {:?}",
+            .any(|f| f.name == ".env" || f.name == "pkg.js" || f.name == "cached.txt"),
+        "secrets, node_modules, and in-home .cache must never be carried: {:?}",
         plan.files
     );
     // Only the unnamed sibling is walked: a row names the shortlist, the

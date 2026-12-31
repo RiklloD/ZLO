@@ -316,8 +316,10 @@ impl Budget {
 }
 
 /// Files that must never leave a machine (credentials, keys, databases,
-/// backend state).
-fn is_sensitive_or_excluded_file(path: &Path) -> bool {
+/// backend state). Excluded directory segments are checked relative to
+/// `user_home` when `path` sits inside it, so an ancestor above `user_home`
+/// (such as a temp root under `~/.cache`) does not block files inside home.
+fn is_sensitive_or_excluded_file(path: &Path, user_home: &Path) -> bool {
     let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
         return true;
     };
@@ -348,7 +350,8 @@ fn is_sensitive_or_excluded_file(path: &Path) -> bool {
     {
         return true;
     }
-    for component in path.components() {
+    let checked = path.strip_prefix(user_home).unwrap_or(path);
+    for component in checked.components() {
         if let Component::Normal(seg) = component
             && let Some(s) = seg.to_str()
             && SKIP_DIR_NAMES.contains(&s)
@@ -416,7 +419,7 @@ fn profile_session_subdir(path: &Path, user_home: &Path) -> Option<PathBuf> {
 /// Whether an explicitly referenced file path in the conversation is in a
 /// safe user/session location to carry across computers.
 fn is_carriable_session_path(path: &Path, user_home: &Path) -> bool {
-    if is_sensitive_or_excluded_file(path) {
+    if is_sensitive_or_excluded_file(path, user_home) {
         return false;
     }
     if home_mirror_rel(path, user_home).is_some() {
@@ -553,7 +556,7 @@ fn extract_mentioned_paths(text: &str, user_home: &Path) -> Vec<PathBuf> {
 /// Walk a directory deterministically (sorted, bounded depth, no symlinks,
 /// skipping excluded dirs and sensitive files) and return regular files with
 /// their sizes.
-async fn walk_dir_files(root: &Path, max_depth: usize) -> Vec<(PathBuf, u64)> {
+async fn walk_dir_files(root: &Path, user_home: &Path, max_depth: usize) -> Vec<(PathBuf, u64)> {
     let mut out = Vec::new();
     let mut stack = vec![(root.to_path_buf(), 0usize)];
     while let Some((dir, depth)) = stack.pop() {
@@ -581,7 +584,7 @@ async fn walk_dir_files(root: &Path, max_depth: usize) -> Vec<(PathBuf, u64)> {
                 {
                     stack.push((path, depth + 1));
                 }
-            } else if meta.is_file() && !is_sensitive_or_excluded_file(&path) {
+            } else if meta.is_file() && !is_sensitive_or_excluded_file(&path, user_home) {
                 out.push((path, meta.len()));
             }
         }
@@ -652,7 +655,9 @@ async fn carried_files(rows: &mut [Value], thread: &str, user_home: &Path) -> Ca
             continue;
         }
         let safe_folder = super::super::cli_attachments::safe_segment(&folder_name);
-        for (file_path, size) in walk_dir_files(&folder_path, FOLDER_WALK_MAX_DEPTH).await {
+        for (file_path, size) in
+            walk_dir_files(&folder_path, user_home, FOLDER_WALK_MAX_DEPTH).await
+        {
             let path_str = file_path.display().to_string();
             if seen_paths.contains(&path_str) {
                 continue;
@@ -714,7 +719,7 @@ async fn carried_files(rows: &mut [Value], thread: &str, user_home: &Path) -> Ca
         if !meta.is_dir() || meta.file_type().is_symlink() {
             continue;
         }
-        for (file_path, size) in walk_dir_files(&dir, FOLDER_WALK_MAX_DEPTH).await {
+        for (file_path, size) in walk_dir_files(&dir, user_home, FOLDER_WALK_MAX_DEPTH).await {
             let path_str = file_path.display().to_string();
             if seen_paths.contains(&path_str) {
                 continue;
