@@ -112,7 +112,9 @@ fi
 cd "$here"
 ./bootstrap.sh --install
 PATH="$HOME/.local/blood:$HOME/.local/blood-$(sed -n 's/^BLOOD_VERSION=//p' bootstrap.sh):$PATH"
-blood build zlo.main -o build/zlo
+# Four compiler jobs by default: uncapped parallelism on a many-core host can
+# exceed 12 GB, whereas four keeps `zlo.main` near 11 GB.
+BLOOD_JOBS=${BLOOD_JOBS:-4} blood build zlo.main -o build/zlo
 # What earlier versions left in the compiler's store: one build is 2 GB.
 blood cache prune --max-gb 5 >/dev/null || true
 
