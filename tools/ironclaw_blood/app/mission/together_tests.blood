@@ -184,3 +184,18 @@ test "a line of the many is pressed where it stands" {
         assert sheet(s) == "m2"
     }
 }
+
+/// The end of the way offers to put away what was read: the plate does it, as `E` does.
+test "what was read is put away by a press at the end" {
+    provide { std.sys.Random.Fixed } {
+        let s = garden()
+        s.window.w = 1440.0
+        s.window.h = 900.0
+        for _ in 0..4 { if zlo.mission.round.going(s) && s.mission.focus is .None { break }; on(mut s, " ") }
+        assert all_are(s, "read")
+        let w = zlo.hand.window(mut s)
+        defer w.close()
+        assert zlo.mission.driving.press(mut s, mut w, ["mc-round-end", "mc-round-away", "hit"])
+        assert !zlo.mission.round.going(s) && left(s) == 0
+    }
+}
