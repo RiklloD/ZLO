@@ -195,17 +195,19 @@ fn tally(map: zlo.client.mission.MissionMap, f: zlo.client.mission.MapProfile) -
     for p in f.projects {
         let state = zlo.mission.model.project_state(p)
         let fresh = state is .CompleteUnread
+        let busy: u64 = 0
         for x in p.tasks {
             match zlo.mission.model.task_state(x) {
                 .NeedsYou => needs += 1
-                .Working => t.working += 1
+                .Working => busy += 1
                 .NewResult => fresh = true
                 _ => {}
             }
         }
-        // A lead at work with tasks of its own is one thing at work, not two; and one that waits
-        // for a word still runs, but works on nothing.
-        if p.tasks.is_empty() && (p.working_since is .Some(_) || state is .Planning)
+        t.working += busy
+        // A lead at work while tasks of its own are too is no further thing at work, but one whose tasks
+        // are all over is; and one that waits for a word still runs, but works on nothing.
+        if busy == 0 && (p.working_since is .Some(_) || state is .Planning)
             && !map.attention.any({ a => a.profile_id == f.profile_id && !zlo.mission.model.is_broken(a) && a.thread_id == p.lead_thread_id }) { t.working += 1 }
         if fresh { t.news += 1 }
         if state is .Parked { t.idle += 1 }

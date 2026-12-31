@@ -658,7 +658,9 @@ impl Store {
                   WHERE k.parent_thread = t.thread_id AND r.awaiting IS NOT NULL \
                   AND k.{TASK_ACTIVE_SQL}) \
                  + (SELECT COUNT(*) FROM orch_cli_approvals q WHERE q.thread_id = t.thread_id \
-                  AND q.decision IS NULL AND q.tool_name = '{ASKED_BY}') \
+                  AND q.decision IS NULL AND q.tool_name = '{ASKED_BY}'), \
+               (SELECT a.created_at FROM orch_thread_arrivals a \
+                  WHERE a.thread_id = t.thread_id AND a.complete = 1) \
              FROM orch_threads t LEFT JOIN orch_telemetry tel ON tel.thread_id = t.thread_id \
              WHERE t.tenant_id = ?1 AND t.user_id = ?2"
         );
@@ -686,6 +688,9 @@ impl Store {
                 let parent = c.otext()?.map(ThreadId::new).transpose()?;
                 let awaiting_input = c.int()? > 0;
                 let awaiting_elsewhere = c.int()? > 0;
+                // One moved here ran its turns on the computer it came from:
+                // until it runs here, its landing is what is new about it.
+                let ended = ended.or(c.oint()?);
                 let last_activity_at = [Some(created), ended, last_user]
                     .into_iter()
                     .flatten()

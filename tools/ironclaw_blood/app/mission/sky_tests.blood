@@ -128,6 +128,20 @@ test "what waits for a word is not working too" {
     assert after.asks == 1 && after.working == 0
 }
 
+/// Two at work, and the planet said "1 working": one had been taken up again after its helpers were done.
+test "a lead at work counts when its tasks are over, and once while they run" {
+    let again = zlo.scenes.data.project("again", "Port the fixes", .Open, [zlo.scenes.data.task("a", "Codex", .Done), zlo.scenes.data.task("b", "Claude", .NewResult)])
+    again.working_since = .Some(1)
+    let alone = zlo.scenes.data.project("alone", "Map the gaps", .Open, [])
+    alone.working_since = .Some(1)
+    let map = of([zlo.scenes.data.profile("zlo", "ZLO", 0, [again, alone])])
+    assert placed(map).planets[0].tally.working == 2
+    map.profiles[0].projects[0].tasks[0].state = .Known(.Working)
+    assert placed(map).planets[0].tally.working == 2
+    map.profiles[0].projects[0].tasks[1].state = .Known(.Working)
+    assert placed(map).planets[0].tally.working == 3
+}
+
 test "only a stop the gateway lists is red" {
     let failed = zlo.scenes.data.task("helper", "Reply with the hostname", .Broken)
     let map = of([zlo.scenes.data.profile("ops", "Ops", 0, [zlo.scenes.data.project("ping", "Ping the server", .CompleteUnread, [failed.clone()])])])
