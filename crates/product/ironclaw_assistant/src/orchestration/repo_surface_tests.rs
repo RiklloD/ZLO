@@ -127,8 +127,14 @@ impl TurnRuntime for HomeRuntime {
     fn supports_work_dir(&self) -> bool {
         true
     }
-    async fn create_thread(&self, _: CreateThread) -> Result<CreatedThread, RuntimeError> {
-        Err(RuntimeError::Unsupported("create"))
+    /// A thread moved here from another computer lands as this one.
+    async fn create_thread(&self, asked: CreateThread) -> Result<CreatedThread, RuntimeError> {
+        Ok(CreatedThread {
+            thread_id: ThreadId::new("landed").unwrap(),
+            native_session_id: None,
+            provider: asked.provider,
+            model: asked.model,
+        })
     }
     async fn start_turn(
         &self,

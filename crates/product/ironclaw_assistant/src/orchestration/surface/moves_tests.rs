@@ -603,7 +603,8 @@ async fn a_landed_thread_is_new_in_the_garden_and_the_garden_hears_of_it() {
         None,
     );
     let scope = crate::orchestration::surface::scope_of(&caller);
-    let runtime = f.engine.store().thread(&ThreadId::new("mine").unwrap());
+    let mine = ThreadId::new("mine").unwrap();
+    let runtime = f.engine.store().thread(&mine);
     let runtime = runtime.await.unwrap().unwrap().runtime_id;
     let part = |first_row: u64, done: bool| {
         let input = json!({
