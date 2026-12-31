@@ -263,7 +263,7 @@ pub(crate) fn map_provider_http_error(error: ProviderHttpError<'_>) -> LlmError 
         tracing::debug!(
             adapter = ?error.adapter,
             status = error.status,
-            body = %ironclaw_common::truncate_for_preview(error.body, 512),
+            body = %bounded_redacted_provider_text(error.body),
             "provider returned an upstream server error"
         );
         return LlmError::BadGateway {
@@ -940,6 +940,21 @@ mod tests {
             assert!(!reason.contains("TAIL_MARKER"));
             assert!(reason.len() < message.len());
         }
+    }
+
+    #[test]
+    #[tracing_test::traced_test]
+    fn server_error_log_body_is_redacted() {
+        let secret = ["gh", "p_012345678901234567890123456789012345"].concat();
+        let body = format!("upstream failed with token {secret}");
+        let _ = map_provider_http_error(ProviderHttpError {
+            adapter: ProductionModelAdapter::NearAiChat,
+            model: "fixture-model",
+            status: 500,
+            body: &body,
+            retry_after: None,
+        });
+        assert!(!logs_contain(&secret), "provider body leaked into logs");
     }
 
     #[test]

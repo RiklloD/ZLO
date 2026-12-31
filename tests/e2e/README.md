@@ -5,6 +5,7 @@ Browser-level end-to-end tests for the IronClaw web UI using Python + Playwright
 ## Prerequisites
 
 - Python 3.11+
+- uv 0.14.0 (for locked dependency installs)
 - Rust toolchain (for building ironclaw)
 - Chromium (installed via Playwright)
 - Node.js with `npx` (for Emulate-backed provider fixtures)
@@ -13,7 +14,9 @@ Browser-level end-to-end tests for the IronClaw web UI using Python + Playwright
 
 ```bash
 cd tests/e2e
-pip install -e .
+# Use the same uv version pinned by CI (0.14.0).
+uv sync --locked
+source .venv/bin/activate
 playwright install chromium
 ```
 

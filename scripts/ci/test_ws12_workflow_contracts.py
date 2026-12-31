@@ -1054,11 +1054,12 @@ runs:
   steps:
     - name: Install sccache
       id: install_sccache
+      if: ${{ github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && github.event_name != 'merge_group' && (github.event_name != 'workflow_dispatch' || github.event.inputs.target_ref == '') }}
       continue-on-error: true
       uses: mozilla-actions/sccache-action@example
 
     - name: Configure OVH sccache
-      if: ${{ inputs.enabled == 'true' && steps.install_sccache.outcome == 'success' }}
+      if: ${{ inputs.enabled == 'true' && steps.install_sccache.outcome == 'success' && github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && github.event_name != 'merge_group' && (github.event_name != 'workflow_dispatch' || github.event.inputs.target_ref == '') }}
       shell: bash
       run: configure-cache
 
@@ -1099,6 +1100,15 @@ runs:
         errors = self.validate(sabotaged)
         self.assertTrue(
             any("successful installation" in error for error in errors), errors
+        )
+
+    def test_untrusted_code_guard_is_required(self) -> None:
+        sabotaged = self.COMPLIANT_ACTION.replace(
+            "github.event_name != 'pull_request' && ", "", 1
+        )
+        errors = self.validate(sabotaged)
+        self.assertTrue(
+            any("untrusted-code guard" in error for error in errors), errors
         )
 
     def test_install_failure_must_explain_the_local_fallback(self) -> None:

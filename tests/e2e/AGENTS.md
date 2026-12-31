@@ -26,8 +26,9 @@ cd tests/e2e
 python -m venv .venv
 source .venv/bin/activate   # or .venv\Scripts\activate on Windows
 
-# Install dependencies
-pip install -e .
+# Install the locked dependencies with the CI-pinned uv version (0.14.0)
+uv sync --locked
+source .venv/bin/activate
 
 # Install browser binaries (one-time)
 playwright install chromium

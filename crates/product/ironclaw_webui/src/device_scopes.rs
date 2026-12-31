@@ -109,6 +109,17 @@ pub fn required_scope(method: &Method, path: &str) -> Option<DeviceScope> {
             "games" if rest == "games/folders" || rest.split('/').nth(2) == Some("file") => {
                 return Some(DeviceScope::FilesystemRead);
             }
+            // Service keys are operator-only for reads and writes. Do not let
+            // a read-only device inherit the default orchestration scope.
+            "keys" => return Some(DeviceScope::SettingsManage),
+            // A diff shows the host's files; staging and committing runs git there.
+            "threads" if rest.split('/').nth(2) == Some("git") => {
+                return Some(if read {
+                    DeviceScope::FilesystemRead
+                } else {
+                    DeviceScope::TerminalOperate
+                });
+            }
             "threads" if rest.split('/').nth(2) == Some("console") => {
                 return Some(if read {
                     DeviceScope::OrchestrationRead
@@ -251,6 +262,26 @@ mod tests {
                 Method::POST,
                 "/api/agent-requests/r1",
                 DeviceScope::OrchestrationOperate,
+            ),
+            (
+                Method::GET,
+                "/api/webchat/v2/keys",
+                DeviceScope::SettingsManage,
+            ),
+            (
+                Method::POST,
+                "/api/webchat/v2/keys/import",
+                DeviceScope::SettingsManage,
+            ),
+            (
+                Method::GET,
+                "/api/webchat/v2/threads/t1/git",
+                DeviceScope::FilesystemRead,
+            ),
+            (
+                Method::POST,
+                "/api/webchat/v2/threads/t1/git",
+                DeviceScope::TerminalOperate,
             ),
         ];
         for (method, path, scope) in cases {

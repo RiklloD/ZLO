@@ -32,6 +32,10 @@ const TAG_SIZE: usize = 16;
 /// hex strings use 16 distinct alphabet characters; random 32-byte keys have
 /// ~30 distinct byte values on average).
 const KEY_MIN_DISTINCT_BYTES: usize = 8;
+/// Shannon entropy per input byte must be greater than this threshold.
+/// This rejects short periodic passwords while retaining ordinary
+/// hexadecimal and base64 keys.
+const KEY_MIN_ENTROPY_BITS_PER_BYTE: f64 = 3.0;
 
 pub struct SecretsCrypto {
     master_key: SecretString,
@@ -49,7 +53,9 @@ pub fn validate_master_key_material(bytes: &[u8]) -> Result<(), SecretError> {
     if bytes.len() < KEY_SIZE {
         return Err(SecretError::InvalidMasterKey);
     }
-    if distinct_byte_count(bytes) < KEY_MIN_DISTINCT_BYTES {
+    if distinct_byte_count(bytes) < KEY_MIN_DISTINCT_BYTES
+        || shannon_entropy_bits_per_byte(bytes) <= KEY_MIN_ENTROPY_BITS_PER_BYTE
+    {
         return Err(SecretError::InvalidMasterKey);
     }
     Ok(())
@@ -361,6 +367,25 @@ fn distinct_byte_count(bytes: &[u8]) -> usize {
     seen.iter().map(|word| word.count_ones() as usize).sum()
 }
 
+/// Shannon entropy of the byte distribution, normalized per input byte.
+/// Length and distinct-byte checks alone accept keys such as `01234567`
+/// repeated four times; entropy also rejects those low-entropy repeats.
+fn shannon_entropy_bits_per_byte(bytes: &[u8]) -> f64 {
+    let mut counts = [0u32; 256];
+    for byte in bytes {
+        counts[*byte as usize] += 1;
+    }
+    let length = bytes.len() as f64;
+    counts
+        .iter()
+        .filter(|count| **count > 0)
+        .map(|count| {
+            let probability = *count as f64 / length;
+            -probability * probability.log2()
+        })
+        .sum::<f64>()
+}
+
 #[cfg(test)]
 mod tests {
     use ironclaw_host_api::{
@@ -368,8 +393,22 @@ mod tests {
         resource::ResourceScope,
     };
 
-    use super::{SecretsCrypto, credential_account_aad};
+    use super::{SecretsCrypto, credential_account_aad, validate_master_key_material};
     use crate::CredentialAccountId;
+
+    #[test]
+    fn master_key_validation_rejects_low_entropy_repeats() {
+        for key in ["01234567".repeat(4), "ab".repeat(16), "0".repeat(32)] {
+            assert!(
+                validate_master_key_material(key.as_bytes()).is_err(),
+                "low-entropy key must be rejected"
+            );
+        }
+        assert!(
+            validate_master_key_material(b"0123456789abcdef0123456789abcdef").is_ok(),
+            "a normal hexadecimal key remains supported"
+        );
+    }
 
     #[test]
     fn aes_gcm_nonce_generation_round_trips_plaintext() {

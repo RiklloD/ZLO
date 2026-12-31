@@ -1055,6 +1055,12 @@ SCCACHE_SETUP_ACTION = ".github/actions/setup-sccache-dist/action.yml"
 SCCACHE_INSTALL_STEP = "Install sccache"
 SCCACHE_CONFIGURE_STEP = "Configure OVH sccache"
 SCCACHE_FALLBACK_STEP = "Fall back to local compilation"
+SCCACHE_UNTRUSTED_EVENT_GUARDS = (
+    "github.event_name != 'pull_request'",
+    "github.event_name != 'pull_request_target'",
+    "github.event_name != 'merge_group'",
+    "(github.event_name != 'workflow_dispatch' || github.event.inputs.target_ref == '')",
+)
 
 
 # `${{ matrix.flags }}` is the lane's other flag channel: `clippy_matrix` is
@@ -1127,6 +1133,20 @@ def validate_sccache_setup_action(text: str) -> list[str]:
             f"{SCCACHE_SETUP_ACTION}: {SCCACHE_CONFIGURE_STEP!r} must require a "
             "successful installation before configuring or enabling `RUSTC_WRAPPER`"
         )
+
+    for step_name, body in (
+        (SCCACHE_INSTALL_STEP, install),
+        (SCCACHE_CONFIGURE_STEP, configure),
+    ):
+        if body is None:
+            continue
+        for guard in SCCACHE_UNTRUSTED_EVENT_GUARDS:
+            if guard not in body:
+                errors.append(
+                    f"{SCCACHE_SETUP_ACTION}: {step_name!r} must include the "
+                    f"untrusted-code guard {guard!r} so private cache credentials "
+                    "are not exposed to PR, merge-group, or target-ref code"
+                )
 
     fallback = step_body(text, SCCACHE_FALLBACK_STEP)
     if fallback is None:

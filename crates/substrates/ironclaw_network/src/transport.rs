@@ -143,6 +143,10 @@ impl ReqwestNetworkTransport {
 fn build_reqwest_client(key: &ReqwestClientKey) -> Result<reqwest::Client, reqwest::Error> {
     let mut builder = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
+        // DNS results are vetted and pinned above. Ambient proxy environment
+        // variables must not redirect that connection through an unvetted
+        // intermediary, which would also receive the request headers.
+        .no_proxy()
         .pool_max_idle_per_host(REQWEST_POOL_MAX_IDLE_PER_HOST)
         .pool_idle_timeout(REQWEST_POOL_IDLE_TIMEOUT);
     if !key.resolved_addrs.is_empty() {
@@ -526,5 +530,81 @@ mod tests {
         let _ = transport.client_for(key, 0).await.unwrap();
 
         assert_eq!(transport.client_cache.lock().unwrap().entries.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn reqwest_client_does_not_use_ambient_proxy_environment() {
+        use std::{
+            ffi::OsString,
+            io::{Read, Write},
+            net::{Ipv4Addr, TcpListener},
+        };
+
+        struct EnvRestore(Vec<(&'static str, Option<OsString>)>);
+        impl Drop for EnvRestore {
+            fn drop(&mut self) {
+                for (key, value) in self.0.drain(..) {
+                    unsafe {
+                        match value {
+                            Some(value) => std::env::set_var(key, value),
+                            None => std::env::remove_var(key),
+                        }
+                    }
+                }
+            }
+        }
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = [0_u8; 1024];
+            let _ = stream.read(&mut request).unwrap();
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+                .unwrap();
+        });
+
+        let _restore = EnvRestore(vec![
+            ("HTTP_PROXY", std::env::var_os("HTTP_PROXY")),
+            ("http_proxy", std::env::var_os("http_proxy")),
+            ("ALL_PROXY", std::env::var_os("ALL_PROXY")),
+            ("all_proxy", std::env::var_os("all_proxy")),
+            ("NO_PROXY", std::env::var_os("NO_PROXY")),
+            ("no_proxy", std::env::var_os("no_proxy")),
+        ]);
+        unsafe {
+            for key in [
+                "HTTP_PROXY",
+                "http_proxy",
+                "ALL_PROXY",
+                "all_proxy",
+            ] {
+                std::env::set_var(key, "http://127.0.0.1:1");
+            }
+            std::env::set_var("NO_PROXY", "");
+            std::env::set_var("no_proxy", "");
+        }
+
+        let key = ReqwestClientKey {
+            host: "pinned-proxy-test.invalid".to_string(),
+            port,
+            resolved_addrs: vec![SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port)],
+        };
+        let client = tokio::task::spawn_blocking(move || build_reqwest_client(&key))
+            .await
+            .unwrap()
+            .unwrap();
+        drop(_restore);
+
+        let response = client
+            .get(format!("http://pinned-proxy-test.invalid:{port}/test"))
+            .timeout(Duration::from_secs(2))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), reqwest::StatusCode::OK);
+        assert_eq!(response.text().await.unwrap(), "ok");
+        server.join().unwrap();
     }
 }

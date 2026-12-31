@@ -275,9 +275,16 @@ jobs:
           # github-actions[bot]. The command verifies this original actor has
           # repository write access before dispatching; direct dispatches use
           # GitHub's real triggering actor instead.
-          TRIGGER_ACTOR: ${{ inputs.trigger_actor || github.triggering_actor }}
+          TRIGGER_ACTOR: ${{ github.triggering_actor }}
+          INPUT_TRIGGER_ACTOR: ${{ inputs.trigger_actor }}
         run: |
           set -euo pipefail
+          # Only the ChatOps bot may attribute a dispatch to its supplied
+          # maintainer. A direct dispatcher controls inputs.trigger_actor and
+          # must not be able to borrow another user's write permission.
+          if [[ "${TRIGGER_ACTOR}" == "github-actions[bot]" && -n "${INPUT_TRIGGER_ACTOR}" ]]; then
+            TRIGGER_ACTOR="${INPUT_TRIGGER_ACTOR}"
+          fi
           if ! [[ "${TARGET_PR}" =~ ^[0-9]+$ && "${TARGET_REF}" =~ ^[0-9a-f]{40}$ ]]; then
             echo "::error::A valid target_pr and full target_ref are required for PR live QA."
             exit 1

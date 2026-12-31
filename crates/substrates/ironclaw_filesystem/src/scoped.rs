@@ -742,8 +742,7 @@ where
         path: &ScopedPath,
     ) -> Result<(), FilesystemError> {
         let started_at = live_latency_started_at();
-        let virtual_path =
-            self.resolve_with_permission(scope, path, FilesystemOperation::Delete)?;
+        let virtual_path = self.resolve_delete_with_permission(scope, path)?;
         let result = self.root.delete(&virtual_path).await;
         trace_fs_latency("delete", path, started_at, &result, None);
         result
@@ -758,8 +757,7 @@ where
         expected_version: RecordVersion,
     ) -> Result<(), FilesystemError> {
         let started_at = live_latency_started_at();
-        let virtual_path =
-            self.resolve_with_permission(scope, path, FilesystemOperation::Delete)?;
+        let virtual_path = self.resolve_delete_with_permission(scope, path)?;
         let result = self
             .root
             .delete_if_version(&virtual_path, expected_version)
@@ -841,6 +839,23 @@ where
     ) -> Result<VirtualPath, FilesystemError> {
         let view = self.mount_view_shared(scope)?;
         resolve_with_permission_view(&view, path, operation)
+    }
+
+    fn resolve_delete_with_permission(
+        &self,
+        scope: &ResourceScope,
+        path: &ScopedPath,
+    ) -> Result<VirtualPath, FilesystemError> {
+        let view = self.mount_view_shared(scope)?;
+        let virtual_path = resolve_with_permission_view(&view, path, FilesystemOperation::Delete)?;
+        if view
+            .mounts
+            .iter()
+            .any(|mount| mount.target.as_str() == virtual_path.as_str())
+        {
+            return Err(FilesystemError::PathOutsideMount { path: virtual_path });
+        }
+        Ok(virtual_path)
     }
 
     /// Resolve for a read, reporting whether the result IS a mount root.
@@ -967,6 +982,9 @@ impl StorageTxn for ScopedStorageTxn {
     async fn delete(&mut self, path: &VirtualPath) -> Result<(), FilesystemError> {
         self.check(FilesystemOperation::Delete)?;
         self.check_path(path)?;
+        if path.as_str() == self.mount_prefix.as_str() {
+            return Err(FilesystemError::PathOutsideMount { path: path.clone() });
+        }
         self.inner.delete(path).await
     }
 

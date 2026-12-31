@@ -271,7 +271,14 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-          cache-dependency-path: tests/e2e/pyproject.toml
+          cache-dependency-path: |
+            tests/e2e/pyproject.toml
+            tests/e2e/uv.lock
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.14.0"
 
       # Cache the Playwright browser binaries (chromium ~150MB) keyed on the e2e
       # deps file; on a hit `playwright install` skips the download and only runs
@@ -285,7 +292,8 @@ jobs:
       - name: Install E2E dependencies
         run: |
           cd tests/e2e
-          timeout --signal=INT --kill-after=30s 8m pip install -e .
+          timeout --signal=INT --kill-after=30s 8m uv sync --locked
+          echo "${PWD}/.venv/bin" >> "${GITHUB_PATH}"
           timeout --signal=INT --kill-after=30s 8m playwright install --with-deps chromium
 
       - name: Check Reborn Responses API E2E inventory

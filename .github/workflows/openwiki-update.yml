@@ -32,8 +32,8 @@ on:
     - cron: "0 8 * * 1"   # Mondays 08:00 UTC (weekly)
 
 permissions:
-  contents: write
-  pull-requests: write
+  contents: read
+  pull-requests: read
 
 concurrency:
   group: openwiki-update-${{ github.ref }}
@@ -57,7 +57,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
         with:
           token: ${{ steps.app.outputs.token }}
-          persist-credentials: true
+          persist-credentials: false
 
       - name: Set up Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v4
@@ -65,7 +65,7 @@ jobs:
           node-version: "22"
 
       - name: Install OpenWiki
-        run: npm install --global openwiki
+        run: npm install --global openwiki@0.11.0
 
       # openwiki bug (langchain-ai/openwiki#33): the bundled deepagents read-tool maps
       # any unmapped/extensionless file (Makefile, Dockerfile, LICENSE, *.lock, ...) to

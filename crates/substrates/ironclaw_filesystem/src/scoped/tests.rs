@@ -779,6 +779,46 @@ async fn delete_if_version_succeeds_with_delete_and_routes_to_backend() {
     assert!(after.is_none(), "entry must be gone after CAS delete");
 }
 
+#[tokio::test]
+async fn delete_rejects_a_scoped_mount_root_but_allows_a_descendant() {
+    let scoped = scoped_in_memory(no_op(true, true, true, true));
+    let error = expect_err(
+        scoped
+            .delete(&test_scope(), &ScopedPath::new("/workspace").unwrap())
+            .await,
+    );
+    assert!(matches!(error, FilesystemError::PathOutsideMount { .. }));
+
+    let child = ScopedPath::new("/workspace/child.txt").unwrap();
+    scoped
+        .put(
+            &test_scope(),
+            &child,
+            record_with_scope("acme"),
+            CasExpectation::Absent,
+        )
+        .await
+        .unwrap();
+    scoped.delete(&test_scope(), &child).await.unwrap();
+}
+
+#[tokio::test]
+async fn composite_delete_rejects_a_catalog_mount_root() {
+    let backend = Arc::new(InMemoryBackend::new());
+    let mut root = CompositeRootFilesystem::new();
+    root.mount(
+        descriptor_for("/engine/workspace", backend.as_ref(), "workspace"),
+        backend,
+    )
+    .unwrap();
+
+    let error = root
+        .delete(&VirtualPath::new("/engine/workspace").unwrap())
+        .await
+        .unwrap_err();
+    assert!(matches!(error, FilesystemError::PathOutsideMount { .. }));
+}
+
 #[derive(Default)]
 struct TxnStubBackend;
 

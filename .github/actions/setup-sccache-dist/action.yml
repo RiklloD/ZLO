@@ -53,7 +53,10 @@ runs:
 
     - name: Install sccache
       id: install_sccache
-      if: ${{ inputs.auth-token != '' || (inputs.redis-password != '' && inputs.cache-ssh-private-key != '' && inputs.cache-ssh-host != '' && inputs.cache-ssh-known-hosts != '') }}
+      # PR/merge-group code must never receive the private cache credentials.
+      # A dispatch that names a target ref is also untrusted until its caller's
+      # approval lane has validated it; use local compilation in that case.
+      if: ${{ (inputs.auth-token != '' || (inputs.redis-password != '' && inputs.cache-ssh-private-key != '' && inputs.cache-ssh-host != '' && inputs.cache-ssh-known-hosts != '')) && github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && github.event_name != 'merge_group' && (github.event_name != 'workflow_dispatch' || github.event.inputs.target_ref == '') }}
       # Compilation caching is optional; a release-asset outage must not keep
       # the caller's tests from running without a cache.
       continue-on-error: true
@@ -67,7 +70,7 @@ runs:
       run: echo "::warning title=sccache installation failed::The optional sccache binary could not be installed; using local compilation."
 
     - name: Configure OVH sccache
-      if: ${{ (inputs.auth-token != '' || (inputs.redis-password != '' && inputs.cache-ssh-private-key != '' && inputs.cache-ssh-host != '' && inputs.cache-ssh-known-hosts != '')) && steps.install_sccache.outcome == 'success' }}
+      if: ${{ (inputs.auth-token != '' || (inputs.redis-password != '' && inputs.cache-ssh-private-key != '' && inputs.cache-ssh-host != '' && inputs.cache-ssh-known-hosts != '')) && steps.install_sccache.outcome == 'success' && github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && github.event_name != 'merge_group' && (github.event_name != 'workflow_dispatch' || github.event.inputs.target_ref == '') }}
       shell: bash
       env:
         SCCACHE_CACHE_SSH_HOST: ${{ inputs.cache-ssh-host }}

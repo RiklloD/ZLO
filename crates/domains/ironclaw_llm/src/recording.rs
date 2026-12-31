@@ -328,8 +328,8 @@ fn redact_headers(headers: &mut [(String, String)]) {
 
 fn redact_url(url: &str) -> String {
     let Ok(mut parsed) = url::Url::parse(url) else {
-        tracing::trace!(url, "redact_url: unparseable URL — returning verbatim");
-        return url.to_string();
+        tracing::trace!("redact_url: unparseable URL; credential material withheld");
+        return "[REDACTED]".to_string();
     };
 
     // Scrub basic-auth credentials from URL userinfo
@@ -422,17 +422,22 @@ pub fn redact_body(body: &str) -> String {
     // Try JSON first (most common body format for API calls).
     if let Ok(mut parsed) = serde_json::from_str::<serde_json::Value>(body) {
         redact_json_value(&mut parsed);
-        return serde_json::to_string(&parsed).unwrap_or_else(|_| body.to_string());
+        let serialized = serde_json::to_string(&parsed).unwrap_or_else(|_| body.to_string());
+        return redact_secret_shapes(&serialized);
     }
     // Try form-urlencoded (OAuth token exchanges, login forms).
     if let Some(redacted) = redact_form_urlencoded(body) {
-        return redacted;
+        return redact_secret_shapes(&redacted);
     }
-    // Not a recognized format — return as-is. Opaque bodies fall back
-    // to the upstream `LeakDetector::scan` hard-block in HttpTool for
-    // token-shaped values; anything under that threshold ships
-    // verbatim.
-    body.to_string()
+    // Opaque bodies can still contain credential-shaped values under an
+    // unrecognized key or in XML/plain text. Record only a redacted form.
+    redact_secret_shapes(body)
+}
+
+fn redact_secret_shapes(text: &str) -> String {
+    ironclaw_safety::LeakDetector::default()
+        .redact_all_secrets(text)
+        .0
 }
 
 /// Attempt to parse `body` as `application/x-www-form-urlencoded` and
@@ -2142,6 +2147,13 @@ mod tests {
     }
 
     #[test]
+    fn redact_url_fails_closed_for_unparseable_credential_urls() {
+        let redacted = redact_url("https://user:pat@[");
+        assert_eq!(redacted, "[REDACTED]");
+        assert!(!redacted.contains("pat"));
+    }
+
+    #[test]
     fn redact_url_preserves_plain_urls() {
         assert_eq!(redact_url("https://example.com"), "https://example.com");
         assert_eq!(
@@ -2232,6 +2244,14 @@ mod tests {
             redacted.contains("visible"),
             "non-sensitive lost: {redacted}"
         );
+    }
+
+    #[test]
+    fn redact_body_masks_secret_shapes_in_unrecognized_formats() {
+        let secret = ["gh", "p_012345678901234567890123456789012345"].concat();
+        let body = format!("<token>{secret}</token>");
+        let redacted = redact_body(&body);
+        assert!(!redacted.contains(&secret), "secret leaked: {redacted}");
     }
 
     #[test]

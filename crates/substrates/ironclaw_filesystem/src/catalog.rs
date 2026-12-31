@@ -425,7 +425,11 @@ impl RootFilesystem for CompositeRootFilesystem {
     }
 
     async fn delete(&self, path: &VirtualPath) -> Result<(), FilesystemError> {
-        self.matching_mount(path)?.backend.delete(path).await
+        let mount = self.matching_mount(path)?;
+        if mount.descriptor.virtual_root.as_str() == path.as_str() {
+            return Err(FilesystemError::PathOutsideMount { path: path.clone() });
+        }
+        mount.backend.delete(path).await
     }
 
     async fn delete_if_version(
@@ -433,7 +437,11 @@ impl RootFilesystem for CompositeRootFilesystem {
         path: &VirtualPath,
         expected_version: RecordVersion,
     ) -> Result<(), FilesystemError> {
-        self.matching_mount(path)?
+        let mount = self.matching_mount(path)?;
+        if mount.descriptor.virtual_root.as_str() == path.as_str() {
+            return Err(FilesystemError::PathOutsideMount { path: path.clone() });
+        }
+        mount
             .backend
             .delete_if_version(path, expected_version)
             .await

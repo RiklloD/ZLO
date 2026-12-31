@@ -623,6 +623,13 @@ impl RootFilesystem for DiskFilesystem {
     }
 
     async fn delete(&self, path: &VirtualPath) -> Result<(), FilesystemError> {
+        if self
+            .mounts
+            .iter()
+            .any(|mount| mount.virtual_root.as_str() == path.as_str())
+        {
+            return Err(FilesystemError::PathOutsideMount { path: path.clone() });
+        }
         // `resolved` is the canonicalized, containment-checked path from
         // `resolve_existing`, but the check and the removal below are still
         // two syscalls: an ancestor symlink swapped in between them is the
@@ -1455,6 +1462,30 @@ mod tests {
             "expected SymlinkEscape, got: {error:?}"
         );
         assert!(!leaf_b.join("planted.txt").exists());
+    }
+
+    #[tokio::test]
+    async fn mount_root_delete_is_rejected_without_touching_the_host_tree() {
+        let storage = tempdir().unwrap();
+        let host_file = storage.path().join("keep.txt");
+        std::fs::write(&host_file, b"keep").unwrap();
+        let mut root = DiskFilesystem::new();
+        root.mount_local(
+            VirtualPath::new("/projects").unwrap(),
+            HostPath::from_path_buf(storage.path().to_path_buf()),
+        )
+        .unwrap();
+
+        let error = root
+            .delete(&VirtualPath::new("/projects").unwrap())
+            .await
+            .unwrap_err();
+
+        assert!(
+            matches!(error, FilesystemError::PathOutsideMount { .. }),
+            "expected PathOutsideMount, got: {error:?}"
+        );
+        assert_eq!(std::fs::read(&host_file).unwrap(), b"keep");
     }
 
     /// A *dangling* final symlink — the entry exists but its target does

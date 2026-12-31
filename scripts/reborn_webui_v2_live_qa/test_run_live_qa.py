@@ -8997,6 +8997,18 @@ class RebornWebUiV2LiveQaRunnerTests(unittest.TestCase):
         )
         self.assertIn("trigger_actor:", workflow)
         self.assertIn(
+            "TRIGGER_ACTOR: ${{ github.triggering_actor }}",
+            workflow,
+        )
+        self.assertIn(
+            "INPUT_TRIGGER_ACTOR: ${{ inputs.trigger_actor }}",
+            workflow,
+        )
+        self.assertIn(
+            'if [[ "${TRIGGER_ACTOR}" == "github-actions[bot]"',
+            workflow,
+        )
+        self.assertNotIn(
             "inputs.trigger_actor || github.triggering_actor",
             workflow,
         )
