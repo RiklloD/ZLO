@@ -26,6 +26,8 @@ type Result<T> = std::result::Result<T, OrchestratorError>;
 #[serde(rename_all = "snake_case")]
 pub(super) enum RoutineAction {
     Create,
+    /// Its name, brief or time, whichever is given.
+    Change,
     Pause,
     Resume,
     RunNow,
@@ -142,7 +144,14 @@ impl Call<'_> {
                         ),
                     ));
                 };
+                if action == RoutineAction::Change && routine.script && change.prompt.is_some() {
+                    return Err(OrchestratorError::invalid(
+                        "this one runs a script: tell the project that made it what to look at \
+                         instead",
+                    ));
+                }
                 let (action, enabled) = match action {
+                    RoutineAction::Change => (OrchestratorScheduleAction::Update, None),
                     RoutineAction::Pause => (OrchestratorScheduleAction::Update, Some(false)),
                     RoutineAction::Resume => (OrchestratorScheduleAction::Update, Some(true)),
                     RoutineAction::RunNow => (OrchestratorScheduleAction::RunNow, None),
@@ -152,6 +161,9 @@ impl Call<'_> {
                     .mutate(OrchestratorScheduleMutationRequest {
                         schedule_id: Some(routine.id.clone()),
                         enabled,
+                        title: change.title,
+                        prompt: change.prompt,
+                        schedule: change.schedule,
                         ..blank(action)
                     })
                     .await?;

@@ -59,7 +59,14 @@ pub(crate) use service::{SourceSelfUpdate, auto_check};
 pub(crate) fn self_update_routes(
     service: std::sync::Arc<SourceSelfUpdate>,
 ) -> ironclaw_webui::ProtectedRouteMount {
-    ironclaw_webui::self_update_route_mount(std::sync::Arc::new(service::SelfUpdateRoutes(service)))
+    ironclaw_webui::self_update_route_mount(update_port(service))
+}
+
+/// `service` as whoever starts an update sees it: the routes, and Nova.
+pub(crate) fn update_port(
+    service: std::sync::Arc<SourceSelfUpdate>,
+) -> std::sync::Arc<dyn ironclaw_product_contracts::self_update::SelfUpdateService> {
+    std::sync::Arc::new(service::SelfUpdateRoutes(service))
 }
 
 /// How to turn self-update on, shown wherever it is off.

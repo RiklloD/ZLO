@@ -466,3 +466,25 @@ test "a project can start on every computer that has its profile and the one in 
     assert all[0].who.is_empty() && !all[1].away && all[2].away
     assert places(s, "nobody").is_empty()
 }
+
+fn asks_for(mut s: zlo.State, page: zlo.client.mission.SettingsPage, item: Option<str>) {
+    let settings = zlo.client.mission.MissionSettingsPlace { page: .Known(page), item: item.clone() }
+    let d = zlo.client.mission.MissionPresentDirective { action: .Known(.OpenSettings), settings: .Some(settings) }
+    on_hint(mut s, "", zlo.client.mission.MissionHintEvent { revision: 1, kind: .Known(.Present), present: .Some(d) })
+}
+
+test "nova opens the page of settings where only the person can go on" {
+    let s = zlo.mission.stage.calm()
+    asks_for(mut s, .Providers, .Some("openrouter"))
+    assert s.page is .Providers && s.providers.key_editor == "openrouter" && s.providers.adding == "openrouter"
+    // Who reads a page is not taken to another.
+    s.window.active = true
+    asks_for(mut s, .Plugins, .Some("github"))
+    assert s.page is .Providers
+    zlo.frame.show(mut s, .Mission)
+    asks_for(mut s, .Plugins, .Some("github"))
+    assert s.page is .Extensions && s.plugins.setup is .Some(x) && x.id == "github"
+    zlo.frame.show(mut s, .Mission)
+    asks_for(mut s, .Appearance, .None)
+    assert s.page is .Appearance
+}

@@ -920,17 +920,17 @@ impl OrchestratedProductSurface {
                 let req: OrchestratorRouteRequest = decode(input)?;
                 answer(
                     async {
-                        // The engine's own setting: it belongs to no thread.
+                        // The engine's own settings: they belong to no thread.
                         if let Some(enabled) = req.own_worktrees {
                             return engine.set_own_worktrees(enabled).await;
                         }
-                        let thread = self.owned(&req.thread_id, scope).await?;
                         if let Some(picker) = req.picker.clone() {
                             return engine.set_model_picker(picker).await;
                         }
                         if let Some(enabled) = req.idle_compact {
                             return engine.set_idle_compact(enabled).await;
                         }
+                        let thread = self.owned(&req.thread_id, scope).await?;
                         let target = ironclaw_orchestrator::delegation::Target {
                             provider: req.provider.clone(),
                             model: req.model.clone(),

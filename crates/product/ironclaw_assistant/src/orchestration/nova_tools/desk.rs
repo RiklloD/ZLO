@@ -9,6 +9,8 @@
 //!   until they answered, and there is no request that approves anything;
 //! - a run the person did not start reads and proposes, nothing else;
 //! - a profile private to Nova gives up no title, result or question.
+//!
+//! ZLO itself (its settings, plugins, updates) goes the same way (`super::app`).
 
 use std::sync::{Arc, Weak};
 
@@ -32,6 +34,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
 use super::NovaSurfaceHandle;
+use super::app::Deed;
 
 pub(super) type Result<T> = std::result::Result<T, OrchestratorError>;
 
@@ -107,6 +110,12 @@ pub(super) enum NovaOp {
     Decide { prompt: String },
     /// What the person said holds, from the computer she runs on.
     Rules { rules: Vec<RuleRecord> },
+    /// ZLO's settings here, read: the arguments of `list` or `get`.
+    Settings { query: Value },
+    /// One setting, changed.
+    Set { key: String, value: Value },
+    /// [`super::app::Done`]: what ZLO can do besides its settings.
+    App { deed: Deed },
     /// Show something on the person's screen from this computer's map.
     Present { directive: MissionPresentDirective },
 }
@@ -135,7 +144,9 @@ impl NovaOp {
             | Self::Routines
             | Self::Decide { .. }
             | Self::Rules { .. }
+            | Self::Settings { .. }
             | Self::Start { .. } => true,
+            Self::App { deed } => deed.only_looks(),
             // Words kept for later are words sent, and a start is a start. A
             // document or a change opens when the person asks to see it, and a
             // side chat when they ask something.
@@ -146,8 +157,10 @@ impl NovaOp {
                     | MissionPresentAction::OpenFile
                     | MissionPresentAction::OpenChange
                     | MissionPresentAction::OpenSideChat
+                    | MissionPresentAction::OpenSettings
             ),
-            Self::Open(_)
+            Self::Set { .. }
+            | Self::Open(_)
             | Self::Close { .. }
             | Self::Move { .. }
             | Self::Keep(_)
@@ -438,6 +451,8 @@ pub(super) struct Desk {
 /// One request being carried out for `caller`.
 pub(super) struct Call<'a> {
     pub engine: &'a Arc<Engine>,
+    /// ZLO's own settings and controls; none where she acts by herself.
+    pub handle: Option<&'a NovaSurfaceHandle>,
     pub surface: Arc<dyn ProductSurface>,
     pub caller: ProductSurfaceCaller,
     pub scope: ThreadScope,
@@ -528,6 +543,16 @@ impl MissionDesk for Desk {
                 "Files from another computer come with their contents.",
             ));
         }
+        // As the move's own route has it: no link takes projects away.
+        if let NovaOp::App {
+            deed: Deed::MoveProject { .. },
+        } = op
+        {
+            return Err(request(
+                "peer_refused",
+                "A linked computer cannot move this one's projects.",
+            ));
+        }
         let engine = self
             .engine
             .upgrade()
@@ -547,7 +572,7 @@ impl MissionDesk for Desk {
 impl<'a> Call<'a> {
     pub(super) fn new(
         engine: &'a Arc<Engine>,
-        handle: &NovaSurfaceHandle,
+        handle: &'a NovaSurfaceHandle,
         caller: ProductSurfaceCaller,
         unattended: bool,
     ) -> Result<Self> {
@@ -556,6 +581,7 @@ impl<'a> Call<'a> {
             .ok_or_else(|| request("unavailable", "Mission Control is not running yet."))?;
         Ok(Self {
             engine,
+            handle: Some(handle),
             surface,
             scope: super::super::surface::scope_of(&caller),
             caller,
@@ -646,6 +672,9 @@ impl<'a> Call<'a> {
                 self.engine.store().merge_rules(rules).await?;
                 encode(json!({}))
             }
+            NovaOp::Settings { query } => self.read_settings(query).await,
+            NovaOp::Set { key, value } => self.set_setting(key, value).await,
+            NovaOp::App { deed } => encode(self.deed(deed).await?),
             NovaOp::Present { directive } => {
                 self.invoke("Showing it", MISSION_PRESENT_COMMAND_ID, directive)
                     .await

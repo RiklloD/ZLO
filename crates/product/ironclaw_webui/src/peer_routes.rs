@@ -521,7 +521,7 @@ async fn answer_request(
     }
 }
 
-fn route_descriptors() -> Vec<ironclaw_host_api::ingress::IngressRouteDescriptor> {
+pub(crate) fn route_descriptors() -> Vec<ironclaw_host_api::ingress::IngressRouteDescriptor> {
     let limited = |max_bytes| BodyLimitPolicy::Limited { max_bytes };
     vec![
         descriptor(

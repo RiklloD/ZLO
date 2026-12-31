@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Nova runs the app itself.** Ask her for any setting, a new provider,
+  plugin or skill, a profile's name, model or access, an update on any of your
+  computers, or quiet for two hours, and it is done, without a card to press.
+  For a key, a sign-in or a consent she does the rest and opens the page on it.
+  Change a routine's time or text through her, too.
 - **One Nova for all your computers.** Linked computers now work as one: one of
   them runs Nova, and her chat is the same from each. ZLO picks the one without
   a battery; Settings, Computers changes it. A project's conversation and its

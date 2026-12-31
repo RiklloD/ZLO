@@ -245,6 +245,7 @@ pub(in crate::orchestration) async fn start_project(
                 message: Some(reason.clone()),
                 place: None,
                 file: None,
+                settings: None,
             },
         );
         return Ok(MissionStartResponse {

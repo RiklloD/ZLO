@@ -357,6 +357,7 @@ impl Keeper {
         }
         let call = Call {
             engine,
+            handle: None,
             surface: Arc::clone(surface),
             caller: ProductSurfaceCaller::new(
                 thread.scope.tenant_id.clone(),

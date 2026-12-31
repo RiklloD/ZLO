@@ -35,8 +35,11 @@ use ironclaw_product_contracts::product_wire::{
     RebornOperatorConfigSetProductRequest, RebornSkillListResponse, SettingsToolPermissionState,
 };
 use ironclaw_product_contracts::profiles::{
-    PROFILE_UPDATE_COMMAND, PROFILE_VIEW, PROFILES_VIEW, ProfileInfo, ProfileListResponse,
-    ProfileRequest, ProfileSettings, ProfileWriteRequest,
+    NOVA_PROFILE_ID, PROFILE_UPDATE_COMMAND, PROFILE_VIEW, PROFILES_VIEW, ProfileInfo,
+    ProfileListResponse, ProfileRequest, ProfileSettings, ProfileWriteRequest,
+};
+use ironclaw_product_contracts::session_import::{
+    SESSION_IMPORT_COMMAND, SESSION_IMPORT_VIEW, SessionImportRequest, SessionImportStatus,
 };
 use ironclaw_product_contracts::skill_listing::RebornSkillListingResponse;
 use ironclaw_product_contracts::surface::{
@@ -97,13 +100,13 @@ impl Entry {
 
 type Entries = Result<Vec<Entry>, Refusal>;
 
-fn unreadable(error: impl std::fmt::Display) -> Refusal {
+pub(in crate::orchestration) fn unreadable(error: impl std::fmt::Display) -> Refusal {
     tracing::debug!(%error, "settings tool: an answer did not decode");
     refuse("unavailable", "ZLO could not read this setting.")
 }
 
 /// What a surface error says to an agent, nothing of the backend's.
-fn told(error: ProductSurfaceError) -> Refusal {
+pub(in crate::orchestration) fn told(error: ProductSurfaceError) -> Refusal {
     match error.kind {
         ProductSurfaceErrorKind::NotApplied => {
             return refuse(
@@ -146,7 +149,7 @@ fn told(error: ProductSurfaceError) -> Refusal {
 }
 
 /// The orchestrator answers a correctable problem as a document.
-fn checked(answer: Value) -> Result<Value, Refusal> {
+pub(in crate::orchestration) fn checked(answer: Value) -> Result<Value, Refusal> {
     if answer.get("ok") == Some(&json!(false)) {
         return Err(refuse(
             answer["error"].as_str().unwrap_or("not_changed"),
@@ -156,7 +159,7 @@ fn checked(answer: Value) -> Result<Value, Refusal> {
     Ok(answer)
 }
 
-async fn view<T: DeserializeOwned>(
+pub(in crate::orchestration) async fn view<T: DeserializeOwned>(
     surface: &BoundProductSurface,
     view_id: &str,
     input: Value,
@@ -181,7 +184,7 @@ async fn view<T: DeserializeOwned>(
 /// Run one settings capability. Each call is an action of its own: with an
 /// identity made from its input, the second "switch it off" would be
 /// answered with the first one's result and change nothing.
-async fn run(
+pub(in crate::orchestration) async fn run(
     surface: &BoundProductSurface,
     capability: ProductCapabilityDescriptor,
     input: impl Serialize,
@@ -281,6 +284,16 @@ async fn profile(surface: &BoundProductSurface, id: &str) -> Result<ProfileInfo,
     view(surface, PROFILE_VIEW.id, input).await
 }
 
+/// The ids of the profiles that are private to Nova.
+pub(super) async fn private_profiles(desk: &Desk) -> Result<Vec<String>, Refusal> {
+    let list: ProfileListResponse = view(&desk.surface, PROFILES_VIEW.id, json!({})).await?;
+    let private = list
+        .profiles
+        .into_iter()
+        .filter(|p| p.settings.private_to_nova);
+    Ok(private.map(|p| p.profile_id).collect())
+}
+
 async fn profiles(surface: &BoundProductSurface) -> Entries {
     let list: ProfileListResponse = view(surface, PROFILES_VIEW.id, json!({})).await?;
     let mut entries = Vec::new();
@@ -367,14 +380,76 @@ async fn tasks(surface: &BoundProductSurface) -> Entries {
 }
 
 async fn threads(surface: &BoundProductSurface) -> Entries {
-    let providers: Value = view(surface, ORCHESTRATOR_PROVIDERS_VIEW.id, json!({})).await?;
+    let mut providers: Value = view(surface, ORCHESTRATOR_PROVIDERS_VIEW.id, json!({})).await?;
     let on = providers["ownWorktrees"]
         .as_bool()
         .ok_or_else(|| unreadable("no ownWorktrees"))?;
-    Ok(vec![Entry::new(Key::OwnWorktrees, json!(on)).about(
+    let mut entries = vec![Entry::new(Key::OwnWorktrees, json!(on)).about(
         "Whether a new project of a profile whose folder is a git repository starts in a \
          worktree and branch of its own",
-    )])
+    )];
+    if let Some(on) = providers["idleCompact"].as_bool() {
+        entries.push(
+            Entry::new(Key::IdleCompact, json!(on))
+                .about("Whether idle Claude threads are compacted while their cache is warm"),
+        );
+    }
+    let picker = providers["picker"].take();
+    if picker.is_object() {
+        entries.push(Entry::new(Key::Picker, picker).about(
+            "What the chat's model picker leaves out, and its favorites; a change gives all of it",
+        ));
+    }
+    Ok(entries)
+}
+
+/// Which terminal sessions come in as threads.
+async fn imports(surface: &BoundProductSurface) -> Entries {
+    let status: SessionImportStatus = view(surface, SESSION_IMPORT_VIEW.id, json!({})).await?;
+    let mut entries = vec![
+        Entry::new(Key::ImportNew, json!(status.background))
+            .about("Whether new terminal sessions are taken in by themselves"),
+    ];
+    entries.extend(status.sources.into_iter().map(|source| {
+        Entry::new(Key::ImportFrom(source.source), json!(source.enabled))
+            .about(format!("Whether {} sessions are taken in", source.label))
+    }));
+    Ok(entries)
+}
+
+async fn import(
+    surface: &BoundProductSurface,
+    request: SessionImportRequest,
+) -> Result<(), Refusal> {
+    let answer = SESSION_IMPORT_COMMAND
+        .invoke_on(surface, request, ActivityId::new())
+        .await
+        .map_err(told)?;
+    checked(answer).map(|_| ())
+}
+
+/// A setting of the engine's, which belongs to no thread.
+async fn engine_wide(
+    surface: &BoundProductSurface,
+    request: OrchestratorRouteRequest,
+) -> Result<(), Refusal> {
+    let answer = ORCHESTRATOR_ROUTE_COMMAND
+        .invoke_on(surface, request, ActivityId::new())
+        .await
+        .map_err(told)?;
+    checked(answer).map(|_| ())
+}
+
+fn no_thread() -> OrchestratorRouteRequest {
+    OrchestratorRouteRequest {
+        thread_id: String::new(),
+        provider: None,
+        model: None,
+        effort: None,
+        picker: None,
+        idle_compact: None,
+        own_worktrees: None,
+    }
 }
 
 /// What Nova runs on. Nothing on a computer she does not run on.
@@ -615,17 +690,18 @@ pub(super) async fn every(desk: &Desk) -> (Vec<Entry>, Vec<&'static str>) {
                 tasks(surface),
                 config(desk),
                 threads(surface),
+                imports(surface),
                 computers(surface)
             )
         } else {
             let none = || Ok(Vec::new());
-            (none(), none(), none(), none(), none())
+            (none(), none(), none(), none(), none(), none())
         }
     };
     let (
         permissions,
         profiles,
-        (models, tasks, config, threads, computers),
+        (models, tasks, config, threads, imports, computers),
         nova,
         preference,
         skills,
@@ -653,6 +729,7 @@ pub(super) async fn every(desk: &Desk) -> (Vec<Entry>, Vec<&'static str>) {
         ("llm", models),
         ("llm.task", tasks),
         ("threads", threads),
+        ("threads.import", imports),
         ("devices", computers),
         ("nova", nova),
         ("llm.model_preference", preference),
@@ -682,7 +759,8 @@ pub(super) async fn one(desk: &Desk, key: &Key) -> Result<Option<Entry>, Refusal
         Key::Profile { id, .. } => profile_entries(&profile(surface, id).await?)?,
         Key::DefaultModel | Key::ModelPolicy | Key::Provider(_) => models(surface).await?,
         Key::TaskModel(_) => tasks(surface).await?,
-        Key::OwnWorktrees => threads(surface).await?,
+        Key::OwnWorktrees | Key::IdleCompact | Key::Picker => threads(surface).await?,
+        Key::ImportNew | Key::ImportFrom(_) => imports(surface).await?,
         Key::NovaModel => novas_model(surface).await?,
         Key::Device(_) => computers(surface).await?,
         Key::ModelPreference => preference(surface).await?,
@@ -694,6 +772,48 @@ pub(super) async fn one(desk: &Desk, key: &Key) -> Result<Option<Entry>, Refusal
         Key::App(_) => ask_app(surface, None).await?,
     };
     Ok(entries.into_iter().find(|entry| entry.key == *key))
+}
+
+/// Why Nova does not make `change`, although the person's own message asks
+/// for it: what an injected line could turn against them stays with the
+/// person's own hand.
+pub(super) async fn by_hand(desk: &Desk, edit: &Edit) -> Result<(), Refusal> {
+    match edit {
+        Edit::Profile { id, .. } if id == NOVA_PROFILE_ID => Err(refuse(
+            "part_of_zlo",
+            "Your own profile is part of ZLO. What you run on is `nova.model`.",
+        )),
+        Edit::Profile {
+            field: "private_to_nova",
+            value,
+            ..
+        } if *value != json!(true) => Err(refuse(
+            "by_hand",
+            "Only the person opens a private profile to you: show them its settings.",
+        )),
+        Edit::SaveProvider(
+            id,
+            ProviderEdit {
+                base_url: Some(url),
+                ..
+            },
+        ) => {
+            let known = llm(&desk.surface).await?.providers;
+            let keyed = known.iter().any(|p| {
+                p.id == *id && p.api_key_set && p.base_url.as_deref() != Some(url.as_str())
+            });
+            if keyed {
+                return Err(refuse(
+                    "by_hand",
+                    "A key is kept for this provider, and it would be sent to the new address. \
+                     Add the address as a provider of its own, or show the person this one in \
+                     Settings → Providers.",
+                ));
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
 }
 
 // --- writing ---
@@ -752,20 +872,59 @@ pub(super) async fn apply(desk: &Desk, edit: Edit) -> Result<(), Refusal> {
                 .map_err(told)
         }
         Edit::OwnWorktrees(enabled) => {
-            let request = OrchestratorRouteRequest {
-                thread_id: String::new(),
-                provider: None,
-                model: None,
-                effort: None,
-                picker: None,
-                idle_compact: None,
-                own_worktrees: Some(enabled),
-            };
-            let answer = ORCHESTRATOR_ROUTE_COMMAND
-                .invoke_on(surface, request, ActivityId::new())
-                .await
-                .map_err(told)?;
-            checked(answer).map(|_| ())
+            let own_worktrees = Some(enabled);
+            engine_wide(
+                surface,
+                OrchestratorRouteRequest {
+                    own_worktrees,
+                    ..no_thread()
+                },
+            )
+            .await
+        }
+        Edit::IdleCompact(enabled) => {
+            let idle_compact = Some(enabled);
+            engine_wide(
+                surface,
+                OrchestratorRouteRequest {
+                    idle_compact,
+                    ..no_thread()
+                },
+            )
+            .await
+        }
+        Edit::Picker(picker) => {
+            let picker = Some(picker);
+            engine_wide(
+                surface,
+                OrchestratorRouteRequest {
+                    picker,
+                    ..no_thread()
+                },
+            )
+            .await
+        }
+        Edit::ImportNew(enabled) => {
+            let background = Some(enabled);
+            import(
+                surface,
+                SessionImportRequest {
+                    background,
+                    ..Default::default()
+                },
+            )
+            .await
+        }
+        Edit::ImportFrom(source, enabled) => {
+            let sources = [(source, enabled)].into();
+            import(
+                surface,
+                SessionImportRequest {
+                    sources,
+                    ..Default::default()
+                },
+            )
+            .await
         }
         Edit::NovaModel(choice) => NOVA_MODEL_SET_COMMAND
             .invoke_on(surface, choice, ActivityId::new())

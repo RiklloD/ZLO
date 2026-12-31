@@ -26,7 +26,8 @@ use super::desk::projects;
 use super::digest::is_working;
 use super::garden::{Computer, Garden, Refusal, Sight, View};
 use super::words::{ago, line, names_thread, thread_ref};
-use super::{MISSION_PROFILE_TOOL, MISSION_SCHEDULE_TOOL};
+use super::{MISSION_APP_TOOL, MISSION_PROFILE_TOOL, MISSION_SCHEDULE_TOOL, MISSION_SETTINGS_TOOL};
+use crate::orchestration::settings_tools;
 
 /// Around what wakes her: context ZLO puts in a conversation. The apps draw
 /// none of it, and nobody takes it for the person's message.
@@ -66,6 +67,11 @@ pub(super) fn takes_their_word(tool: &str, input: &Value) -> bool {
     match tool {
         MISSION_PROFILE_TOOL => action == "delete",
         MISSION_SCHEDULE_TOOL => action == "remove",
+        MISSION_SETTINGS_TOOL => {
+            let key = input["key"].as_str().unwrap_or_default();
+            action == "set" && settings_tools::decides_what_agents_may(key)
+        }
+        MISSION_APP_TOOL => super::app::needs_their_word(input["do"].as_str().unwrap_or_default()),
         _ => false,
     }
 }

@@ -6,6 +6,7 @@
 //! - [`garden`]: every computer's work, and which one a reference is on.
 //! - [`desk`]: a request carried out where the work is, here or for a linked
 //!   computer's Nova. The boundaries live there.
+//! - [`app`], [`app_calls`]: ZLO itself, its settings and what else it can do.
 //! - [`areas`]: profiles made, moved and deleted, set up as the person's others.
 //! - [`code`]: what a result changed in the code.
 //! - [`files`]: the files of the person's message, handed on with work.
@@ -25,6 +26,8 @@
 //!   person asks for in their own message runs as if they had done it
 //!   themselves, at the target profile's own access mode.
 
+mod app;
+mod app_calls;
 mod areas;
 pub(super) mod care;
 mod code;
@@ -60,6 +63,9 @@ use ironclaw_loop_host::{
 use ironclaw_orchestrator::efforts::NOVA_EFFORTS;
 use ironclaw_orchestrator::engine::Engine;
 use ironclaw_orchestrator::model::{ThreadRecord, now_ms};
+use ironclaw_product_contracts::environment_access::EnvironmentAccessService;
+use ironclaw_product_contracts::mission::SettingsPage;
+use ironclaw_product_contracts::self_update::SelfUpdateService;
 use ironclaw_product_contracts::surface::{ProductSurface, ProductSurfaceCaller};
 use serde_json::{Value, json};
 
@@ -79,6 +85,8 @@ pub const MISSION_KEEP_TOOL: &str = "mission_keep";
 pub const MISSION_PROMISE_TOOL: &str = "mission_promise";
 pub const MISSION_PROFILE_TOOL: &str = "mission_profile";
 pub const MISSION_PRESENT_TOOL: &str = "mission_present";
+pub const MISSION_SETTINGS_TOOL: &str = "mission_settings";
+pub const MISSION_APP_TOOL: &str = "mission_app";
 
 fn nova_capability_id(tool_name: &str) -> String {
     format!("builtin.{tool_name}")
@@ -99,6 +107,13 @@ pub struct NovaSurfaceHandle {
     config_file: OnceLock<PathBuf>,
     /// Whose attachments folder is read, where that is not `$HOME`'s.
     home: OnceLock<ProfileHome>,
+    host: OnceLock<HostControls>,
+}
+
+/// What no product operation does: updating this installation, naming it.
+pub(super) struct HostControls {
+    pub updates: Arc<dyn SelfUpdateService>,
+    pub access: Arc<dyn EnvironmentAccessService>,
 }
 
 impl NovaSurfaceHandle {
@@ -130,6 +145,21 @@ impl NovaSurfaceHandle {
         if self.home.set(home).is_err() {
             tracing::debug!("the home folder was said before");
         }
+    }
+
+    /// The host this runs on can be updated and named through these.
+    pub fn controls_host(
+        &self,
+        updates: Arc<dyn SelfUpdateService>,
+        access: Arc<dyn EnvironmentAccessService>,
+    ) {
+        if self.host.set(HostControls { updates, access }).is_err() {
+            tracing::debug!("the host's controls were given before");
+        }
+    }
+
+    fn host(&self) -> Option<&HostControls> {
+        self.host.get()
     }
 
     fn home(&self) -> Option<ProfileHome> {
@@ -169,9 +199,11 @@ pub(super) fn open_desk(engine: &Arc<Engine>, handle: &Arc<NovaSurfaceHandle>) {
 /// Which question goes to a side chat stands here and not in Nova's prompt:
 /// that one is synced as a profile's soul, which has a limit.
 const MISSION_PRESENT_WORDS: &str = include_str!("../../../prompts/mission_present_tool.md");
+const MISSION_SETTINGS_WORDS: &str = include_str!("../../../prompts/mission_settings_tool.md");
+const MISSION_APP_WORDS: &str = include_str!("../../../prompts/mission_app_tool.md");
 
 /// Each tool's name, description and input schema.
-pub(super) fn nova_tool_specs() -> [(&'static str, &'static str, Value); 10] {
+pub(super) fn nova_tool_specs() -> [(&'static str, &'static str, Value); 12] {
     let reference = "Its reference, as in the state of things: 3f2a9c1e or 3f2a9c1e@mac.";
     let effort = json!({"type": "string", "enum": NOVA_EFFORTS, "description": "How hard it thinks. Leave it out for medium, which fits most work; high or xhigh for hard work, such as a design, a stubborn bug or a decision with much at stake."});
     let files = json!({"type": "array", "items": {"type": "integer", "minimum": 1}, "description": "Which files (pictures too) of the person's message go with it, counted from 1 in the order they sent them. Leave it out and all of them go. [] sends none. With no files in this message, the numbers are of the last ones they sent."});
@@ -266,12 +298,12 @@ pub(super) fn nova_tool_specs() -> [(&'static str, &'static str, Value); 10] {
         ),
         (
             MISSION_SCHEDULE_TOOL,
-            "Routines: work a profile does by itself, again and again, at set times. list them, create one, pause, resume, run_now or remove one. create wakes an agent for every run: only for work that takes thought each time. To watch or check something, have a project make a script automation instead (mission_start or mission_tell); those are listed here too, and paused, resumed, run or removed the same way.",
+            "Routines: work a profile does by itself, again and again, at set times. list them, create one, change one (its title, prompt or time: give what is to be new), pause, resume, run_now or remove one. create wakes an agent for every run: only for work that takes thought each time. To watch or check something, have a project make a script automation instead (mission_start or mission_tell); those are listed here too, and paused, resumed, run or removed the same way.",
             json!({
                 "type": "object",
                 "properties": {
-                    "action": {"type": "string", "enum": ["list", "create", "pause", "resume", "run_now", "remove"]},
-                    "routine": {"type": "string", "description": "pause, resume, run_now, remove: its reference from list."},
+                    "action": {"type": "string", "enum": ["list", "create", "change", "pause", "resume", "run_now", "remove"]},
+                    "routine": {"type": "string", "description": "change, pause, resume, run_now, remove: its reference from list."},
                     "profile": {"type": "string", "description": "create: who does it (id). list: only this profile."},
                     "title": {"type": "string", "description": "create: its name, under 60 characters."},
                     "prompt": {"type": "string", "description": "create: the brief for every run, complete in itself."},
@@ -350,15 +382,52 @@ pub(super) fn nova_tool_specs() -> [(&'static str, &'static str, Value); 10] {
             json!({
                 "type": "object",
                 "properties": {
-                    "show": {"type": "string", "enum": ["project", "file", "change", "profile", "decision", "history", "catch_up", "side_chat", "activity", "agents", "browser", "routines", "computers"]},
+                    "show": {"type": "string", "enum": ["project", "file", "change", "profile", "decision", "history", "catch_up", "side_chat", "activity", "agents", "browser", "routines", "computers", "settings"]},
                     "project": {"type": "string", "description": format!("show=project, file, change or side_chat. {reference}")},
                     "file": {"type": "string", "description": "show=file: which of the documents it made, by name; leave out for the first."},
                     "open": {"type": "boolean", "description": "show=project: also open it to read."},
                     "profile": {"type": "string", "description": "show=profile: its id. show=history: its id, or leave out for everybody's."},
                     "decision": {"type": "string", "description": "show=decision: its reference, like !7c1e02."},
-                    "suggestion": {"type": "string", "description": "show=decision, for a question only: the choice you would make."}
+                    "suggestion": {"type": "string", "description": "show=decision, for a question only: the choice you would make."},
+                    "page": {"type": "string", "enum": SettingsPage::NAMES, "description": "show=settings: which page."},
+                    "item": {"type": "string", "description": "show=settings: what to open there: a profile's id, a model provider's (its key), a plugin's (its setup)."}
                 },
                 "required": ["show"],
+                "additionalProperties": false
+            }),
+        ),
+        (
+            MISSION_SETTINGS_TOOL,
+            MISSION_SETTINGS_WORDS,
+            json!({
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "enum": ["list", "get", "set"]},
+                    "query": {"type": "string", "description": "list: words from a key or what it does."},
+                    "key": {"type": "string", "description": "get, set: the setting's key."},
+                    "value": {"description": "set: a string, number, true or false, a list, an object or null, as the setting takes it."},
+                    "computer": {"type": "string", "description": "Leave out unless the person named one; all for every linked one."}
+                },
+                "required": ["action"],
+                "additionalProperties": false
+            }),
+        ),
+        (
+            MISSION_APP_TOOL,
+            MISSION_APP_WORDS,
+            json!({
+                "type": "object",
+                "properties": {
+                    "do": {"type": "string", "enum": app::Deed::NAMES},
+                    "query": {"type": "string", "description": "plugins, skills: what it should be good for."},
+                    "name": {"type": "string", "description": "The plugin, skill, key or agent program; or the new name."},
+                    "url": {"type": "string", "description": "add_mcp_server: its address."},
+                    "project": {"type": "string", "description": reference},
+                    "model": {"type": "string", "description": "project_model: an agent or a model, in the person's words."},
+                    "preference": {"type": "string", "enum": ["prefer", "normal", "less_often", "manual_only"]},
+                    "computer": {"type": "string", "description": "Where, or which one. Leave out unless the person named one."}
+                },
+                "required": ["do"],
                 "additionalProperties": false
             }),
         ),

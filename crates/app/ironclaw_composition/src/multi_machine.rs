@@ -14,11 +14,13 @@ use async_trait::async_trait;
 use ironclaw_orchestrator::model::ThreadScope as OrchestratorScope;
 use ironclaw_orchestrator::operator_vault::OperatorSecretVault;
 use ironclaw_orchestrator::peer::PeerReceiver;
+use ironclaw_product_contracts::environment_access::EnvironmentAccessService;
 use ironclaw_product_contracts::operator_secrets::OperatorSecretValueStore;
 use ironclaw_product_contracts::peer::{
     AgentRequestService, OutsideAgentTools, PeerLinkRecords, PeerLinkService, PeerToolHandler,
     SecretReferenceReader,
 };
+use ironclaw_product_contracts::self_update::SelfUpdateService;
 use ironclaw_secrets::reference::{OnePasswordReferenceResolver, SecretReferenceResolver};
 use secrecy::SecretString;
 
@@ -61,6 +63,16 @@ impl RebornRuntime {
     /// The encrypted operator secret store (system scope).
     pub fn operator_secret_values(&self) -> Arc<dyn OperatorSecretValueStore> {
         crate::RuntimeOperatorSecretValueStore::shared(self.secret_store())
+    }
+
+    /// What only the host can do to itself, for Nova's tools: this
+    /// installation's updates and its name.
+    pub fn install_host_controls(
+        &self,
+        updates: Arc<dyn SelfUpdateService>,
+        access: Arc<dyn EnvironmentAccessService>,
+    ) {
+        self.nova_surface.controls_host(updates, access);
     }
 
     /// Install multi-machine work: `links` reaches the other environments,
