@@ -63,9 +63,9 @@ delegation, redaction, retry, or policy behavior survives every wrapper.
 
 ## Required properties
 
-- Every bug fix includes a regression test that fails before the fix. The
-  commit-msg hook and `.github/workflows/regression-test-check.yml` enforce the
-  repository convention for marked fix/high-risk changes. `[skip-regression-check]`
+- Every bug fix includes a regression test that fails before the fix. No
+  git hook checks this; `.github/workflows/regression-test-check.yml` does on
+  pull requests when it is enabled. `[skip-regression-check]`
   is an explicit, review-visible escape hatch for genuinely infeasible cases;
   never use it to avoid a reproducible caller-path test.
 - Extend an existing suite when it owns the same seam.

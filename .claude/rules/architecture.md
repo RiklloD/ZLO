@@ -144,7 +144,7 @@ mechanical check is "does this file have a tracking issue."
 The rules above are deliberately split across enforcement layers
 because each layer catches a different failure mode.
 
-| Smell | Pre-commit script | CI / clippy | Code review | Agent-facing (this file) |
+| Smell | Safety script (by hand) | CI / clippy | Code review | Agent-facing (this file) |
 |---|---|---|---|---|
 | 1. `too_many_arguments` allow | yes — `ARCH-SPRAWL` annotation grep | clippy default already fires | required | yes |
 | 2. `Option<Arc<…>>` + `with_*` | yes — `ARCH-SPRAWL` paired-pattern grep | — | required | yes |
@@ -154,10 +154,10 @@ because each layer catches a different failure mode.
 
 ### Why this split
 
-- **Pre-commit catches the mechanical patterns.** `scripts/pre-commit-safety.sh`
+- **The safety script catches the mechanical patterns.** `scripts/pre-commit-safety.sh`
   runs an `ARCH-SPRAWL` check for #1 (annotation grep), #2 (paired field/builder
   patterns), #4 (repeated known downstream-call smoke alarms), and #5 (line
-  count). These are cheap, deterministic, and run on every commit. #3 stays
+  count). These are cheap, deterministic, and run by hand; no git hook runs them. #3 stays
   review-only because identity re-derivation requires semantic code reading.
 - **CI / clippy catches what compilers can express.** clippy already
   emits `too_many_arguments`. The rule is "don't silence it without
@@ -195,7 +195,7 @@ exempt without a plan link is a violation, not an exception.
   this rule.
 - **Test code.** Tests are allowed to construct things with the
   full Arc bag explicitly when that makes the test clearer.
-  `#[cfg(test)]` blocks are skipped by the pre-commit check.
+  `#[cfg(test)]` blocks are skipped by the safety script.
 - **Generated code.** WIT bindings, `serde` derive output, and
   similar machine-emitted code are exempt (they are not what a
   reader maintains).

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-# Hermetic git env: see the note in .githooks/pre-push.
+# Hermetic git env: an inherited GIT_DIR would point test fixtures at this repository.
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY \
     GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR GIT_PREFIX GIT_NAMESPACE
 

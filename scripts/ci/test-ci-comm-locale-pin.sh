@@ -49,8 +49,7 @@ assert_failure() {
 # inspected as whole commands; comment lines are then dropped, and compound
 # commands are split at `;`, `&`, and `|` so each invocation is inspected
 # independently (a pinned comm must not excuse an unpinned one on the same
-# logical line). `find -L` follows the .githooks symlinks to their tracked
-# targets; build caches are pruned. This file is excluded: it deliberately
+# logical line). Build caches are pruned. This file is excluded: it deliberately
 # runs unpinned comm to prove the failure mode.
 scan_unpinned_comm() {
     sed -e ':a' -e '/\\$/{N; s/\\\n[[:space:]]*/ /; ba' -e '}' "$1" \
@@ -82,7 +81,7 @@ while IFS= read -r -d '' file; do
     if [ -n "$hits" ]; then
         unpinned="${unpinned}${file}: ${hits}"$'\n'
     fi
-done < <(find -L "$ROOT_DIR/scripts/ci" "$ROOT_DIR/.githooks" \
+done < <(find -L "$ROOT_DIR/scripts/ci" \
     -name __pycache__ -prune -o -type f \
     ! -name "$(basename "${BASH_SOURCE[0]}")" -print0)
 if [ -z "$unpinned" ]; then

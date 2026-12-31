@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 # Pre-commit safety checks for common issues caught by AI code reviewers.
 #
-# Can be run standalone: bash scripts/pre-commit-safety.sh
-# Or installed as a git pre-commit hook via dev-setup.sh.
+# Run by hand: bash scripts/pre-commit-safety.sh (no git hook runs it).
 #
 # Checks staged .rs files for:
 #   1. Unsafe UTF-8 byte slicing (panics on multi-byte chars)

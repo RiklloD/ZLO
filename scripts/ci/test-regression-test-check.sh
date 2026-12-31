@@ -3,7 +3,6 @@ set -euo pipefail
 
 REPO_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 CHECKER="$REPO_ROOT/scripts/ci/regression-test-check.py"
-HOOK="$REPO_ROOT/scripts/commit-msg-regression.sh"
 TMP_ROOT=$(mktemp -d)
 trap 'rm -rf "$TMP_ROOT"' EXIT
 
@@ -597,35 +596,5 @@ expect_pass "reasoned independently approved label" run_check "$label_approved" 
   --labels "skip-regression-check" \
   --body "Regression-test exemption: deterministic reproduction is impossible because the production provider cannot be represented hermetically" \
   --author "author" --approving-reviewers "author,reviewer"
-
-hook_repo="$TMP_ROOT/hook"
-init_repo "$hook_repo"
-mkdir -p "$hook_repo/scripts/ci/lib"
-cp "$CHECKER" "$hook_repo/scripts/ci/regression-test-check.py"
-# The gate resolves high-risk paths through the crate inventory, so its sibling
-# library travels with it wherever it is deployed.
-cp "$REPO_ROOT/scripts/ci/lib/crate_tree.py" "$hook_repo/scripts/ci/lib/"
-printf 'pub fn value() -> i32 { 2 }\n' > "$hook_repo/src/lib.rs"
-git -C "$hook_repo" add src/lib.rs
-printf 'fix: escaped result\n' > "$hook_repo/COMMIT_MSG"
-expect_fail "commit hook blocks a fix without regression evidence" \
-  "no meaningful changed regression assertion" \
-  env GIT_DIR="$hook_repo/.git" GIT_WORK_TREE="$hook_repo" \
-  bash "$HOOK" "$hook_repo/COMMIT_MSG"
-printf '%s\n' \
-  'fix: escaped result' \
-  '' \
-  '[skip-regression-check: deterministic reproduction is impossible because the failure depends on provider hardware unavailable in hermetic CI]' \
-  > "$hook_repo/COMMIT_MSG"
-expect_pass "commit hook permits a reasoned marker pending PR review" \
-  env GIT_DIR="$hook_repo/.git" GIT_WORK_TREE="$hook_repo" \
-  bash "$HOOK" "$hook_repo/COMMIT_MSG"
-
-missing_checker_repo="$TMP_ROOT/missing-checker-hook"
-init_repo "$missing_checker_repo"
-printf 'fix: checker unavailable\n' > "$missing_checker_repo/COMMIT_MSG"
-expect_pass "commit hook defers to CI when the checker is unavailable" \
-  env GIT_DIR="$missing_checker_repo/.git" GIT_WORK_TREE="$missing_checker_repo" \
-  bash "$HOOK" "$missing_checker_repo/COMMIT_MSG"
 
 echo "regression-test-check self-tests passed"

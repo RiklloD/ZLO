@@ -172,7 +172,7 @@ Follow IronClaw conventions:
 - `crate::` imports
 - No `.unwrap()` in production
 - Dual-backend parity if persistence touched and the crate branches on backend (see the IronClaw-specific checks above)
-- Regression test for every bug fix (enforced by commit-msg hook; bypass only with `[skip-regression-check]` if genuinely not feasible)
+- Regression test for every bug fix (use `[skip-regression-check]` only if genuinely not feasible)
 
 After all fixes implemented, proceed to Phase 4.
 
@@ -294,7 +294,7 @@ If any condition NOT met, report what's blocking and let the user decide.
 - **Read before judging.** Never comment on code you haven't read in full. Verify line numbers.
 - **Be specific.** "Line 42 returns 404 but should return 400 because X" not "this might have issues."
 - **Fix the pattern, not just the instance.** When fixing a bug, grep for the same pattern across `src/`.
-- **Respect the commit-msg hook.** Bug fixes need regression tests. Use `[skip-regression-check]` only if genuinely not feasible.
+- Bug fixes need regression tests. Use `[skip-regression-check]` only if genuinely not feasible.
 - **Don't over-fix.** Only change what was flagged. Don't refactor surrounding code or add improvements beyond the review scope.
 - **Credit original authors.** If taking over someone else's PR, credit them in commits and comments.
 - **No secrets in comments.** Never include customer data, credentials, or PII in GitHub comments.

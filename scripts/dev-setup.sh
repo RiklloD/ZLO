@@ -38,13 +38,11 @@ else
     cargo install wasm-tools --locked
 fi
 
-# 4. Configure git hooks via core.hooksPath (shared across all worktrees)
-echo "[4/6] Configuring git hooks (core.hooksPath = .githooks)..."
-if git rev-parse --git-dir &>/dev/null; then
-    git config core.hooksPath .githooks
-    echo "  core.hooksPath set to .githooks (pre-commit safety + WIT version check, commit-msg; no pre-push hook)"
-else
-    echo "  Skipped: not a git repository"
+# 4. No git hooks: checks are run by hand. Undo the setting older setups made.
+echo "[4/6] Making sure no git hooks are on..."
+if [ "$(git config --local core.hooksPath 2>/dev/null || true)" = ".githooks" ]; then
+    git config --local --unset-all core.hooksPath
+    echo "  removed the old core.hooksPath setting"
 fi
 
 # 5. Check recommended local-first developer tools

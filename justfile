@@ -7,7 +7,7 @@ set shell := ["bash", "-euo", "pipefail", "-c"]
 default:
     @just --list
 
-# First-time local setup: WASM target, git hooks, tool checks, backend check
+# First-time local setup: WASM target, tool checks, backend check
 setup:
     ./scripts/dev-setup.sh
 

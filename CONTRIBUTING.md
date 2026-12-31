@@ -8,7 +8,7 @@ cd ironclaw
 ./scripts/dev-setup.sh
 ```
 
-This installs the Rust toolchain, WASM targets, git hooks, and runs initial checks.
+This installs the Rust toolchain, WASM targets, and runs initial checks.
 
 ## How to Contribute
 
