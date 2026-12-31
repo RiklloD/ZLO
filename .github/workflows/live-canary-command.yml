@@ -76,6 +76,11 @@ jobs:
             esac
           fi
 
+          if [ "${#cases}" -gt 256 ]; then
+            gh pr comment "$PR" --repo "$REPO" --body "Could not parse \`/canary\` cases argument (maximum 256 characters)."$'\n\n'"$usage"
+            exit 0
+          fi
+
           if ! printf '%s' "$cases" | grep -Eq '^(all|[A-Za-z0-9_.:-]+(,[A-Za-z0-9_.:-]+)*)$'; then
             gh pr comment "$PR" --repo "$REPO" --body "Could not parse \`/canary\` cases argument."$'\n\n'"$usage"
             exit 0
