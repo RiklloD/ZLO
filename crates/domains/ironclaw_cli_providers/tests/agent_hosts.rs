@@ -571,6 +571,8 @@ while IFS= read -r line; do
       SRV=$(printf '%s' "$line" | sed -n 's/.*"name":"\(ironclaw_[0-9a-f]*\)".*/\1/p')
       mkdir -p "$GEMINI_HOME/antigravity-acp/conversations"
       sqlite3 "$DB" "CREATE TABLE IF NOT EXISTS steps (idx integer PRIMARY KEY, step_type integer NOT NULL DEFAULT 0, step_payload blob);" 2>/dev/null
+      # Before the first prompt, as agy has it: the driver looks at the columns once.
+      [ "$MODE" = steerlog ] && sqlite3 "$DB" "ALTER TABLE steps ADD COLUMN status integer NOT NULL DEFAULT 0;"
       if [ "$MODE" = probeown ]; then
         mkdir -p "$GEMINI_HOME/antigravity-acp/brain/acp-1"
         sqlite3 "$DB" "CREATE TABLE trajectory_metadata_blob (data blob); INSERT INTO trajectory_metadata_blob VALUES (X'$(blob)');"
@@ -659,8 +661,7 @@ while IFS= read -r line; do
         printf 'E1230 12:00:00.000001 7 store.go:1] save step: write x.db: no space left on device\nSIGABRT: abort\ngoroutine 1\n' > "$GEMINI_HOME/antigravity-acp/log/acp-server-20261230_120000-$$.log"
         exit 2
       elif [ "$MODE" = steerlog ]; then
-        P1=$id; sqlite3 "$DB" "ALTER TABLE steps ADD COLUMN status integer NOT NULL DEFAULT 0;"
-        chunk "Roses are "
+        P1=$id; chunk "Roses are "
       elif [ "$MODE" = e404 ] || [ "$MODE" = e404twice ] || [ "$MODE" = netdrop ]; then
         if [ -z "$N1" ] || [ "$MODE" = e404twice ]; then
           DROP='NOT_FOUND (code 404): Requested entity was not found.'
