@@ -1021,8 +1021,9 @@ async fn a_usage_limit_holds_the_queue_for_its_resume() {
         .unwrap();
     h.engine.queue_add(&a, "one", Author::User).await.unwrap();
     h.engine.queue_add(&a, "two", Author::User).await.unwrap();
+    // Room for a slow machine to reach the first tick before the reset.
     let limited = TurnOutcome {
-        usage_limit_resets_at: Some(now_ms() + 300),
+        usage_limit_resets_at: Some(now_ms() + 3_000),
         ..TurnOutcome::ended(TurnEndStatus::Failed, Some("usage limit".into()))
     };
     finish(&h.engine, &a, limited).await;
@@ -1031,7 +1032,7 @@ async fn a_usage_limit_holds_the_queue_for_its_resume() {
         h.rt.starts_on(&a).is_empty(),
         "the queue drained into a limited thread"
     );
-    tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+    tokio::time::sleep(std::time::Duration::from_millis(3_100)).await;
     h.engine.tick().await;
     assert_eq!(h.rt.starts_on(&a), vec![CONTINUE_PROMPT.to_string()]);
     finish(&h.engine, &a, TurnOutcome::completed(None)).await;

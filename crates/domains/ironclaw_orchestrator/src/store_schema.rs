@@ -150,7 +150,7 @@ mod tests {
     /// SHA-256 over every `orch_*` object of a new database. A change here is
     /// a schema change: bump [`CURRENT_SCHEMA_VERSION`], then update this.
     const SCHEMA_FINGERPRINT: (i64, &str) = (
-        11,
+        12,
         "f26f23c0f8ec6821f7fd6b531c6a26e7c7db4cae003899e531d96443789663b9",
     );
 
