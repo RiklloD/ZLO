@@ -57,6 +57,9 @@ env:
 jobs:
   build:
     name: Build & Push
+    # The hourly :staging image goes to nearaidev/ironclaw, for which only the upstream repository
+    # has a token. Elsewhere the schedule would build for up to an hour and fail at the push.
+    if: github.event_name != 'schedule' || github.repository == 'nearai/ironclaw'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
