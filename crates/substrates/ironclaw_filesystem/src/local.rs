@@ -624,7 +624,7 @@ impl RootFilesystem for DiskFilesystem {
 
     async fn delete(&self, path: &VirtualPath) -> Result<(), FilesystemError> {
         if self
-            .mounts
+            .mounts()
             .iter()
             .any(|mount| mount.virtual_root.as_str() == path.as_str())
         {

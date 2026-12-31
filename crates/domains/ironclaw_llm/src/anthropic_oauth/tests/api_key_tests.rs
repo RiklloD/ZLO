@@ -478,7 +478,7 @@ async fn api_key_lists_models_with_key_auth() {
     let models = provider.list_models().await.expect("models listed");
     assert_eq!(models, ["claude-opus-4-6", "claude-haiku-4-5"]);
     let request = captured(request).await;
-    assert_eq!(request.request_line, "GET /v1/models HTTP/1.1");
+    assert_eq!(request.request_line, "GET /v1/models?limit=1000 HTTP/1.1");
     assert_eq!(request.header("x-api-key"), Some("sk-ant-test-key"));
 }
 
