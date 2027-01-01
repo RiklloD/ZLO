@@ -36,16 +36,8 @@ impl Engine {
     /// The link a caller's reads are fenced to: linked work below full
     /// access sees only its link's threads. `None`: the caller's scope.
     pub(crate) async fn read_fence(&self, ctx: &CallContext) -> Result<Option<ThreadId>> {
-        let origin = match self.store.link_origin(&ctx.thread_id).await? {
-            Some(origin) => origin,
-            None => match self.store.task_for_child(&ctx.thread_id).await? {
-                // A link child's subagent: fenced like the child.
-                Some(task) => match self.store.link_origin(&task.root_thread).await? {
-                    Some(origin) => origin,
-                    None => return Ok(None),
-                },
-                None => return Ok(None),
-            },
+        let Some(origin) = self.linked_from(&ctx.thread_id).await? else {
+            return Ok(None);
         };
         if origin.access == PeerLinkAccess::Full {
             return Ok(None);
