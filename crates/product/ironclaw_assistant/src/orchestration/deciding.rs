@@ -75,6 +75,16 @@ pub(super) fn is_hers(action: Option<&str>) -> bool {
     action.is_some_and(|id| id.starts_with(HER_ACTION))
 }
 
+/// The thread whose gate the person resolves with `input`; `None` when Nova
+/// does it for them.
+pub(super) fn resolved_by_person(input: &serde_json::Value) -> Option<ThreadId> {
+    let body: ProductResolveGateRequest = serde_json::from_value(input.clone()).ok()?; // silent-ok: the command itself refuses it
+    if is_hers(body.client_action_id.as_deref()) {
+        return None;
+    }
+    ThreadId::new(body.thread_id.as_deref()?).ok() // silent-ok: as above
+}
+
 async fn asked(
     store: &Store,
     bridge: Option<&CliBridge>,

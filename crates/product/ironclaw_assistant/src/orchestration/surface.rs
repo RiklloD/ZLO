@@ -54,7 +54,7 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
-use super::deciding::{Deciding, is_hers};
+use super::deciding::{Deciding, is_hers, resolved_by_person};
 use super::external;
 use super::inbox;
 use super::parked;
@@ -406,6 +406,18 @@ impl OrchestratedProductSurface {
                 tracing::debug!(?error, "mentions: sender cannot read the thread");
                 false
             }
+        }
+    }
+
+    /// The person resolved a gate of `thread`: a project Nova had given back
+    /// to them goes on with her.
+    async fn person_answered(&self, thread: Option<&ThreadId>) {
+        if let Some(id) = thread {
+            let now = ironclaw_orchestrator::model::now_ms();
+            soft(
+                "back to Nova",
+                self.engine.store().care_answered(id, now).await,
+            );
         }
     }
 
@@ -1581,6 +1593,7 @@ impl ProductSurface for OrchestratedProductSurface {
                     &request.input,
                 )
                 .await;
+                let resolved = resolved_by_person(&request.input);
                 if let Some(bridge) = &self.bridge
                     && let Ok(body) =
                         serde_json::from_value::<ProductResolveGateRequest>(request.input.clone())
@@ -1643,6 +1656,7 @@ impl ProductSurface for OrchestratedProductSurface {
                         external::resolve_gate(bridge, &id, run, gate_ref, answer)?
                     };
                     soft("keep decision", deciding.keep(self.engine.store()).await);
+                    self.person_answered(resolved.as_ref()).await;
                     self.mission_hints.notify_caller(
                         &caller,
                         MissionHintKind::Attention,
@@ -1655,6 +1669,7 @@ impl ProductSurface for OrchestratedProductSurface {
                 }
                 let res = self.inner.invoke(caller.clone(), request).await?;
                 soft("keep decision", deciding.keep(self.engine.store()).await);
+                self.person_answered(resolved.as_ref()).await;
                 self.mission_hints
                     .notify_caller(&caller, MissionHintKind::Attention, None);
                 Ok(res)

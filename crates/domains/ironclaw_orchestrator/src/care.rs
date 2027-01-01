@@ -241,6 +241,21 @@ impl Store {
         Ok(())
     }
 
+    /// The person answered what `thread`, or the project it helps, waited at.
+    /// When she had given that project back, they did their part with it: it
+    /// is hers again, and no longer waits on them.
+    pub async fn care_answered(&self, thread: &ThreadId, now: Millis) -> Result<()> {
+        self.exec(
+            "UPDATE orch_care SET state = 'looking', since = ?2, updated_at = ?2, \
+               due_at = NULL, note = NULL \
+             WHERE state = 'handed_back' AND thread_id = COALESCE( \
+               (SELECT root_thread FROM orch_tasks WHERE child_thread = ?1 LIMIT 1), ?1)",
+            vec![s(thread.as_str()), Value::Integer(now)],
+        )
+        .await?;
+        Ok(())
+    }
+
     /// The person sees to `thread` themselves from now on.
     pub async fn care_end(&self, thread: &ThreadId, now: Millis) -> Result<()> {
         self.exec(
@@ -647,6 +662,42 @@ mod tests {
     use super::*;
     use crate::repo_tests::{GIT, fixture, sh};
     use crate::tests::{harness, tid};
+
+    /// The person's answer to a helper counts for its project, and only for
+    /// one she had given back.
+    #[tokio::test]
+    async fn an_answer_takes_back_only_what_was_handed_back() {
+        let h = harness().await;
+        let store = h.engine.store();
+        let (root, child) = (tid("root"), tid("child"));
+        store
+            .exec(
+                "INSERT INTO orch_tasks (id, parent_thread, child_thread, root_thread, depth, \
+                   title, role, runtime_id, prompt, status, created_at) \
+                 VALUES ('t', 'root', 'child', 'root', 1, 't', 'general', 'r', 'p', 'running', 1)",
+                vec![],
+            )
+            .await
+            .unwrap();
+        let step = CareStep {
+            at: 2,
+            did: "person".into(),
+            said: "Sign in.".into(),
+        };
+        for (state, after) in [
+            (CareState::HandedBack, CareState::Looking),
+            (CareState::Done, CareState::Done),
+        ] {
+            store.care_begin(&root, 1).await.unwrap();
+            let care = store.care(&root).await.unwrap().unwrap();
+            let decided = store.care_decided(&care, "stop", state, None, &step);
+            assert!(decided.await.unwrap());
+            store.care_answered(&child, 3).await.unwrap();
+            let care = store.care(&root).await.unwrap().unwrap();
+            assert_eq!(care.state, after);
+            assert_eq!(care.note.is_none(), after == CareState::Looking);
+        }
+    }
 
     #[test]
     fn a_decision_is_read_or_nothing_is_done() {

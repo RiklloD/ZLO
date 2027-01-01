@@ -326,6 +326,61 @@ async fn nova_answers_its_questions_and_no_permission() {
     assert_eq!(here.map().await.attention.len(), 1);
 }
 
+/// She gives a question back that only the person can answer. Their answer is
+/// all it takes: the project waits on them no longer, though they wrote nothing
+/// in its thread.
+#[tokio::test]
+async fn an_answered_question_no_longer_waits_on_the_person() {
+    let here = house().await;
+    here.profile("lab", "Lab", |_| {}).await;
+    here.project(FLATS, "lab", "The course page").await;
+    here.writes(FLATS, "Read the comments").await;
+    here.works(FLATS).await;
+    let store = here.engine.store();
+    let form = json!({"question_form": {"fields": [{
+        "id": "q1", "label": "Can you sign in?", "required": true,
+        "kind": {"type": "choice", "options": [{"label": "Signed in"}, {"label": "Later"}]},
+    }]}});
+    let row = CliApprovalRecord {
+        gate_ref: "gate:question-1".into(),
+        thread_id: tid(FLATS),
+        run_id: "run-1".into(),
+        tool_name: "ask_user".into(),
+        body: Some(form.to_string()),
+        requested_at: now_ms(),
+        decision: None,
+        reason: None,
+        decided_at: None,
+    };
+    store.cli_approval_opened(&row).await.unwrap();
+    let (keeper, _model) = keeper(&here, &["Do: person\nSay: Sign in to the course page."]);
+    keeper.pass().await;
+    assert_eq!(here.care(FLATS).await, Some(CareState::HandedBack));
+    assert_eq!(here.map().await.attention[0].question, "Can you sign in?");
+
+    let answer = |action: &str| {
+        json!({
+            "thread_id": FLATS, "run_id": "run-1", "gate_ref": "gate:question-1",
+            "resolution": "answered", "client_action_id": action,
+            "answer": {"values": {"q1": ["Signed in"]}},
+        })
+    };
+    // Nova's own action is no word of theirs.
+    here.invoke(RESOLVE_GATE_COMMAND_ID, answer("nova-care-1"))
+        .await;
+    assert_eq!(here.care(FLATS).await, Some(CareState::HandedBack));
+    here.invoke(RESOLVE_GATE_COMMAND_ID, answer("press-1"))
+        .await;
+    let closed = ironclaw_orchestrator::cli_approvals::CliApprovalDecision::Allowed;
+    store
+        .cli_approval_closed("gate:question-1", closed, None, now_ms())
+        .await
+        .unwrap();
+    let waits = here.map().await.attention;
+    assert!(waits.is_empty(), "{:?}", waits[0].question);
+    assert_eq!(here.care(FLATS).await, Some(CareState::Looking));
+}
+
 /// What only the person can do comes to them, and so does a project no model
 /// answers for.
 #[tokio::test]
