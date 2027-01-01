@@ -123,11 +123,13 @@ if [ "$(cat vendor/.stamp 2>/dev/null || true)" != "$stamp" ]; then
   rm -rf vendor/blood/.git vendor/blood/pkg/ui/{android,examples,web,terminal,inbox,desktop}
   # A member of this workspace names its files relative to it, not to Blood's, and has the packages
   # beside it from Blood.
-  # (`-i.was`: the one spelling both GNU's and macOS's sed take.)
+  # (`-i.was`: the one spelling both GNU's and macOS's sed take. macOS's knows no `\|`.)
   find vendor/blood/pkg -name package.blood -exec sed -i.was \
     -e 's#"pkg/#"vendor/blood/pkg/#g' -e '/^ *test_deps:/d' -e '/^ *test_caps:/d' \
     -e '/Batch { name: "tests"/d' \
-    -e 's#Dep { name: "\(color\|gpu\|motion\)" }#Dep { name: "\1", source: .Blood }#' {} +
+    -e 's#Dep { name: "color" }#Dep { name: "color", source: .Blood }#' \
+    -e 's#Dep { name: "gpu" }#Dep { name: "gpu", source: .Blood }#' \
+    -e 's#Dep { name: "motion" }#Dep { name: "motion", source: .Blood }#' {} +
   if [ "$(uname -s)" = Linux ]; then
     # wgpu-native is the one from $WGPU, not whatever /usr/local may hold. A package's
     # paths stay inside it, so its headers and library are copied in.

@@ -405,16 +405,18 @@ int main(void) {
     pick(@"Redo");
     CHECK("Redo is Shift, Command and Z", heard(host, 7, 3, 'z'));
 
-    for (int up = 0; up < 2; up++) {
-      [NSApp postEvent:[NSEvent mouseEventWithType:up ? NSEventTypeRightMouseUp : NSEventTypeRightMouseDown location:NSMakePoint(500, 300) modifierFlags:NSEventModifierFlagShift
-                                         timestamp:0 windowNumber:win.windowNumber context:nil eventNumber:0 clickCount:1 pressure:1] atStart:NO];
-      CHECK(up ? "and its release" : "a right press", heard(host, up ? 5 : 4, 1u << 16 | 2, 500 * 16));
-    }
-    // AppKit gives a left press to no window that is not shown, so the view gets it from here.
+    // AppKit gives a press to no window that is not shown, so the view gets it from here.
     NSEvent *(^left)(NSEventType, NSEventModifierFlags) = ^(NSEventType type, NSEventModifierFlags held) {
       return [NSEvent mouseEventWithType:type location:NSMakePoint(400, 200) modifierFlags:held timestamp:0 windowNumber:win.windowNumber context:nil eventNumber:0 clickCount:1 pressure:1];
     };
     NSView *picture = [win.contentView hitTest:NSMakePoint(400, 200)];
+    NSEvent *(^right)(NSEventType) = ^(NSEventType type) {
+      return [NSEvent mouseEventWithType:type location:NSMakePoint(500, 300) modifierFlags:NSEventModifierFlagShift timestamp:0 windowNumber:win.windowNumber context:nil eventNumber:0 clickCount:1 pressure:1];
+    };
+    [picture rightMouseDown:right(NSEventTypeRightMouseDown)];
+    CHECK("a right press", heard(host, 4, 1u << 16 | 2, 500 * 16));
+    [NSApp postEvent:right(NSEventTypeRightMouseUp) atStart:NO];
+    CHECK("and its release", heard(host, 5, 1u << 16 | 2, 500 * 16));
     [picture mouseDown:left(NSEventTypeLeftMouseDown, NSEventModifierFlagControl)];
     CHECK("Control and a click are a right press", heard(host, 4, 1u << 16, 400 * 16));
     [NSApp postEvent:left(NSEventTypeLeftMouseUp, 0) atStart:NO];
