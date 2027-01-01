@@ -25,6 +25,8 @@ mod cli_token_login;
 mod device_scopes;
 mod environment_access;
 mod games;
+#[cfg(test)]
+mod nova_reach_tests;
 mod oidc;
 mod operator_observability;
 mod outside_mcp;
@@ -76,7 +78,7 @@ pub use outside_mcp::outside_mcp_route_mount;
 pub use peer_client::{HttpPeerLinkService, transport_allowed};
 pub use peer_routes::{PeerRouteConfig, peer_route_mount};
 pub use product_auth::{ProductAuthRouteMount, ProductAuthRouteState, product_auth_route_mount};
-pub use self_update::{SelfUpdateError, SelfUpdateService, self_update_route_mount};
+pub use self_update::self_update_route_mount;
 pub use triage::{TriageError, TriageService, triage_route_mount};
 pub use webui_rate_limit::RateLimitConfigError;
 pub use webui_serve::{

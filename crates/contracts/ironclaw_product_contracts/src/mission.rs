@@ -605,6 +605,8 @@ pub enum MissionPresentAction {
     /// Put `message`, the person's own question, to the side chat of
     /// `thread_id` and open it there.
     OpenSideChat,
+    /// Open a page of Settings (`settings`), on one thing there if it names one.
+    OpenSettings,
     /// An action this build does not know (a newer gateway's): ignored.
     #[serde(other)]
     Unknown,
@@ -623,6 +625,67 @@ pub enum MissionPlace {
     /// A place this build does not know (a newer gateway's): ignored.
     #[serde(other)]
     Unknown,
+}
+
+/// A page of Settings, for [`MissionPresentAction::OpenSettings`]. The names
+/// are the app's own (`tools/ironclaw_blood/app/nav/nav.blood`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SettingsPage {
+    General,
+    Appearance,
+    Voice,
+    Notifications,
+    Providers,
+    Profiles,
+    Threads,
+    Memory,
+    Skills,
+    Plugins,
+    Hooks,
+    Permissions,
+    Keys,
+    Automations,
+    Projects,
+    Files,
+    Computers,
+    Usage,
+    Traces,
+    Operator,
+}
+
+impl SettingsPage {
+    pub const NAMES: [&'static str; 20] = [
+        "general",
+        "appearance",
+        "voice",
+        "notifications",
+        "providers",
+        "profiles",
+        "threads",
+        "memory",
+        "skills",
+        "plugins",
+        "hooks",
+        "permissions",
+        "keys",
+        "automations",
+        "projects",
+        "files",
+        "computers",
+        "usage",
+        "traces",
+        "operator",
+    ];
+}
+
+/// Where in Settings.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MissionSettingsPlace {
+    pub page: SettingsPage,
+    /// A profile's, a model provider's or a plugin's id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item: Option<String>,
 }
 
 /// Proposed project start awaiting explicit human confirmation (when Nova
@@ -663,6 +726,9 @@ pub struct MissionPresentDirective {
     /// With [`MissionPresentAction::OpenFile`]: its path.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file: Option<String>,
+    /// With [`MissionPresentAction::OpenSettings`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings: Option<MissionSettingsPlace>,
 }
 
 /// One SSE frame on `mission.events`.

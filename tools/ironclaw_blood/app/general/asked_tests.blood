@@ -27,6 +27,58 @@ test "every value a preference offers is taken, and is what it says then" {
     }
 }
 
+/// What the app writes down for itself as it is used: no choice of the person's that a page offers.
+priv const KEPT: [str; 32] = [
+    "version", "recent_models", "provider_order", "sidebar_width", "side_open", "side_width", "side_tab", "work_open", "work_width", "work_tab",
+    "side_chats", "project_folders", "last_project", "thread_details_items", "open_in_editor", "thread_worktrees", "spellcheck", "config_sync_off",
+    "tailnet_offer_dismissed", "agent_links_declined", "pinned_profiles", "output_pins", "profile_sections", "mission_seats", "mission_slots",
+    "mission_held", "mission_dials", "mission_sizes", "mission_place", "mission_declined", "mission_reminded", "mission_quiet_from"
+]
+/// Set by hand, and why.
+priv const BY_HAND: [(str, str); 1] = [("tuning", "a knob is turned while its movement is watched")]
+
+test "a preference is one an agent may set, or says why it is not" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.testing.state()
+        // Where the preference goes by another name.
+        let named: [(str, str); 11] = [
+            ("theme", "dark_theme"), ("ui_font_size", "text_size"), ("status_bar_hidden", "status_bar"), ("sidebar_hidden", "sidebar"),
+            ("signal_matrix_picker", "matrix_picker"), ("mission_settle_hours", "settle_hours"), ("mission_park_hours", "park_hours"),
+            ("mission_presence", "reach"), ("mission_quiet_until", "quiet_minutes"), ("frosted_menus", "frosted_menus"), ("tone", "tone")
+        ]
+        let there = [x.key.clone() for x in all(s)]
+        // Its switch is there on a Mac alone.
+        there.push("app.translucent")
+        for key in s.prefs.keys().keys_view() {
+            let name = key.clone()
+            for (own, told) in named { if own == key { name = told.clone() } }
+            let set = there.contains("app.$name")
+            let excused = KEPT.any({ k => k == key }) || BY_HAND.any({ b => b.0 == key })
+            assert set != excused
+        }
+    }
+}
+
+test "quiet, the desk and how the person is reached are set as the garden sets them" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.testing.state()
+        assert say(mut s, "app.quiet_minutes", "90") is .None
+        assert zlo.mission.quiet.is_on(s) && now(s, "app.quiet_minutes") == "90"
+        assert say(mut s, "app.quiet_minutes", "0") is .None
+        assert !zlo.mission.quiet.is_on(s) && now(s, "app.quiet_minutes") == "0"
+        assert say(mut s, "app.quiet_minutes", "999999") is .Some(_)
+        assert say(mut s, "app.quiet_minutes", r#""a while""#) is .Some(_)
+        // Asked for what is so already, the desk stays as it is.
+        let was = s.frame.sidebar_open
+        assert say(mut s, "app.sidebar", "$was") is .None
+        assert s.frame.sidebar_open == was
+        assert say(mut s, "app.sidebar", "${!was}") is .None
+        assert s.frame.sidebar_open == !was
+        assert say(mut s, "app.reach", r#""away""#) is .None
+        assert zlo.mission.desk.bell.reach(s) is .Away
+    }
+}
+
 test "a wallpaper is a painted sky or a file, and what does not fit changes nothing" {
     provide { std.sys.Random.Fixed } {
         let s = zlo.testing.state()

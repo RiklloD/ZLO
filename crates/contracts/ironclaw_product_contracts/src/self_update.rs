@@ -16,6 +16,7 @@
 //! [`OPERATOR_UPDATE_INSTALL_PATH`] later swaps the staged build in and
 //! restarts. [`UpdateStatus::staged`] says what is downloaded.
 
+use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
@@ -254,6 +255,70 @@ impl UpdateErrorCode {
             Self::InvalidExpect => "invalid_expect",
         }
     }
+}
+
+/// Why a self-update call was refused. The transport maps each variant to a
+/// fixed status and code; detail for the operator travels in `message`.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum SelfUpdateError {
+    /// `[update] method` is `none`.
+    #[error("self-update is not set up on this machine")]
+    NotConfigured,
+    /// Another update holds the lock.
+    #[error("an update is already running")]
+    AlreadyRunning,
+    /// The fetch or the checkout refused the check (dirty, diverged,
+    /// unreachable remote). The message is operator-facing and holds no
+    /// secret; the implementor logged the rest.
+    #[error("update check failed: {0}")]
+    CheckFailed(String),
+    /// Self-update cannot be turned on from here: no source checkout this
+    /// backend was built from, or it is not a usable checkout. The message
+    /// is operator-facing and holds no secret.
+    #[error("self-update cannot be turned on: {0}")]
+    NoCheckout(String),
+    /// An install was asked for, but nothing is downloaded.
+    #[error("no downloaded update to install")]
+    NothingStaged,
+    /// This build cannot download now and install later.
+    #[error("this build updates in one go")]
+    DownloadUnsupported,
+    /// The staged build is not the one the install named.
+    #[error("the downloaded update changed")]
+    StagedChanged,
+    /// The update records or the job could not be read or started; the
+    /// implementor logged the cause.
+    #[error("self-update is unavailable")]
+    Unavailable,
+}
+
+/// The host's self-update machinery: config, git, the detached job and its
+/// records. Called by the WebUI routes and by Nova's
+/// tools; implemented by the `ironclaw` binary, which alone knows how this host was installed. No
+/// method takes request input.
+#[async_trait]
+pub trait SelfUpdateService: Send + Sync {
+    /// Current state, from the records on disk. No network.
+    async fn status(&self) -> Result<UpdateStatus, SelfUpdateError>;
+    /// Fetch the configured branch and record what is available.
+    async fn check(&self) -> Result<UpdateStatus, SelfUpdateError>;
+    /// Start the update job, detached from this process, and answer the
+    /// status with `last_run.state = running`.
+    async fn start(&self) -> Result<UpdateStatus, SelfUpdateError>;
+    /// Start a download job (fetch and build into the staging folder,
+    /// install nothing), detached like [`Self::start`].
+    async fn download(&self) -> Result<UpdateStatus, SelfUpdateError>;
+    /// Start an install job for the downloaded build, detached like
+    /// [`Self::start`]; [`SelfUpdateError::NothingStaged`] when nothing is
+    /// downloaded.
+    async fn install(&self, expect: Option<UpdateCommit>) -> Result<UpdateStatus, SelfUpdateError>;
+    /// Turn self-update on (or switch between `source` and `release`) and
+    /// answer the status. `None` keeps the default behavior (source checkout,
+    /// no-op if already on).
+    async fn enable(&self, method: Option<UpdateMethod>) -> Result<UpdateStatus, SelfUpdateError>;
+    /// Turn self-update off (already off: a no-op) and answer the status.
+    /// A job that is already running finishes.
+    async fn disable(&self) -> Result<UpdateStatus, SelfUpdateError>;
 }
 
 /// Bound one commit subject to [`MAX_UPDATE_SUBJECT_CHARS`] characters

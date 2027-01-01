@@ -399,6 +399,7 @@ pub fn on_hint(mut s: zlo.State, who: str, hint: zlo.client.mission.MissionHintE
         else if hers && d.action is .Known(.HoldStart) { zlo.mission.held.leave_start(mut s, hint.revision, there) }
         // Every app that hears her asks a question she passes on, wherever its answer is read: under one id, which the engine takes once.
         else if d.action is .Known(.OpenSideChat) { if hers { zlo.mission.aside.carried(mut s, hint.revision, there) } }
+        else if d.action is .Known(.OpenSettings) { if !elsewhere(s) { zlo.mission.places.open(mut s, who, there) } }
         else { present(mut s, there) }
     }
     if again { schedule(mut s, who) }
@@ -411,11 +412,13 @@ pub fn node_for(s: zlo.State, thread_id: str) -> Option<zlo.mission.model.NodeId
     .Some(.Project(p.project_id.clone()))
 }
 
+/// Who reads a settings page in this very window is not moved behind their back.
+fn elsewhere(s: zlo.State) -> bool { s.window.active && !(s.page is .Mission) }
+
 /// Carries out what Nova asked the screen to show. Navigation only: nothing here answers anything, and a
 /// suggestion is kept for questions alone.
 pub fn present(mut s: zlo.State, d: zlo.client.mission.MissionPresentDirective) {
-    // Who reads a settings page in this very window is not moved behind their back.
-    if s.window.active && !(s.page is .Mission) { return }
+    if elsewhere(s) { return }
     let answers = zlo.mission.talk.answers(s)
     let .Some(action) = d.action.known() else { return }
     match action {
@@ -449,7 +452,7 @@ pub fn present(mut s: zlo.State, d: zlo.client.mission.MissionPresentDirective) 
         }
         .ConfirmStart => if d.pending_start is .Some(start) { zlo.mission.queue.propose(mut s, start, d.message) }
         // `on_hint` keeps these; what another surface asks for changes nothing here.
-        .HoldWords | .HoldStart | .OpenSideChat => {}
+        .HoldWords | .HoldStart | .OpenSideChat | .OpenSettings => {}
     }
     // A page Nova opened takes the talk's place: what it goes on to say about it is read under the garden.
     if action is .OpenSheet | .OpenFile | .OpenChange | .OpenHistory && answers && (zlo.mission.queue.folded(s) || s.mission.focus is .Some(_)) { zlo.mission.talk.led(mut s, s.mission.focus.clone()) }

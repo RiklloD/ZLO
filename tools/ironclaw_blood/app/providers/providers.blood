@@ -465,6 +465,14 @@ fn pin(mut s: zlo.State, model: str) {
     s.run("pin-model", .Providers(.Pin { first, all }))
 }
 
+/// From elsewhere: the page came to the front, and the field for the key of `id` is open on it, whether it is set
+/// up already or not.
+pub fn ask_key(mut s: zlo.State, id: str) {
+    s.providers.tab = .Accounts
+    s.providers.adding = id.clone()
+    edit_key(mut s, id)
+}
+
 fn put_probe(mut s: zlo.State, move p: Probe) {
     if s.providers.probe(p.provider) is .Some(i) { s.providers.probes[i] = move p } else { s.providers.probes.push(move p) }
 }

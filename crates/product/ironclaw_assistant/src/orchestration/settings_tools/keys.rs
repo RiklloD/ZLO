@@ -78,6 +78,14 @@ pub(super) enum Key {
     ModelPreference,
     TaskModel(BackgroundTask),
     OwnWorktrees,
+    /// Whether idle Claude threads are compacted.
+    IdleCompact,
+    /// What the chat's model picker leaves out, and its favorites.
+    Picker,
+    /// Whether new terminal sessions are taken in by themselves.
+    ImportNew,
+    /// Whether the sessions of this program are taken in at all.
+    ImportFrom(String),
     /// What Nova runs on.
     NovaModel,
     /// Which linked computer has this part.
@@ -113,6 +121,10 @@ impl fmt::Display for Key {
             Self::TaskModel(BackgroundTask::ThreadTitles) => f.write_str("llm.task.thread_titles"),
             Self::TaskModel(BackgroundTask::Outcomes) => f.write_str("llm.task.outcomes"),
             Self::OwnWorktrees => f.write_str("threads.own_worktrees"),
+            Self::IdleCompact => f.write_str("threads.compact_idle"),
+            Self::Picker => f.write_str("llm.picker"),
+            Self::ImportNew => f.write_str("threads.import_new"),
+            Self::ImportFrom(source) => write!(f, "threads.import_from.{source}"),
             Self::NovaModel => f.write_str("nova.model"),
             Self::Device(DevicePart::Coo) => f.write_str("devices.nova_runs_on"),
             Self::Device(DevicePart::Shell) => f.write_str("devices.shell"),
@@ -159,6 +171,9 @@ impl Key {
             "llm.task.thread_titles" => Self::TaskModel(BackgroundTask::ThreadTitles),
             "llm.task.outcomes" => Self::TaskModel(BackgroundTask::Outcomes),
             "threads.own_worktrees" => Self::OwnWorktrees,
+            "threads.compact_idle" => Self::IdleCompact,
+            "llm.picker" => Self::Picker,
+            "threads.import_new" => Self::ImportNew,
             "nova.model" => Self::NovaModel,
             "devices.nova_runs_on" => Self::Device(DevicePart::Coo),
             "devices.shell" => Self::Device(DevicePart::Shell),
@@ -168,6 +183,7 @@ impl Key {
                 let (area, rest) = raw.split_once('.')?;
                 match area {
                     "tool" => Self::Tool(named(rest)?),
+                    "threads" => Self::ImportFrom(named(rest.strip_prefix("import_from.")?)?),
                     "llm" => Self::Provider(named(rest.strip_prefix("provider.")?)?),
                     "profile" => {
                         let (id, name) = rest.split_once('.')?;
@@ -213,6 +229,10 @@ impl Key {
                 | Self::TaskModel(_)
                 // One switch for every person's work.
                 | Self::OwnWorktrees
+                | Self::IdleCompact
+                | Self::Picker
+                | Self::ImportNew
+                | Self::ImportFrom(_)
                 | Self::Device(_)
                 | Self::SkillsLearned
                 | Self::Config(_)
@@ -234,6 +254,10 @@ impl Key {
             | Self::ModelPolicy
             | Self::ModelPreference
             | Self::TaskModel(_)
+            | Self::IdleCompact
+            | Self::Picker
+            | Self::ImportNew
+            | Self::ImportFrom(_)
             | Self::SkillsLearned
             | Self::SkillAutoActivate(_)
             | Self::SkillListing(_)
@@ -292,6 +316,10 @@ pub(super) enum Edit {
     ModelPreference(Option<String>),
     TaskModel(BackgroundTask, TaskPick),
     OwnWorktrees(bool),
+    IdleCompact(bool),
+    Picker(Value),
+    ImportNew(bool),
+    ImportFrom(String, bool),
     NovaModel(NovaModelChoice),
     /// `None`: no computer, which only the shell can be.
     Device(DevicePart, Option<String>),
@@ -479,6 +507,21 @@ fn edit(key: &Key, value: &Value) -> Result<Edit, Refusal> {
             Edit::TaskModel(*task, pick)
         }
         Key::OwnWorktrees => Edit::OwnWorktrees(shaped(key, value, SWITCH)?),
+        Key::IdleCompact => Edit::IdleCompact(shaped(key, value, SWITCH)?),
+        Key::Picker => {
+            // Saved whole: what is left out would be forgotten.
+            let lists = ["hidden_providers", "hidden_models", "favorites"];
+            if !lists.iter().all(|list| value[*list].is_array()) {
+                return Err(refuse(
+                    "invalid_value",
+                    "`llm.picker` takes all of it: {\"hidden_providers\", \"hidden_models\", \
+                     \"favorites\"}, a model as {\"provider\", \"model\"}.",
+                ));
+            }
+            Edit::Picker(value.clone())
+        }
+        Key::ImportNew => Edit::ImportNew(shaped(key, value, SWITCH)?),
+        Key::ImportFrom(source) => Edit::ImportFrom(source.clone(), shaped(key, value, SWITCH)?),
         Key::NovaModel => Edit::NovaModel(shaped(key, value, "{\"provider\", \"model\"}")?),
         Key::Device(part) => {
             let wants = match part {

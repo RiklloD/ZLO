@@ -161,6 +161,8 @@ Fill it; you rarely need to touch a shared file. An area has:
 - **Icons** are named after `assets/icons/*.svg` in capitals (`trash-2.svg` is `zlo.kit.glyphs.TRASH_2`);
   add an SVG and run `assets/make_icons.py` for a new one.
 - **Long lists** go through `zlo.kit.Feed`, so only rows near the window are drawn.
+- **Nova can set it.** A new preference gets a key in `app/general/asked.blood`, a new page of Settings a name in `client/mission.blood`
+  (`SettingsPage`) and `app/mission/places.blood`; a test fails for one that has none.
 - **Preferences**: change `s.prefs`, then `s.save_prefs(before)` with `let before = s.prefs.keys()` taken first.
 - Workers may use only thread-safe services: `Wire`, `Fs`, `Process`, `Pipe`. The environment
   (`std.sys.Env`) is read at startup, on the main thread.

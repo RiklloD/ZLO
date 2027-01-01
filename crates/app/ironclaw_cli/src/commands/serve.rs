@@ -605,6 +605,10 @@ impl ServeCommand {
                 peer_client;
             let multi_machine =
                 runtime.install_multi_machine(Arc::clone(&peer_links), secret_files_dir.clone());
+            runtime.install_host_controls(
+                crate::commands::update::update_port(Arc::clone(&self_update)),
+                Arc::clone(&environment_access),
+            );
             let advertised = crate::commands::serve_remote::AdvertisedAddresses::default();
             let private_port = remote_plan
                 .as_ref()

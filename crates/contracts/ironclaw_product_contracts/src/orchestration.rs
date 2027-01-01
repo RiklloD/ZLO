@@ -153,7 +153,8 @@ pub struct OrchestratorRouteRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
     /// Replaces the user's model-picker preferences (hidden providers and
-    /// models, favorites) instead of switching the thread's route.
+    /// models, favorites) instead of switching the thread's route
+    /// (engine-wide; `thread_id` is not looked at).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub picker: Option<serde_json::Value>,
     /// Turns idle compaction of Claude CLI threads on or off (engine-wide,

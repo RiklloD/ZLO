@@ -20,10 +20,13 @@
 //!   (`ironclaw_config::SETTABLE_FIELDS`), and the open app's preferences are
 //!   asked of the app, which alone has them.
 //! - A run nobody started by hand may read, and changes nothing.
+//! - Nova has tools of her own over the same [`Desk`] (`nova_tools::app`):
+//!   what the person tells her in their own message is their word already,
+//!   except for the little in [`store::by_hand`].
 
 mod bridge;
 mod keys;
-mod store;
+pub(super) mod store;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -121,14 +124,17 @@ struct ReadArgs {
 }
 
 /// The settings of one person, on the surface they click through.
-struct Desk {
-    surface: BoundProductSurface,
-    operator: bool,
+pub(super) struct Desk {
+    pub(super) surface: BoundProductSurface,
+    pub(super) operator: bool,
     config_file: Option<PathBuf>,
 }
 
 impl Desk {
-    fn open(handle: &NovaSurfaceHandle, caller: ProductSurfaceCaller) -> Result<Self, Refusal> {
+    pub(super) fn open(
+        handle: &NovaSurfaceHandle,
+        caller: ProductSurfaceCaller,
+    ) -> Result<Self, Refusal> {
         let surface = handle
             .upgrade()
             .ok_or_else(|| refuse("unavailable", "ZLO is not ready yet. Try again."))?;
@@ -150,7 +156,7 @@ impl Desk {
         Ok(())
     }
 
-    async fn read(&self, arguments: &Value) -> Result<Value, Refusal> {
+    pub(super) async fn read(&self, arguments: &Value) -> Result<Value, Refusal> {
         let args: ReadArgs = serde_json::from_value(arguments.clone())
             .map_err(|error| refuse("invalid_arguments", error.to_string()))?;
         match args.action {
@@ -248,6 +254,63 @@ impl Desk {
         }
         Ok(answer)
     }
+}
+
+/// Nova's way to the settings: what she may read, and a change the person
+/// asked for in their own message, which nobody has to allow again.
+impl Desk {
+    /// Without what a profile that is private to her says inside.
+    pub(super) async fn read_for_nova(&self, arguments: &Value) -> Result<Value, Refusal> {
+        let mut answer = self.read(arguments).await?;
+        let closed = store::private_profiles(self).await?;
+        let hidden = |said: &Value| {
+            let key = said["key"].as_str().and_then(|key| Key::parse(key).ok()); // silent-ok: no key, nothing to hide
+            matches!(key, Some(Key::Profile { id, field })
+                if closed.contains(&id) && PRIVATE_FIELDS.contains(&field.name))
+        };
+        if hidden(&answer) {
+            return Err(refuse(
+                "private",
+                "This profile is private: you know its name and what it is for.",
+            ));
+        }
+        if let Some(settings) = answer["settings"].as_array_mut() {
+            settings.retain(|said| !hidden(said));
+        }
+        Ok(answer)
+    }
+
+    pub(super) async fn change_for_nova(&self, arguments: &Value) -> Result<Value, Refusal> {
+        let change = Change::parse(arguments)?;
+        self.allows(&change.key)?;
+        store::by_hand(self, &change.edit).await?;
+        if store::is_disabled(self, SETTINGS_CHANGE_TOOL_NAME).await? {
+            return Err(refuse(
+                "disabled",
+                "The person switched off changing settings in Settings → Permissions.",
+            ));
+        }
+        let private = match &change.key {
+            Key::Profile { id, field } if PRIVATE_FIELDS.contains(&field.name) => {
+                store::private_profiles(self).await?.contains(id)
+            }
+            _ => false,
+        };
+        let mut answer = self.change(change).await?;
+        if private {
+            answer["before"] = Value::Null;
+        }
+        Ok(answer)
+    }
+}
+
+/// What a private profile does not tell Nova.
+const PRIVATE_FIELDS: [&str; 2] = ["soul", "working_folder"];
+
+/// Whether `key` decides what agents may do or are told, or where a kept key
+/// is sent. One that is no setting counts as well.
+pub(super) fn decides_what_agents_may(key: &str) -> bool {
+    Key::parse(key).map_or(true, |key| key.always_asks())
 }
 
 fn missing(key: &Key) -> Refusal {

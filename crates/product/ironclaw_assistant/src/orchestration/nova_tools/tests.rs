@@ -50,6 +50,8 @@ struct Inner {
     asked: Mutex<Vec<(String, Value)>>,
     /// The installed plugins; none: they cannot be read.
     plugins: Mutex<Option<Value>>,
+    /// What a view or an operation answers, by its id.
+    answers: Mutex<std::collections::HashMap<String, Value>>,
     /// What the threads hold, when it matters.
     messages: Mutex<Option<Value>>,
 }
@@ -76,8 +78,20 @@ impl ironclaw_product_contracts::surface::ProductSurfaceDouble for Inner {
             ATTACHMENT_READ_COMMAND_ID => {
                 json!({"mime_type": "image/png", "filename": "b.png", "bytes": [4, 5]})
             }
-            _ => return Err(ProductSurfaceError::not_found()),
+            other => match self.answers.lock().unwrap().get(other) {
+                Some(answer) => answer.clone(),
+                None => return Err(ProductSurfaceError::not_found()),
+            },
         };
+        // What was installed or removed shows from then on.
+        if let Some(after) = self
+            .answers
+            .lock()
+            .unwrap()
+            .remove(&format!("after {operation}"))
+        {
+            *self.plugins.lock().unwrap() = Some(after);
+        }
         self.asked.lock().unwrap().push((operation, request.input));
         Ok(ProductSurfaceInvokeResponse { output })
     }
@@ -99,6 +113,8 @@ impl ironclaw_product_contracts::surface::ProductSurfaceDouble for Inner {
             json!({"threads": []})
         } else if request.view_id == EXTENSIONS_VIEW.id {
             self.plugins.lock().unwrap().clone().unwrap_or(json!({}))
+        } else if let Some(answer) = self.answers.lock().unwrap().get(&request.view_id) {
+            answer.clone()
         } else {
             json!({})
         };
@@ -185,7 +201,7 @@ async fn house() -> House {
             dir.path().to_path_buf(),
         )),
     );
-    let handle = Arc::new(NovaSurfaceHandle::new());
+    let handle = Arc::new(NovaSurfaceHandle::owned_by(scope().user_id));
     handle.bind(&surface);
     handle.lives_in(crate::orchestration::ProfileHome::new(
         dir.path().to_path_buf(),
@@ -530,6 +546,9 @@ impl PeerLinkService for Links {
         };
         let tool = if self.old { "t3_unheard_of" } else { tool };
         Ok(mac.call_peer_tool(caller, tool, request.input).await)
+    }
+    async fn carry_thread(&self, _: &str, environment: &str) -> Result<Value, PeerLinkError> {
+        Ok(json!({"status": "moved", "to_environment_id": environment}))
     }
     async fn resources(&self, _: &str) -> Result<EnvironmentResources, PeerLinkError> {
         Err(PeerLinkError::Unavailable)
@@ -2289,6 +2308,8 @@ mod own_work_tests;
 // arch-exempt: large_file, only the house the tests share; the new ones are in care_tests.rs, plan #0000
 #[path = "agentic_tests.rs"]
 mod agentic;
+#[path = "app_tests.rs"]
+mod app;
 #[path = "care_tests.rs"]
 mod care;
 #[path = "routing_tests.rs"]

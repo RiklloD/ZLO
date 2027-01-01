@@ -1,0 +1,53 @@
+/// The pages of Settings as Nova opens them: what only the person can do (a key, a sign-in, a consent, a pairing) is
+/// one press away after she did the rest.
+namespace zlo.mission.places
+
+fn page_of(p: zlo.client.mission.SettingsPage) -> zlo.Page {
+    match p {
+        .General => .Settings
+        .Appearance => .Appearance
+        .Voice => .Voice
+        .Notifications => .Notifications
+        .Providers => .Providers
+        .Profiles => .Profiles
+        .Threads => .Threads
+        .Memory => .Memory
+        .Skills => .Skills
+        .Plugins => .Extensions
+        .Hooks => .Hooks
+        .Permissions => .Permissions
+        .Keys => .Keys
+        .Automations => .Automations
+        .Projects => .Projects
+        .Files => .Files
+        .Computers => .Computers
+        .Usage => .Usage
+        .Traces => .Traces
+        .Operator => .Operator
+    }
+}
+
+/// The page is this app's own, whatever computer it is on.
+fn of_the_app(p: zlo.Page) -> bool { p is .Settings | .Appearance | .Voice | .Computers }
+
+/// Opens what Nova on `who` named (empty: the computer in use). A page of the engine is the engine's she means: hers.
+pub fn open(mut s: zlo.State, who: str, d: zlo.client.mission.MissionPresentDirective) {
+    let .Some(place) = d.settings else { return }
+    let .Some(named) = place.page.known() else { return }
+    let page = page_of(named)
+    // One the bar does not have here (Voice on Linux) is no page to land on.
+    if !zlo.nav.shown(s).any({ g => g.pages.any({ e => e.page == page }) }) { return }
+    if !who.is_empty() && who != s.computers.focus.key && !of_the_app(page) {
+        let ready = if zlo.computers.peers.get(s, who) is .Some(p) { p.conn is .Ready } else { false }
+        if !ready { return }
+        zlo.computers.focus.go(mut s, who)
+    }
+    zlo.frame.show(mut s, page)
+    let .Some(item) = place.item else { return }
+    match page {
+        .Profiles => zlo.profiles.on(mut s, .Edit { id: item.clone() })
+        .Providers => zlo.providers.ask_key(mut s, item)
+        .Extensions => zlo.plugins.on(mut s, .OpenSetup { id: item.clone() })
+        _ => {}
+    }
+}

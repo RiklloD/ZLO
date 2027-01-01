@@ -146,7 +146,9 @@ async fn novas_session_has_her_tools_and_nothing_else() {
             "mission_keep",
             "mission_promise",
             "mission_profile",
-            "mission_present"
+            "mission_present",
+            "mission_settings",
+            "mission_app"
         ]
     );
     for name in ["t3_delegate", "zlo_environments", "no_such_tool"] {

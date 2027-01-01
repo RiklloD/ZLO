@@ -61,7 +61,7 @@ pub(crate) fn routes() -> (Router<Arc<PeerRouteConfig>>, Vec<IngressRouteDescrip
     (router, descriptors())
 }
 
-fn descriptors() -> Vec<IngressRouteDescriptor> {
+pub(crate) fn descriptors() -> Vec<IngressRouteDescriptor> {
     let limited = |bytes: usize| BodyLimitPolicy::Limited {
         max_bytes: std::num::NonZeroU64::new(bytes as u64).unwrap_or(std::num::NonZeroU64::MIN),
     };

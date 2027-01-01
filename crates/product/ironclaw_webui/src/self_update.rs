@@ -31,7 +31,6 @@
 
 use std::sync::Arc;
 
-use async_trait::async_trait;
 use axum::extract::{Extension, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -47,8 +46,8 @@ use ironclaw_host_api::ingress::{
 use ironclaw_host_ingress::ProtectedRouteMount;
 use ironclaw_product_contracts::self_update::{
     OPERATOR_UPDATE_CHECK_PATH, OPERATOR_UPDATE_DISABLE_PATH, OPERATOR_UPDATE_DOWNLOAD_PATH,
-    OPERATOR_UPDATE_ENABLE_PATH, OPERATOR_UPDATE_INSTALL_PATH, OPERATOR_UPDATE_PATH, UpdateCommit,
-    UpdateErrorCode, UpdateMethod, UpdateStatus,
+    OPERATOR_UPDATE_ENABLE_PATH, OPERATOR_UPDATE_INSTALL_PATH, OPERATOR_UPDATE_PATH,
+    SelfUpdateError, SelfUpdateService, UpdateCommit, UpdateErrorCode, UpdateMethod,
 };
 use serde::Serialize;
 
@@ -61,70 +60,6 @@ const STATUS_MAX_REQUESTS: std::num::NonZeroU32 = std::num::NonZeroU32::new(120)
 const CHECK_MAX_REQUESTS: std::num::NonZeroU32 = std::num::NonZeroU32::new(10).expect("10 != 0"); // safety: const-evaluated, literal non-zero
 const START_MAX_REQUESTS: std::num::NonZeroU32 = std::num::NonZeroU32::new(5).expect("5 != 0"); // safety: const-evaluated, literal non-zero
 const ENABLE_MAX_REQUESTS: std::num::NonZeroU32 = std::num::NonZeroU32::new(5).expect("5 != 0"); // safety: const-evaluated, literal non-zero
-
-/// Why a self-update call was refused. The transport maps each variant to a
-/// fixed status and code; detail for the operator travels in `message`.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum SelfUpdateError {
-    /// `[update] method` is `none`.
-    #[error("self-update is not set up on this machine")]
-    NotConfigured,
-    /// Another update holds the lock.
-    #[error("an update is already running")]
-    AlreadyRunning,
-    /// The fetch or the checkout refused the check (dirty, diverged,
-    /// unreachable remote). The message is operator-facing and holds no
-    /// secret; the implementor logged the rest.
-    #[error("update check failed: {0}")]
-    CheckFailed(String),
-    /// Self-update cannot be turned on from here: no source checkout this
-    /// backend was built from, or it is not a usable checkout. The message
-    /// is operator-facing and holds no secret.
-    #[error("self-update cannot be turned on: {0}")]
-    NoCheckout(String),
-    /// An install was asked for, but nothing is downloaded.
-    #[error("no downloaded update to install")]
-    NothingStaged,
-    /// This build cannot download now and install later.
-    #[error("this build updates in one go")]
-    DownloadUnsupported,
-    /// The staged build is not the one the install named.
-    #[error("the downloaded update changed")]
-    StagedChanged,
-    /// The update records or the job could not be read or started; the
-    /// implementor logged the cause.
-    #[error("self-update is unavailable")]
-    Unavailable,
-}
-
-/// The host's self-update machinery: config, git, the detached job and its
-/// records. Declared here, where its only caller is; implemented by the
-/// `ironclaw` binary, which alone knows how this host was installed. No
-/// method takes request input.
-#[async_trait]
-pub trait SelfUpdateService: Send + Sync {
-    /// Current state, from the records on disk. No network.
-    async fn status(&self) -> Result<UpdateStatus, SelfUpdateError>;
-    /// Fetch the configured branch and record what is available.
-    async fn check(&self) -> Result<UpdateStatus, SelfUpdateError>;
-    /// Start the update job, detached from this process, and answer the
-    /// status with `last_run.state = running`.
-    async fn start(&self) -> Result<UpdateStatus, SelfUpdateError>;
-    /// Start a download job (fetch and build into the staging folder,
-    /// install nothing), detached like [`Self::start`].
-    async fn download(&self) -> Result<UpdateStatus, SelfUpdateError>;
-    /// Start an install job for the downloaded build, detached like
-    /// [`Self::start`]; [`SelfUpdateError::NothingStaged`] when nothing is
-    /// downloaded.
-    async fn install(&self, expect: Option<UpdateCommit>) -> Result<UpdateStatus, SelfUpdateError>;
-    /// Turn self-update on (or switch between `source` and `release`) and
-    /// answer the status. `None` keeps the default behavior (source checkout,
-    /// no-op if already on).
-    async fn enable(&self, method: Option<UpdateMethod>) -> Result<UpdateStatus, SelfUpdateError>;
-    /// Turn self-update off (already off: a no-op) and answer the status.
-    /// A job that is already running finishes.
-    async fn disable(&self) -> Result<UpdateStatus, SelfUpdateError>;
-}
 
 /// Bearer-authed mount of the seven routes over `service`.
 pub fn self_update_route_mount(service: Arc<dyn SelfUpdateService>) -> ProtectedRouteMount {
@@ -339,7 +274,7 @@ async fn disable_update(
     }
 }
 
-fn route_descriptors() -> Vec<IngressRouteDescriptor> {
+pub(crate) fn route_descriptors() -> Vec<IngressRouteDescriptor> {
     vec![
         descriptor(
             "webui.operator.update_status",

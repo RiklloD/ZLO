@@ -2,7 +2,8 @@
 /// Settings pages offer, under names of their own. A change goes the way of a press on the page, so it
 /// shows at once and is saved the same way.
 ///
-/// Not here: what turns the microphone on or sends speech to Apple. Those stay the person's.
+/// Not here: what turns the microphone on or sends speech to Apple, and signing in without a password. Those stay the
+/// person's. A new preference gets a line here: `asked_tests.blood` fails for one that has none and does not say why.
 namespace zlo.asked
 
 /// One preference that is a select of Appearance.
@@ -30,6 +31,11 @@ priv const CHOICES: [Choice; 12] = [
 ]
 
 priv const WALLPAPER: str = "app.wallpaper"
+priv const LOGIN: str = "app.open_at_login"
+priv const QUIET: str = "app.quiet_minutes"
+/// The longest quiet that is asked for in minutes: a week.
+priv const QUIET_MOST: u32 = 10_080
+priv const REACHES: [(str, zlo.client.mission.MissionPresenceMode); 3] = [("here", .Here), ("away", .Away), ("quiet", .Quiet)]
 /// What `app.accent` calls the theme's own accent.
 priv const OWN_ACCENT: str = "theme"
 priv const SCHEMES: [str; 3] = ["system", "light", "dark"]
@@ -59,6 +65,7 @@ fn switches(s: zlo.State) -> Vec<(str, bool, str)> {
     let out: Vec<(str, bool, str)> = [
         ("app.frosted_menus", p.frosted_menus, "Menus and popovers show a blur of what is under them"),
         ("app.status_bar", !p.status_bar_hidden, "Connection, model and token use along the bottom of the window"),
+        ("app.sidebar", s.frame.sidebar_open, "The desk at the garden's left: activity, agents, browser, calendar, computers"),
         ("app.matrix_picker", p.signal_matrix_picker, "Pick models on a chart of intelligence against price instead of a list"),
     ]
     if zlo.mac.parts(s) {
@@ -73,6 +80,7 @@ fn turned(key: str, on: bool) -> Option<zlo.Msg> {
     match key {
         "app.frosted_menus" => .Some(.General(.Set(.Frosted(on))))
         "app.status_bar" => .Some(.General(.Set(.StatusBar(on))))
+        "app.sidebar" => .Some(.Frame(.ToggleSidebar))
         "app.matrix_picker" => .Some(.General(.Set(.MatrixPicker(on))))
         "app.translucent" => .Some(.General(.Set(.Translucent(on))))
         "app.read_aloud" => .Some(.Voice(.Set(.ReadAloud(on))))
@@ -104,7 +112,34 @@ pub fn all(s: zlo.State) -> Vec<zlo.client.app_settings.AppSetting> {
     out.push(setting("app.follow_ups", word(if s.prefs.follow() is .Queue { "queue" } else { "steer" }), "What a message sent while the agent works does", [word("steer"), word("queue")]))
     out.push(setting("app.settle_hours", figure(s.prefs.mission_settle_hours), "Hours until read, finished work folds away", [figure(h) for h in zlo.running.SETTLE_HOURS]))
     out.push(setting("app.park_hours", figure(s.prefs.mission_park_hours), "Hours without news until an open project is parked", [figure(h) for h in zlo.running.PARK_HOURS]))
+    let reach = "here"
+    for (name, mode) in REACHES { if zlo.mission.desk.bell.reach(s) == mode { reach = name.clone() } }
+    out.push(setting("app.reach", word(reach), "How the app tells of what waits: here only in it, away also by notification, quiet not at all", [word(r.0) for r in REACHES]))
+    out.push(setting(QUIET, figure(quiet_left(s)), "Minutes from now in which nothing interrupts, at most $QUIET_MOST; 0 ends it. What comes in meanwhile is told after", []))
+    if zlo.mac.parts(s) {
+        for (key, at, about, all) in voices(s) { out.push(setting(key, word(all[at]), about, [word(x) for x in all])) }
+    }
+    // Only an installed app can be opened at login.
+    if s.general.login.installed { out.push(setting(LOGIN, switch(s.general.login.on), "ZLO opens when the person signs in to the computer the app runs on", both())) }
     out
+}
+
+/// The selects of the Voice page: how fast replies are read, and how long a pause ends what is said. Its name, which of
+/// its values is set, what it is, and the values.
+fn voices(s: zlo.State) -> Vec<(str, u64, str, Vec<str>)> {
+    let p = s.voice.prefs
+    let pace = zlo.voice.PACES.find_index({ x => x.0 == p.speech_rate }) ?? 1
+    let pause = zlo.voice.PAUSES.find_index({ x => x.0 == p.silence_ms }) ?? 1
+    [
+        ("app.reading_pace", pace, "How fast replies are read aloud", [x.1.clone() for x in zlo.voice.PACES]),
+        ("app.talk_pause", pause, "In talk mode, the silence after which what was said is sent", [x.1.clone() for x in zlo.voice.PAUSES])
+    ]
+}
+
+fn quiet_left(s: zlo.State) -> u32 {
+    let .Some(at) = zlo.mission.quiet.until(s) else { return 0 }
+    let left = std.num.max<i64>(at - s.wall_ms, 0)
+    ((left + zlo.local.MINUTE - 1) / zlo.local.MINUTE).to_u32()
 }
 
 /// The message a press on the page would send for `change`, or why there is none.
@@ -113,13 +148,24 @@ fn pressed(s: zlo.State, change: zlo.client.app_settings.AppSettingChange) -> Re
     let there = all(s)
     let Some(at) = there.find_index({ x => x.key == key }) else { return .Err("The app has no preference `$key`.") }
     if key == WALLPAPER { return paper(s, change.value) }
+    if key == QUIET {
+        let .Some(n) = change.value.read<u32>() else { return .Err("`$QUIET` takes a number of minutes.") }
+        if n > QUIET_MOST { return .Err("`$QUIET` takes at most $QUIET_MOST minutes.") }
+        return .Ok(.Mission(.Quiet(if n == 0 { .End } else { .Begin { until: s.wall_ms + n.to_i64() * zlo.local.MINUTE } })))
+    }
     if !there[at].options.any({ o => o.text == change.value.text }) {
         return .Err("`$key` takes one of ${std.text.join([o.text.clone() for o in there[at].options], ", ")}.")
     }
     let text = change.value.read<str>() ?? change.value.text.clone()
     let n = std.num.parse_u32(text) ?? 0
+    // The one switch whose message only turns it over.
+    if key == "app.sidebar" && change.value.text == there[at].value.text { return .Ok(.General(.Quiet)) }
     if turned(key, change.value.text == "true") is .Some(msg) { return .Ok(move msg) }
+    for (name, mode) in REACHES { if key == "app.reach" && name == text { return .Ok(.Mission(.Desk(.Bell(.Reach { mode })))) } }
     for c in CHOICES { if c.key == key { if zlo.appearance.pick(c.menu, text) is .Some(msg) { return .Ok(.General(move msg)) } } }
+    for (name, _, _, all) in voices(s) {
+        if name == key { if all.find_index({ x => x == text }) is .Some(i) { return .Ok(.Voice(.Set(if key == "app.reading_pace" { .Pace(i) } else { .Pause(i) }))) } }
+    }
     match key {
         "app.scheme" => .Ok(.General(.Set(.Scheme(text))))
         "app.accent" => .Ok(.General(.Set(.Accent(if text == OWN_ACCENT { "" } else { text }))))
@@ -146,12 +192,22 @@ fn paper(s: zlo.State, value: zlo.client.Json) -> Result<zlo.Msg, str> {
 pub fn asked(mut s: zlo.State, who: str, ask: zlo.client.app_settings.AppSettingsAsk) {
     let problem: Option<str> = .None
     if ask.change is .Some(change) {
+        // It is a file on this computer: the answer waits until that is written.
+        if change.key == LOGIN && s.general.login.installed && change.value.read<bool>() is .Some(on) {
+            s.run("", .General(.AskedLogin { here: s.here.clone(), on, who: who.clone(), ask_id: ask.ask_id.clone() }))
+            return
+        }
         match pressed(s, change) {
             .Ok(msg) => zlo.on(mut s, move msg)
             .Err(why) => problem = .Some(why)
         }
     }
-    let said = zlo.client.app_settings.AppSettingsAnswer { ask_id: ask.ask_id.clone(), settings: all(s), problem }
+    answer(mut s, who, ask.ask_id, problem)
+}
+
+/// Tells the engine of `who` what there is now, and why its change was not made if it was not.
+pub fn answer(mut s: zlo.State, who: str, ask_id: str, problem: Option<str>) {
+    let said = zlo.client.app_settings.AppSettingsAnswer { ask_id: ask_id.clone(), settings: all(s), problem: problem.clone() }
     let to: Option<zlo.client.Client> = if zlo.mission.peers.at(s, who) is .Some(at) { at.client.clone() } else { .None }
     s.run("", .General(.Answer { said, to }))
 }

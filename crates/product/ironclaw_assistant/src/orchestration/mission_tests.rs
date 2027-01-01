@@ -572,6 +572,7 @@ async fn mission_attention_joins_native_questions_and_cli_approvals_with_safety_
             message: None,
             place: None,
             file: None,
+            settings: None,
         },
     )
     .await;

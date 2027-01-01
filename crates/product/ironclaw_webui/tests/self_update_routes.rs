@@ -22,12 +22,10 @@ use ironclaw_host_api::ids::{AgentId, ProjectId, TenantId};
 use ironclaw_product_contracts::self_update::{
     BuildInfo, INSTALL_EXPECT_PARAM, OPERATOR_UPDATE_CHECK_PATH, OPERATOR_UPDATE_DISABLE_PATH,
     OPERATOR_UPDATE_DOWNLOAD_PATH, OPERATOR_UPDATE_ENABLE_PATH, OPERATOR_UPDATE_INSTALL_PATH,
-    OPERATOR_UPDATE_PATH, StagedUpdate, UpdateCommit, UpdateJob, UpdateMethod, UpdateRun,
-    UpdateRunState, UpdateStatus,
+    OPERATOR_UPDATE_PATH, SelfUpdateError, SelfUpdateService, StagedUpdate, UpdateCommit,
+    UpdateJob, UpdateMethod, UpdateRun, UpdateRunState, UpdateStatus,
 };
-use ironclaw_webui::{
-    SelfUpdateError, SelfUpdateService, WebuiServeConfig, self_update_route_mount, webui_v2_app,
-};
+use ironclaw_webui::{WebuiServeConfig, self_update_route_mount, webui_v2_app};
 use serde_json::{Value, json};
 use tower::ServiceExt;
 

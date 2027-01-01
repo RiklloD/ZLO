@@ -412,12 +412,29 @@ pub enum MissionPresentAction {
     /// Put `message`, the person's own question, to the side chat of
     /// `thread_id` and open it there.
     OpenSideChat
+    /// Open a page of Settings (`settings`), on one thing there if it names one.
+    OpenSettings
 }
 
 /// A place in the app beside the garden, for `OpenPlace`.
 @std.Json(rename_all: "snake_case")
 @derive(std.Json, Copy, Eq, Show)
 pub enum MissionPlace { Activity, Agents, Browser, Routines, Computers }
+
+/// A page of Settings, for `OpenSettings`.
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum SettingsPage {
+    General, Appearance, Voice, Notifications, Providers, Profiles, Threads, Memory, Skills, Plugins, Hooks, Permissions,
+    Keys, Automations, Projects, Files, Computers, Usage, Traces, Operator
+}
+
+@derive(std.Json, std.Eq)
+pub struct MissionSettingsPlace {
+    pub page: zlo.client.Maybe<SettingsPage>
+    /// A profile's, a model provider's or a plugin's id.
+    @std.Json(omit_empty: true) pub item: Option<str> = .None
+}
 
 /// A project Nova proposes, waiting for the person's yes.
 @derive(std.Json, std.Eq, std.Show)
@@ -445,6 +462,8 @@ pub struct MissionPresentDirective {
     @std.Json(omit_empty: true) pub place: Option<zlo.client.Maybe<MissionPlace>> = .None
     /// With `OpenFile`: its path.
     @std.Json(omit_empty: true) pub file: Option<str> = .None
+    /// With `OpenSettings`.
+    @std.Json(omit_empty: true) pub settings: Option<MissionSettingsPlace> = .None
 }
 
 /// One frame of the event stream.

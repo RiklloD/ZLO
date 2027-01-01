@@ -28,9 +28,9 @@ use super::words::{
     quote, span, word_ref,
 };
 use super::{
-    MISSION_KEEP_TOOL, MISSION_PRESENT_TOOL, MISSION_PROFILE_TOOL, MISSION_PROMISE_TOOL,
-    MISSION_READ_TOOL, MISSION_SCHEDULE_TOOL, MISSION_START_TOOL, MISSION_STOP_TOOL,
-    MISSION_TELL_TOOL, MISSION_TIDY_TOOL,
+    MISSION_APP_TOOL, MISSION_KEEP_TOOL, MISSION_PRESENT_TOOL, MISSION_PROFILE_TOOL,
+    MISSION_PROMISE_TOOL, MISSION_READ_TOOL, MISSION_SCHEDULE_TOOL, MISSION_SETTINGS_TOOL,
+    MISSION_START_TOOL, MISSION_STOP_TOOL, MISSION_TELL_TOOL, MISSION_TIDY_TOOL,
 };
 use crate::orchestration::ahead;
 use crate::orchestration::made::handed_over;
@@ -117,6 +117,8 @@ impl Garden<'_> {
             MISSION_KEEP_TOOL => self.keep_this(arguments(input)?).await,
             MISSION_PROMISE_TOOL => self.promise(arguments(input)?).await,
             MISSION_PROFILE_TOOL => self.profile(arguments(input)?).await,
+            MISSION_SETTINGS_TOOL => self.settings(arguments(input)?).await,
+            MISSION_APP_TOOL => self.app(arguments(input)?).await,
             MISSION_PRESENT_TOOL => self.present(arguments(input)?).await,
             _ => Err(Refusal::new("unknown_tool", "There is no such tool.")),
         }
@@ -1089,8 +1091,8 @@ fn in_games(garden: &str) -> Result<bool, Refusal> {
             "unknown_garden",
             format!(
                 "Nothing moved: no garden is called {}. There are two: the main garden and Games. \
-                 A tab in the main garden is a section, which the person sets in the profile's \
-                 settings.",
+                 A tab in the main garden is a section: mission_settings sets it, as \
+                 profile.<id>.section.",
                 line(garden, 60)
             ),
         )),
@@ -1366,6 +1368,7 @@ impl Garden<'_> {
 enum ScheduleAction {
     List,
     Create,
+    Change,
     Pause,
     Resume,
     RunNow,
@@ -1455,11 +1458,22 @@ impl Garden<'_> {
                     routine_text(computer, &made, now_ms())
                 ));
             }
+            ScheduleAction::Change => RoutineAction::Change,
             ScheduleAction::Pause => RoutineAction::Pause,
             ScheduleAction::Resume => RoutineAction::Resume,
             ScheduleAction::RunNow => RoutineAction::RunNow,
             ScheduleAction::Remove => RoutineAction::Remove,
         };
+        // Only a change brings any of these; the rest would drop them unsaid.
+        let timed = args.at.is_some() || args.every_minutes.is_some() || args.cron.is_some();
+        let schedule = timed.then(|| args.spec()).transpose()?;
+        let (title, prompt) = (given(args.title), given(args.prompt));
+        let brings = schedule.is_some() || title.is_some() || prompt.is_some();
+        if brings != matches!(action, RoutineAction::Change) {
+            return Err(missing(
+                "action=change with a title, a prompt or a time, or another action with none",
+            ));
+        }
         let reference = given(args.routine).ok_or_else(|| missing("routine, from list"))?;
         let (computer, routine) = self.find(&computers, &reference)?;
         let changed: RoutineRow = self
@@ -1469,14 +1483,15 @@ impl Garden<'_> {
                     action,
                     routine: Some(routine),
                     profile_id: None,
-                    title: None,
-                    prompt: None,
+                    title,
+                    prompt,
                     effort: None,
-                    schedule: None,
+                    schedule,
                 }),
             )
             .await?;
         let what = match action {
+            RoutineAction::Change => "Changed",
             RoutineAction::Pause => "Paused",
             RoutineAction::Resume => "Running again",
             RoutineAction::RunNow => "Started a run of",
@@ -1576,6 +1591,7 @@ enum Show {
     File,
     Change,
     SideChat,
+    Settings,
 }
 
 #[derive(Deserialize)]
@@ -1589,6 +1605,8 @@ struct PresentArgs {
     decision: Option<String>,
     suggestion: Option<String>,
     file: Option<String>,
+    page: Option<SettingsPage>,
+    item: Option<String>,
 }
 
 fn directive(action: MissionPresentAction) -> MissionPresentDirective {
@@ -1602,6 +1620,7 @@ fn directive(action: MissionPresentAction) -> MissionPresentDirective {
         message: None,
         place: None,
         file: None,
+        settings: None,
     }
 }
 
@@ -1625,6 +1644,18 @@ impl Garden<'_> {
             return self.show(here, shown).await;
         }
         match args.show {
+            Show::Settings => {
+                let page = args.page.ok_or_else(|| missing("a page"))?;
+                let mut item = given(args.item);
+                if let (SettingsPage::Profiles, Some(name)) = (page, &item) {
+                    item = Some(self.place(&computers, None, name)?.1);
+                }
+                let shown = MissionPresentDirective {
+                    settings: Some(MissionSettingsPlace { page, item }),
+                    ..directive(MissionPresentAction::OpenSettings)
+                };
+                self.show(here, shown).await
+            }
             Show::CatchUp => {
                 self.show(here, directive(MissionPresentAction::CatchUp))
                     .await

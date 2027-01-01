@@ -16,9 +16,9 @@ use async_trait::async_trait;
 use chrono::Utc;
 use ironclaw_config::{RebornConfigFile, UpdateSettings};
 use ironclaw_product_contracts::self_update::{
-    BuildInfo, UpdateCommit, UpdateJob, UpdateMethod, UpdateStatus,
+    BuildInfo, SelfUpdateError, SelfUpdateService, UpdateCommit, UpdateJob, UpdateMethod,
+    UpdateStatus,
 };
-use ironclaw_webui::{SelfUpdateError, SelfUpdateService};
 
 use super::git::{Checkout, GitRefusal};
 use super::job::{self, InstallKind};

@@ -505,7 +505,7 @@ async fn revoke_device(
     }
 }
 
-fn route_descriptors() -> Vec<IngressRouteDescriptor> {
+pub(crate) fn route_descriptors() -> Vec<IngressRouteDescriptor> {
     vec![
         descriptor(
             "webui.environment.descriptor",

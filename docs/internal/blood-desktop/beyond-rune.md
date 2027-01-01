@@ -297,6 +297,23 @@ the whole, so work done on another one was missing from it.
 - **Two engines on one home folder** (dev and installed) send the same `homeId` and count once. An engine from before sends none and is counted.
 - Scene: `usage-computers`.
 
+## Nova runs the app
+
+"Make it darker", "add OpenRouter", "stop asking me before every command", "update the Mac": Nova does it, on the computer it is for. She
+still does no profile's work.
+
+- Two tools: `mission_settings` reads and changes every setting there is (`settings_tools/`, the same keys other agents have with
+  `zlo_settings`), `mission_app` does what is no setting (`nova_tools/app.rs`: plugins, skills, keys, agent programs, updates, computers, a
+  project's name and model). A profile's setting changes on every computer that has it, its folder on one.
+- The person's own message is their word: no card follows, also for what other agents have to ask about every time. A run nobody started
+  changes nothing. For something she owes she may not widen what agents may do, or install or remove anything, without a new message.
+- **Not hers:** the value of a key, a sign-in, a consent (a plugin's, a cloud's), an approval, a pairing. She does the rest and opens the page
+  on that one thing (`mission_present` show=settings; `app/mission/places.blood`). She also does not open a profile that is private to her,
+  change her own, or send a kept key to a new address (`settings_tools/store.rs`, `by_hand`).
+- "Change ZLO's settings" switched off in Permissions holds for her too.
+- **A new feature has to be in her reach.** Two tests fail until it is, or until it says why not: `nova_reach_tests.rs` in `ironclaw_webui`
+  for every operation the app can call (the game sky aside, whose work is its projects'), `asked_tests.blood` for every preference of the app.
+
 ## A project left to Nova
 
 The person starts a project and does not come back to it before it is finished: merged and pushed, for code. Whoever starts it, by hand
@@ -315,7 +332,7 @@ or through Nova, she looks after it from its first message on (`orch_care`; `nov
   builds. One that was left out goes next. Nobody else is told to push.
 - What Nova owes the person is kept (`mission_promise`, `orch_promises`): something to do once a project is over, ZLO is updated, a
   computer is back or a time came, and what came of every project she started. ZLO then wakes her in her conversation, and for half an
-  hour she may act without a new message, except to delete a profile or remove a routine.
+  hour she may act without a new message, except to delete a profile, remove a routine, or change what agents may do.
 - She decides on the model she speaks with; where that cannot be asked, on the one that tells results.
 - What she calls finished while git shows it is not out goes on once more. After thirty words of hers it is the person's to look at.
 - Until then it is "Nova is seeing to it": no result, no question and no notice. At the end comes one result, in her words. What only

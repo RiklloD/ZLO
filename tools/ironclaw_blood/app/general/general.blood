@@ -72,6 +72,8 @@ pub enum Msg {
     ToggleAutoLogin
     LoginRead { now: Login }
     LoginSet { now: Login, why: Option<str> }
+    /// It was set for an engine that asked (`zlo.asked`) and waits to hear what came of it.
+    LoginAsked { now: Login, why: Option<str>, who: str, ask_id: str }
     Set(Pref)
     Tune(zlo.tune.Msg)
     Tools(zlo.tools.Msg)
@@ -94,6 +96,7 @@ pub enum Job {
     /// Reads the login files.
     Login { here: zlo.startup.Here }
     SetLogin { here: zlo.startup.Here, on: bool }
+    AskedLogin { here: zlo.startup.Here, on: bool, who: str, ask_id: str }
     SetAutoLogin { here: zlo.startup.Here, on: bool }
     Tools(zlo.tools.Job)
     Traces(zlo.traces.Job)
@@ -182,6 +185,7 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
             s.run("", .General(.SetAutoLogin { here: s.here.clone(), on: !s.general.login.auto }))
         }
         .LoginSet { now, why } => { s.general.login = now; s.general.error = why ?? "" }
+        .LoginAsked { now, why, who, ask_id } => { s.general.login = now; zlo.asked.answer(mut s, who, ask_id, why) }
         .Set(change) => set(mut s, move change)
         .Tune(m) => zlo.tune.on(mut s, move m)
         .Tools(m) => { if m is .Listed(_) { s.general.reading = false }; zlo.tools.on(mut s, move m) }
@@ -234,6 +238,7 @@ pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<z
     let told: Msg = match move job {
         .Login { here } => .LoginRead { now: login_now(here) }
         .SetLogin { here, on: want } => { let why = zlo.startup.set_login(here, want); .LoginSet { now: login_now(here), why } }
+        .AskedLogin { here, on: want, who, ask_id } => { let why = zlo.startup.set_login(here, want); .LoginAsked { now: login_now(here), why, who, ask_id } }
         .SetAutoLogin { here, on: want } => { let why = zlo.startup.set_auto_login(here, want); .LoginSet { now: login_now(here), why } }
         .Wallpaper(j) => { zlo.wallpaper.run(move j, msgs, wake); return }
         .PickPicture { folder, home } => .Picked { folder, got: if folder { zlo.picker.folder("Use this folder", home) } else { zlo.picker.file("Use as wallpaper", home, "Pictures", ["png", "jpg", "jpeg", "webp", "heic", "gif"]) } }
