@@ -501,7 +501,7 @@ jobs:
       - uses: ./.github/actions/setup-rust
         if: steps.lookup.outputs.found != '1'
 
-      - uses: Swatinem/rust-cache@770a4141d216c808f6a0edd5ce7e70f2a7731e2f # v2
+      - uses: Swatinem/rust-cache@40880b8e0c0c94957362ab1608d2c2b424e2f026 # v2
         if: steps.lookup.outputs.found != '1'
         with:
           key: live-canary-reborn-webui-v2-live-qa
