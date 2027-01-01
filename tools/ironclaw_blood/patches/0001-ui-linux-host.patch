@@ -1,5 +1,5 @@
 diff --git a/pkg/ui/linux/shell_linux.c b/pkg/ui/linux/shell_linux.c
-index 0af1ed54..561412af 100644
+index ed6c3381..fec041d3 100644
 --- a/pkg/ui/linux/shell_linux.c
 +++ b/pkg/ui/linux/shell_linux.c
 @@ -10,6 +10,9 @@
@@ -11,8 +11,8 @@ index 0af1ed54..561412af 100644
 +#endif
  UI_LINUX_DEP_LIB("xkbcommon");
  UI_LINUX_DEP_LIB("xcb");
- #if defined(__has_include)
-@@ -388,6 +391,15 @@ UI_LINUX_INTERNAL void push_point(LinuxShell *s, uint32_t kind, uint32_t mods, d
+ #if UI_LINUX_HAS_XRANDR
+@@ -412,6 +415,15 @@ UI_LINUX_INTERNAL void push_point(LinuxShell *s, uint32_t kind, uint32_t mods, d
      push(s, (HostEvent){ .kind = kind, .mods = mods, .a = clamp_fp16(x_pt), .b = clamp_fp16(y_pt), .t_ns = mono_ns() });
  }
  
@@ -28,7 +28,7 @@ index 0af1ed54..561412af 100644
  UI_LINUX_INTERNAL float ui_scale_of(const LinuxShell *s) {
      return (s && s->ui_scale > 0.0f) ? s->ui_scale : 1.0f;
  }
-@@ -2089,13 +2101,41 @@ uint64_t blood_ui_set_min_size(uint64_t host, float min_w_pt, float min_h_pt) {
+@@ -2501,13 +2513,41 @@ uint64_t blood_ui_set_min_size(uint64_t host, float min_w_pt, float min_h_pt) {
      return 1u;
  }
  
@@ -66,14 +66,14 @@ index 0af1ed54..561412af 100644
 +    // The desktop holds the pointer from here on and keeps the release for itself. Without one
 +    // of its own the app would go on believing the button is down.
 +    if (done && (op == UI_WINOP_MOVE || (op & UI_WINOP_RESIZE) != 0u)) {
-+        s->ptr_down = false;
++        s->ptr_buttons = 0u;
 +        push_point(s, EV_UP, 0u, -1000.0, -1000.0);
 +    }
 +    return done;
  }
  
  uint64_t blood_ui_set_overlay_hits(uint64_t host, const ClipRect *rects, uint64_t rects_len, uint64_t blocking_len) {
-@@ -2575,6 +2615,9 @@ uint64_t blood_ui_set_min_size(uint64_t host, float min_w_pt, float min_h_pt) {
+@@ -3012,6 +3052,9 @@ uint64_t blood_ui_set_min_size(uint64_t host, float min_w_pt, float min_h_pt) {
  uint64_t blood_ui_set_cursor(uint64_t host, uint32_t kind) {
      (void)host; (void)kind; errno = ENOSYS; return 0u;
  }
@@ -84,10 +84,10 @@ index 0af1ed54..561412af 100644
      (void)host; (void)rects; (void)rects_len; (void)blocking_len; errno = ENOSYS; return 0uLL;
  }
 diff --git a/pkg/ui/linux/shell_linux.h b/pkg/ui/linux/shell_linux.h
-index c3f93c3d..41830238 100644
+index a2006550..294f515c 100644
 --- a/pkg/ui/linux/shell_linux.h
 +++ b/pkg/ui/linux/shell_linux.h
-@@ -32,6 +32,12 @@
+@@ -34,6 +34,12 @@
  #include <time.h>
  #include <unistd.h>
  #include <wayland-client.h>
@@ -99,8 +99,8 @@ index c3f93c3d..41830238 100644
 +#endif
  #include <xcb/xcb.h>
  #include <xcb/xcbext.h>
- #if !defined(UI_LINUX_HAS_XRANDR) && defined(__has_include)
-@@ -98,6 +104,11 @@ typedef struct LinuxPosts {
+ #if UI_LINUX_HAS_XRANDR
+@@ -94,6 +100,11 @@ typedef struct LinuxPosts {
      uint64_t  quit_pending_ns;
  } LinuxPosts;
  
@@ -112,7 +112,7 @@ index c3f93c3d..41830238 100644
  typedef struct LinuxShell {
      UiSurfaceKind kind;
      UiGpu        *gpu;
-@@ -107,6 +118,7 @@ typedef struct LinuxShell {
+@@ -103,6 +114,7 @@ typedef struct LinuxShell {
      float         min_w_pt;
      float         min_h_pt;
      bool          fullscreen; // as last asked for; a hidden Wayland window comes back this way
@@ -120,11 +120,15 @@ index c3f93c3d..41830238 100644
      bool          animating;
      atomic_bool   dead;
      bool          focused;
-@@ -183,7 +195,15 @@ typedef struct LinuxShell {
-     int32_t               pending_w, pending_h;
+@@ -190,11 +202,19 @@ typedef struct LinuxShell {
+     int32_t               acked_w, acked_h;   // last acked bounded surface size (0 = client choice)
      bool                  pending_full;
-     bool                  acked_full; // the last acked configure was fullscreen
+     bool                  acked_full;         // the last acked configure was fullscreen
 +    bool                  pending_max;
+     bool                  pending_fixed;      // maximized, fullscreen, resizing, or tiled
+     bool                  acked_fixed;        // the last acked configure bounds window geometry
+     bool                  pending_exact;      // maximized (xdg-shell requires exact geometry)
+     bool                  acked_exact;        // maximized or opposite-anchored layer axis
      double                ptr_x, ptr_y;
 +    uint32_t              grab_serial;     // the last button press, what a move or resize grab names
 +#if UI_LINUX_HAS_WL_CURSOR
@@ -134,27 +138,23 @@ index c3f93c3d..41830238 100644
 +    struct wl_surface      *cursor_surf;
 +#endif
      bool                  axis_fine;
+     int32_t               axis_discrete_y;
  
-     // Keyboard: xkbcommon state, and key repeat on Wayland (X11 repeats on its own).
-@@ -240,7 +260,7 @@ typedef struct LinuxShell {
+@@ -257,7 +277,7 @@ typedef struct LinuxShell {
      uint16_t          x11_xkb_names_len;
      xcb_font_t        x11_cursor_font;
      bool              x11_cursor_font_failed;
 -    xcb_cursor_t      x11_cursors[UI_CURSOR_RESIZE_NS + 1u];
 +    xcb_cursor_t      x11_cursors[UI_CURSOR_KINDS];
- 
-     pthread_mutex_t mu;
-     bool            mu_init;
-@@ -281,6 +301,21 @@ typedef struct LinuxShell {
+     xcb_atom_t        wm_state;
+     xcb_atom_t        net_sticky;
+     uint64_t          x11_withdraw_deadline_ns;
+@@ -308,6 +328,17 @@ typedef struct LinuxShell {
      uint32_t  last_quads, last_runs, last_strokes, last_images;
  } LinuxShell;
  
 +// What an app says before it opens a window (blood_linux_client_frame, blood_linux_app_id).
 +typedef struct LinuxPrefs { bool client_frame; char app_id[128]; } LinuxPrefs;
-+
-+// Pointer buttons on EV_DOWN / EV_UP `mods` (BUTTON_SHIFT in ../window/core.blood).
-+#define MOD_BUTTON_RIGHT  (1u << 16)
-+#define MOD_BUTTON_MIDDLE (2u << 16)
 +
 +// blood_linux_window_op: what a title bar the app draws itself asks the window manager for.
 +#define UI_WINOP_MOVE       1u
@@ -167,15 +167,15 @@ index c3f93c3d..41830238 100644
  static inline void ui_linux_scrub(uint8_t *buf, size_t len) {
      if (!buf || len == 0u) return;
      volatile uint8_t *p = (volatile uint8_t *)buf;
-@@ -325,6 +360,7 @@ UI_LINUX_INTERNAL void     wayland_drop_frame(LinuxShell *s);
- UI_LINUX_INTERNAL bool     wayland_frame_ready(LinuxShell *s);
+@@ -362,6 +393,7 @@ UI_LINUX_INTERNAL bool     wayland_frame_ready(LinuxShell *s);
  UI_LINUX_INTERNAL uint64_t wayland_set_visible(LinuxShell *s);
+ UI_LINUX_INTERNAL void     wayland_clear_remap_backoff(LinuxShell *s);
  UI_LINUX_INTERNAL uint64_t wayland_toggle_fullscreen(LinuxShell *s);
 +UI_LINUX_INTERNAL uint64_t wayland_window_op(LinuxShell *s, uint64_t op);
  UI_LINUX_INTERNAL void     wayland_set_title(LinuxShell *s);
  UI_LINUX_INTERNAL uint64_t wayland_set_cursor(LinuxShell *s, uint32_t kind);
  UI_LINUX_INTERNAL uint64_t fill_wayland_display(const LinuxShell *s, UiDisplayMetrics *out);
-@@ -344,6 +380,7 @@ UI_LINUX_INTERNAL void     x11_wait(LinuxShell *s, uint64_t host, int timeout);
+@@ -381,6 +413,7 @@ UI_LINUX_INTERNAL void     x11_wait(LinuxShell *s, uint64_t host, int timeout);
  UI_LINUX_INTERNAL void     x11_set_visible(LinuxShell *s);
  UI_LINUX_INTERNAL uint64_t x11_set_window_level(LinuxShell *s, uint64_t level);
  UI_LINUX_INTERNAL uint64_t x11_toggle_fullscreen(LinuxShell *s);
@@ -183,29 +183,11 @@ index c3f93c3d..41830238 100644
  UI_LINUX_INTERNAL void     x11_set_title(LinuxShell *s);
  UI_LINUX_INTERNAL uint64_t x11_set_cursor(LinuxShell *s, uint32_t kind);
  UI_LINUX_INTERNAL uint64_t fill_x11_display(LinuxShell *s, bool at_pointer, UiDisplayMetrics *out);
-diff --git a/pkg/ui/linux/text_linux.c b/pkg/ui/linux/text_linux.c
-index ca2a9d2c..11bdc18a 100644
---- a/pkg/ui/linux/text_linux.c
-+++ b/pkg/ui/linux/text_linux.c
-@@ -644,7 +644,12 @@ static void emit_wrapped(UiText *t, Emit *em, SizedFont *f, SizedFont *fb, const
-             }
-             uint32_t end = i, next = i;
-             if (i < n && brk != UINT32_MAX && brk > start) { end = brk; next = brk + 1; }
--            emit_range(t, em, f, fb, shaped, start, end, box_x, base);
-+            // The line's own width (`w` also counts what moved to the next line).
-+            float lw = 0.0f;
-+            for (uint32_t k = start; k < end; k++) lw += shaped[k].adv;
-+            float ox = box_x;
-+            if (lw < box_w && (tr->align & 0x03u) != 0u) ox += (box_w - lw) * ((tr->align & 0x03u) == 1u ? 0.5f : 1.0f);
-+            emit_range(t, em, f, fb, shaped, start, end, ox, base);
-             lines++;
-             base += pitch;
-             start = next;
 diff --git a/pkg/ui/linux/wayland_linux.c b/pkg/ui/linux/wayland_linux.c
-index ded7a313..a773510e 100644
+index 64debaae..7ab081b6 100644
 --- a/pkg/ui/linux/wayland_linux.c
 +++ b/pkg/ui/linux/wayland_linux.c
-@@ -391,14 +391,16 @@ static void toplevel_min_size(LinuxShell *s) {
+@@ -696,14 +696,16 @@ static void toplevel_min_size(LinuxShell *s) {
      float ui_sc = ui_scale_of(s);
      int32_t mw = s->min_w_pt > 0.0f ? (int32_t)lroundf(s->min_w_pt * ui_sc) : 0;
      int32_t mh = s->min_h_pt > 0.0f ? (int32_t)lroundf(s->min_h_pt * ui_sc) : 0;
@@ -224,7 +206,7 @@ index ded7a313..a773510e 100644
      if (s->wl_dpy) (void)wl_display_flush(s->wl_dpy);
  }
  
-@@ -508,6 +510,47 @@ static const struct wl_keyboard_listener kbd_l = {
+@@ -813,6 +815,47 @@ static const struct wl_keyboard_listener kbd_l = {
      .key = kbd_key, .modifiers = kbd_mods, .repeat_info = kbd_repeat,
  };
  
@@ -272,7 +254,7 @@ index ded7a313..a773510e 100644
  // The compositor accepts only the latest enter serial, even for the default arrow.
  static bool apply_cursor(LinuxShell *s, uint32_t kind) {
      static const uint32_t shapes[] = {
-@@ -516,8 +559,11 @@ static bool apply_cursor(LinuxShell *s, uint32_t kind) {
+@@ -821,8 +864,11 @@ static bool apply_cursor(LinuxShell *s, uint32_t kind) {
          [UI_CURSOR_TEXT]      = WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_TEXT,
          [UI_CURSOR_RESIZE_EW] = WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_EW_RESIZE,
          [UI_CURSOR_RESIZE_NS] = WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_NS_RESIZE,
@@ -285,7 +267,7 @@ index ded7a313..a773510e 100644
      if (!s->cur_dev) {
          s->cur_dev = wp_cursor_shape_manager_v1_get_pointer(s->cur_mgr, s->wl_ptr);
          if (!s->cur_dev) return false;
-@@ -528,7 +574,9 @@ static bool apply_cursor(LinuxShell *s, uint32_t kind) {
+@@ -833,7 +879,9 @@ static bool apply_cursor(LinuxShell *s, uint32_t kind) {
  }
  
  UI_LINUX_INTERNAL uint64_t wayland_set_cursor(LinuxShell *s, uint32_t kind) {
@@ -296,60 +278,60 @@ index ded7a313..a773510e 100644
      s->cur_kind = kind;
      return 1uLL;
  }
-@@ -572,19 +620,24 @@ static void ptr_motion(void *d, struct wl_pointer *p, uint32_t t, wl_fixed_t x,
+@@ -885,7 +933,7 @@ static inline bool wayland_button_code(uint32_t button, uint32_t *out) {
  static void ptr_button(void *d, struct wl_pointer *p, uint32_t ser, uint32_t t, uint32_t button, uint32_t state) {
      (void)p; (void)t;
      LinuxShell *s = d;
 -    if (state == WL_POINTER_BUTTON_STATE_PRESSED) wl_clip_set_serial(s, ser);
--    if (button == 0x110u) {
--        s->ptr_down = state == WL_POINTER_BUTTON_STATE_PRESSED;
--        push_point(s, s->ptr_down ? EV_DOWN : EV_UP, xkb_mods(s->xkb_st), s->ptr_x, s->ptr_y);
--    }
 +    if (state == WL_POINTER_BUTTON_STATE_PRESSED) { wl_clip_set_serial(s, ser); s->grab_serial = ser; }
-+    // BTN_LEFT, BTN_RIGHT and BTN_MIDDLE of linux/input-event-codes.h.
-+    if (button < 0x110u || button > 0x112u) return;
-+    uint32_t which = button == 0x111u ? MOD_BUTTON_RIGHT : button == 0x112u ? MOD_BUTTON_MIDDLE : 0u;
-+    if (button == 0x110u) s->ptr_down = state == WL_POINTER_BUTTON_STATE_PRESSED;
-+    push_point(s, state == WL_POINTER_BUTTON_STATE_PRESSED ? EV_DOWN : EV_UP, which | xkb_mods(s->xkb_st), s->ptr_x, s->ptr_y);
- }
- // Wayland scrolls down by positive points; the Mac's deltas run the other way, a wheel notch at 24.
+     uint32_t btn = 0u;
+     if (wayland_button_code(button, &btn)) {
+         bool pressed = state == WL_POINTER_BUTTON_STATE_PRESSED;
+@@ -898,14 +946,16 @@ static void ptr_button(void *d, struct wl_pointer *p, uint32_t ser, uint32_t t,
  static void ptr_axis(void *d, struct wl_pointer *p, uint32_t t, uint32_t axis, wl_fixed_t v) {
      (void)p; (void)t;
      LinuxShell *s = d;
 -    if (axis != WL_POINTER_AXIS_VERTICAL_SCROLL) return;
--    double dy = -wl_fixed_to_double(v) * (s->axis_fine ? 1.0 : 2.4);
--    ui_linux_push(s, (HostEvent){ .kind = EV_SCROLL, .mods = xkb_mods(s->xkb_st), .b = clamp_fp16(dy), .t_ns = mono_ns() });
-+    double by = -wl_fixed_to_double(v) * (s->axis_fine ? 1.0 : 2.4);
-+    uint32_t mods = xkb_mods(s->xkb_st) & (MOD_PRIMARY | MOD_SHIFT | MOD_ALT | MOD_SUPER);
-+    // WHEEL_PRECISE (../window/core.blood): a touchpad, not a wheel's notches.
-+    if (s->axis_fine) mods |= 0x00400000u;
-+    HostEvent ev = { .kind = EV_SCROLL, .mods = mods, .t_ns = mono_ns() };
-+    if (axis == WL_POINTER_AXIS_VERTICAL_SCROLL) ev.b = clamp_fp16(by); else ev.a = clamp_fp16(by);
+-    int32_t disc = s->axis_discrete_y;
+-    s->axis_discrete_y = 0;
+-    double dy = s->axis_fine
++    bool vertical = axis == WL_POINTER_AXIS_VERTICAL_SCROLL;
++    int32_t disc = vertical ? s->axis_discrete_y : 0;
++    if (vertical) s->axis_discrete_y = 0;
++    double by = s->axis_fine
+         ? -wl_fixed_to_double(v)
+         : (disc != 0 ? -(double)disc * 120.0 : -wl_fixed_to_double(v) * 12.0);
+     uint32_t wflag = s->axis_fine ? UI_WHEEL_PRECISE : UI_WHEEL_NOTCH;
+-    ui_linux_push(s, (HostEvent){ .kind = EV_SCROLL, .mods = xkb_mods(s->xkb_st) | wflag, .b = clamp_fp16(dy), .t_ns = mono_ns() });
++    HostEvent ev = { .kind = EV_SCROLL, .mods = xkb_mods(s->xkb_st) | wflag, .t_ns = mono_ns() };
++    if (vertical) ev.b = clamp_fp16(by); else ev.a = clamp_fp16(by);
 +    ui_linux_push(s, ev);
  }
- static void ptr_frame(void *d, struct wl_pointer *p) { (void)d; (void)p; }
- static void ptr_source(void *d, struct wl_pointer *p, uint32_t source) {
-@@ -723,9 +776,11 @@ static void top_configure(void *d, struct xdg_toplevel *t, int32_t w, int32_t h,
-     s->pending_w = w;
-     s->pending_h = h;
+ static void ptr_frame(void *d, struct wl_pointer *p) {
+     (void)p;
+@@ -1145,11 +1195,13 @@ static void top_configure(void *d, struct xdg_toplevel *t, int32_t w, int32_t h,
      s->pending_full = false;
+     s->pending_fixed = false;
+     s->pending_exact = false;
 +    s->pending_max = false;
      const uint32_t *st;
      wl_array_for_each(st, states) {
          if (*st == XDG_TOPLEVEL_STATE_FULLSCREEN) s->pending_full = true;
+         if (*st == XDG_TOPLEVEL_STATE_MAXIMIZED) s->pending_exact = true;
+         if (xdg_state_bounds_size(*st)) s->pending_fixed = true;
 +        if (*st == XDG_TOPLEVEL_STATE_MAXIMIZED) s->pending_max = true;
      }
  }
  static void top_close(void *d, struct xdg_toplevel *t) {
-@@ -744,6 +799,7 @@ static void surf_configure(void *d, struct xdg_surface *xs, uint32_t ser) {
+@@ -1220,6 +1272,7 @@ static void surf_configure(void *d, struct xdg_surface *xs, uint32_t ser) {
      xdg_surface_ack_configure(xs, ser);
      // Only a change is news: a configure sent before a fullscreen request repeats the old state.
      if (s->acked_full != s->pending_full) s->fullscreen = s->acked_full = s->pending_full;
 +    s->maximized = s->pending_max;
-     s->configured = true;
-     if (s->pending_w > 0 && s->pending_h > 0) {
-         set_size(s, wayland_points(s, s->pending_w), wayland_points(s, s->pending_h));
-@@ -903,6 +959,10 @@ static void reg_global(void *d, struct wl_registry *reg, uint32_t name, const ch
+     int32_t aw = s->pending_w > 0 ? s->pending_w : 0;
+     int32_t ah = s->pending_h > 0 ? s->pending_h : 0;
+     apply_wayland_configure(
+@@ -1499,6 +1552,10 @@ static void reg_global(void *d, struct wl_registry *reg, uint32_t name, const ch
      } else if (strcmp(iface, xdg_wm_base_interface.name) == 0 && !s->xdg_base) {
          s->xdg_base = wl_registry_bind(reg, name, &xdg_wm_base_interface, ver < 2u ? ver : 2u);
          if (s->xdg_base) xdg_wm_base_add_listener(s->xdg_base, &wm_l, s);
@@ -360,7 +342,7 @@ index ded7a313..a773510e 100644
      } else if (strcmp(iface, zxdg_decoration_manager_v1_interface.name) == 0 && !s->deco_mgr) {
          s->deco_mgr = wl_registry_bind(reg, name, &zxdg_decoration_manager_v1_interface, 1);
      } else if (strcmp(iface, wp_cursor_shape_manager_v1_interface.name) == 0 && !s->cur_mgr) {
-@@ -973,6 +1033,7 @@ static const struct wl_registry_listener reg_l = { .global = reg_global, .global
+@@ -1576,6 +1633,7 @@ static const struct wl_registry_listener reg_l = { .global = reg_global, .global
  
  // The lowercase, dash-joined title as the window's app id.
  static void app_id_of(const char *title, char *out, size_t cap) {
@@ -368,7 +350,7 @@ index ded7a313..a773510e 100644
      size_t o = 0;
      for (size_t i = 0; title[i] && o + 1 < cap; i++) {
          char c = title[i];
-@@ -1008,7 +1069,7 @@ static bool create_toplevel(LinuxShell *s, const char *app_id) {
+@@ -1618,7 +1676,7 @@ static bool create_toplevel(LinuxShell *s, const char *app_id) {
          s->deco = zxdg_decoration_manager_v1_get_toplevel_decoration(s->deco_mgr, s->xdg_top);
          if (s->deco) {
              zxdg_toplevel_decoration_v1_add_listener(s->deco, &deco_l, s);
@@ -377,7 +359,7 @@ index ded7a313..a773510e 100644
                  ? ZXDG_TOPLEVEL_DECORATION_V1_MODE_CLIENT_SIDE
                  : ZXDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE;
              zxdg_toplevel_decoration_v1_set_mode(s->deco, mode);
-@@ -1022,6 +1083,11 @@ UI_LINUX_INTERNAL void teardown_wayland(LinuxShell *s) {
+@@ -1632,6 +1690,11 @@ UI_LINUX_INTERNAL void teardown_wayland(LinuxShell *s) {
  #if UI_LINUX_HAS_TEXT_INPUT
      if (s->ti) { zwp_text_input_v3_destroy(s->ti); s->ti = NULL; }
      if (s->ti_mgr) { zwp_text_input_manager_v3_destroy(s->ti_mgr); s->ti_mgr = NULL; }
@@ -388,8 +370,8 @@ index ded7a313..a773510e 100644
 +    if (s->wl_shm) { wl_shm_destroy(s->wl_shm); s->wl_shm = NULL; }
  #endif
      WaylandRegistry *reg = wayland_registry(s);
-     if (reg && reg->surface) zwlr_layer_surface_v1_destroy(reg->surface);
-@@ -1297,6 +1363,27 @@ UI_LINUX_INTERNAL uint64_t wayland_toggle_fullscreen(LinuxShell *s) {
+     destroy_layer(reg);
+@@ -1944,6 +2007,27 @@ UI_LINUX_INTERNAL uint64_t wayland_toggle_fullscreen(LinuxShell *s) {
      return 1;
  }
  
@@ -418,10 +400,10 @@ index ded7a313..a773510e 100644
      switch (tr) {
          case WL_OUTPUT_TRANSFORM_90:
 diff --git a/pkg/ui/linux/x11_linux.c b/pkg/ui/linux/x11_linux.c
-index 844bd7f7..238a4ca2 100644
+index b9a8c255..c7ba974e 100644
 --- a/pkg/ui/linux/x11_linux.c
 +++ b/pkg/ui/linux/x11_linux.c
-@@ -391,6 +391,7 @@ static void x11_set_identity(LinuxShell *s) {
+@@ -416,6 +416,7 @@ static void x11_set_identity(LinuxShell *s) {
          const char *base = slash ? slash + 1 : exe_path;
          if (base[0] != '\0') inst = base;
      }
@@ -429,9 +411,9 @@ index 844bd7f7..238a4ca2 100644
      // ICCCM WM_CLASS: two consecutive NUL-terminated STRINGs (instance\0Class\0) derived from the
      // executable name so multiple windows of the same app share a stable class.
      char buf[512];
-@@ -1242,6 +1243,12 @@ UI_LINUX_INTERNAL bool open_x11(LinuxShell *s) {
-             xcb_change_property(s->xcb, XCB_PROP_MODE_REPLACE, s->xwin, s->net_state, XCB_ATOM_ATOM, 32, sn, states);
-         }
+@@ -1467,6 +1468,12 @@ UI_LINUX_INTERNAL bool open_x11(LinuxShell *s) {
+         xcb_atom_t states[3];
+         (void)x11_write_wm_state_prop(s, states);
      }
 +    if (g_linux_prefs.client_frame && !override_redirect && !s->is_panel) {
 +        // Motif's hints: no frame of the window manager's, the app draws its own title bar.
@@ -440,10 +422,10 @@ index 844bd7f7..238a4ca2 100644
 +        if (mh != XCB_ATOM_NONE) xcb_change_property(s->xcb, XCB_PROP_MODE_REPLACE, s->xwin, mh, mh, 32, 5, motif);
 +    }
      x11_set_identity(s);
-     if (ui_shell_core_is_visible(&s->core)) xcb_map_window(s->xcb, s->xwin);
-     xcb_flush(s->xcb);
-@@ -1271,6 +1278,65 @@ static uint32_t x11_pointer_mods(const LinuxShell *s, uint16_t state) {
-          | ((mods & XCB_MOD_MASK_4) ? MOD_SUPER : 0u);
+     if (ui_shell_core_is_visible(&s->core)) {
+         xcb_void_cookie_t mc = xcb_map_window(s->xcb, s->xwin);
+@@ -1535,6 +1542,65 @@ static inline bool x11_button_code(uint8_t detail, uint32_t *out) {
+     }
  }
  
 +static void x11_root_message(LinuxShell *s, xcb_atom_t type, uint32_t a, uint32_t b, uint32_t c, uint32_t d, uint32_t e) {
@@ -508,39 +490,32 @@ index 844bd7f7..238a4ca2 100644
  UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
      X11ClipState *cs = x11_clip_find(s);
      xcb_generic_event_t *ev;
-@@ -1349,20 +1415,22 @@ UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
-         } else if (type == XCB_BUTTON_PRESS || type == XCB_BUTTON_RELEASE) {
-             if (!s->ignores_mouse) {
-                 const xcb_button_press_event_t *bp = (const xcb_button_press_event_t *)ev;
--                if (bp->detail == 1) {
--                    push_point(s, type == XCB_BUTTON_PRESS ? EV_DOWN : EV_UP, x11_pointer_mods(s, bp->state),
--                               bp->event_x / effective_scale(s), bp->event_y / effective_scale(s));
+@@ -1629,17 +1695,19 @@ UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
+                 if (x11_button_code(bp->detail, &btn)) {
+                     push_point(s, type == XCB_BUTTON_PRESS ? EV_DOWN : EV_UP, x11_pointer_mods(s, bp->state) | (btn << UI_BUTTON_SHIFT),
+                         bp->event_x / effective_scale(s), bp->event_y / effective_scale(s));
 -                } else if (type == XCB_BUTTON_PRESS && (bp->detail == 4 || bp->detail == 5)) {
-+                uint32_t held = x11_pointer_mods(s, bp->state);
-+                float es = effective_scale(s);
-+                if (bp->detail >= 1 && bp->detail <= 3) {
-+                    uint32_t which = bp->detail == 3 ? MOD_BUTTON_RIGHT : bp->detail == 2 ? MOD_BUTTON_MIDDLE : 0u;
-+                    push_point(s, type == XCB_BUTTON_PRESS ? EV_DOWN : EV_UP, which | held, bp->event_x / es, bp->event_y / es);
 +                } else if (type == XCB_BUTTON_PRESS && bp->detail >= 4 && bp->detail <= 7) {
++                    float es = effective_scale(s);
++                    uint32_t mods = x11_pointer_mods(s, bp->state);
                      // EV_SCROLL carries no point; emit EV_MOVE first with the same timestamp so
                      // the wheel hits the event's logical position with no tick in between.
 -                    uint32_t mods = x11_pointer_mods(s, bp->state);
 -                    float es = effective_scale(s);
                      uint64_t ts = mono_ns();
--                    ui_linux_push(s, (HostEvent){ .kind = EV_MOVE, .mods = mods,
-+                    ui_linux_push(s, (HostEvent){ .kind = EV_MOVE, .mods = held,
+                     ui_linux_push(s, (HostEvent){ .kind = EV_MOVE, .mods = mods,
                                                    .a = clamp_fp16(bp->event_x / es),
                                                    .b = clamp_fp16(bp->event_y / es), .t_ns = ts });
--                    ui_linux_push(s, (HostEvent){ .kind = EV_SCROLL, .mods = mods,
--                                                  .b = (bp->detail == 4 ? 24 : -24) * 16, .t_ns = ts });
+-                    ui_linux_push(s, (HostEvent){ .kind = EV_SCROLL, .mods = mods | UI_WHEEL_NOTCH,
+-                                                  .b = (bp->detail == 4 ? 120 : -120) * 16, .t_ns = ts });
 +                    // Buttons 4 and 5 turn the wheel, 6 and 7 tilt it.
-+                    int32_t by = ((bp->detail & 1u) == 0u ? 24 : -24) * 16;
-+                    ui_linux_push(s, (HostEvent){ .kind = EV_SCROLL, .mods = held, .a = bp->detail >= 6 ? by : 0,
++                    int32_t by = ((bp->detail & 1u) == 0u ? 120 : -120) * 16;
++                    ui_linux_push(s, (HostEvent){ .kind = EV_SCROLL, .mods = mods | UI_WHEEL_NOTCH, .a = bp->detail >= 6 ? by : 0,
 +                                                  .b = bp->detail >= 6 ? 0 : by, .t_ns = ts });
                  }
              }
          } else if (type == XCB_SELECTION_CLEAR) {
-@@ -1716,6 +1784,8 @@ static uint16_t x11_cursor_glyph(uint32_t kind) {
+@@ -2121,6 +2189,8 @@ static uint16_t x11_cursor_glyph(uint32_t kind) {
          case UI_CURSOR_TEXT:      return 152u; // XC_xterm
          case UI_CURSOR_RESIZE_EW: return 108u; // XC_sb_h_double_arrow
          case UI_CURSOR_RESIZE_NS: return 116u; // XC_sb_v_double_arrow
@@ -549,7 +524,7 @@ index 844bd7f7..238a4ca2 100644
          default:                  return 0u;
      }
  }
-@@ -1738,7 +1808,7 @@ static bool x11_cursor_valid_xid(LinuxShell *s, uint32_t xid) {
+@@ -2143,7 +2213,7 @@ static bool x11_cursor_valid_xid(LinuxShell *s, uint32_t xid) {
  }
  
  UI_LINUX_INTERNAL uint64_t x11_set_cursor(LinuxShell *s, uint32_t kind) {
@@ -559,12 +534,12 @@ index 844bd7f7..238a4ca2 100644
      if (s->cur_kind == kind) return 1uLL;
      xcb_cursor_t cid = XCB_CURSOR_NONE;
 diff --git a/pkg/ui/package.blood b/pkg/ui/package.blood
-index ce009341..5d1e4bd9 100644
+index 7f33bc1f..75615e59 100644
 --- a/pkg/ui/package.blood
 +++ b/pkg/ui/package.blood
-@@ -34,6 +34,7 @@ Package {
+@@ -36,6 +36,7 @@ Package {
+             c_flags: ["-std=c23", "-I/usr/include/freetype2", "-I/usr/include/harfbuzz", "-I/usr/local/include"]
              libs: [
-                 "m",
                  "optional=wayland-client",
 +                "optional=wayland-cursor",
                  "optional=xkbcommon",

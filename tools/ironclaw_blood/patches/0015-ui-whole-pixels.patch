@@ -8,10 +8,10 @@ line of text keeps its exact place: the host finds its row of pixels from that, 
 Shared Blood code: macOS has it too, where half points are whole pixels already.
 
 diff --git a/pkg/ui/app/runner.blood b/pkg/ui/app/runner.blood
-index 55dc63e3..fd39c882 100644
+index 4d23a650..7752981f 100644
 --- a/pkg/ui/app/runner.blood
 +++ b/pkg/ui/app/runner.blood
-@@ -973,6 +973,8 @@ priv fn advance_step<WinId, Msg>(mut r: ui.app.Runner<WinId, Msg>) -> ui.app.Tur
+@@ -996,6 +996,8 @@ priv fn advance_step<WinId, Msg>(mut r: ui.app.Runner<WinId, Msg>) -> ui.app.Tur
              continue
          }
          ui.engine.sync_field_clipboard_out(mut r.live[ix].session.scene, r.live[ix].sh.host_handle())
@@ -21,11 +21,11 @@ index 55dc63e3..fd39c882 100644
          ui.prepare_host_measure_window(mut r.live[ix].session.scene, ht)
          let ctx = ui.step_begin(mut r.live[ix].session.scene, mut r.live[ix].sh)
 diff --git a/pkg/ui/routing/projection.blood b/pkg/ui/routing/projection.blood
-index 1d59cc80..eb594ece 100644
+index 5918b746..afb4592e 100644
 --- a/pkg/ui/routing/projection.blood
 +++ b/pkg/ui/routing/projection.blood
-@@ -349,6 +349,32 @@ priv fn resolve_hover_node(decl: ui.engine.Decl, eph: ui.engine.Ephemera, st: ui
-     (node_state, p_alpha * st.opacity_window.apply(eff_op), has_fx)
+@@ -555,6 +555,32 @@ priv fn yields_to_rotation(picks: RotationPicks, from: u64, to: u64, card_count:
+     card_count + after >= MAX_CARDS
  }
  
 +/// The box with every edge on the nearest device pixel, at least one across: a hairline stays one, and boxes
@@ -57,8 +57,8 @@ index 1d59cc80..eb594ece 100644
  /// Phase 3 seals Shown for both the scheduler and synchronous live resize.
  /// Projection, accessibility and native encoding only borrow the sealed result.
  /// What this frame shows at its present time `t_ns`. Reads `decl`, `laid`, `eph` and
-@@ -510,6 +536,10 @@ pub fn commit(decl: ui.engine.Decl, laid: ui.engine.Laid, eph: ui.engine.Ephemer
-         shown.presented.push(r)
+@@ -896,6 +922,10 @@ pub fn commit(decl: ui.engine.Decl, laid: ui.engine.Laid, eph: ui.engine.Ephemer
+         }
          shown.clip.push(p_clip)
          shown.clip_radii.push(p_clip_radii)
 +        if dx != 0.0 || dy != 0.0 || r.w != l.w || r.h != l.h || (p_node != ui.NO_NODE && shown.style[p_node.to_u64()].adrift) {
@@ -67,48 +67,33 @@ index 1d59cc80..eb594ece 100644
 +        }
          let op = shown.style[i].opacity
          let cur_fade = shown.style[i].fade_exit
-         let snap_fade = shown.style[i].transition is .Snap
-@@ -579,6 +609,7 @@ pub fn commit(decl: ui.engine.Decl, laid: ui.engine.Laid, eph: ui.engine.Ephemer
-         }
+         let own_tr = shown.style[i].transition
+@@ -1022,6 +1052,7 @@ pub fn commit(decl: ui.engine.Decl, laid: ui.engine.Laid, eph: ui.engine.Ephemer
      }
      shown.has_hover_effects = any_hover_fx
+     shown.has_state_opacity = any_state_opacity
 +    if motion.px > 0.0 { seat(motion.px, n, mut shown) }
      motion.sweep_states(t_ns)
      for s in decl.shares { shown.tags.push(s) }
      ui.engine.hand_off(decl, motion, t_ns, mut shown)
 diff --git a/pkg/ui/slab/motion.blood b/pkg/ui/slab/motion.blood
-index b95b1c2f..e9be1d34 100644
+index 73da4da1..a6c79fba 100644
 --- a/pkg/ui/slab/motion.blood
 +++ b/pkg/ui/slab/motion.blood
-@@ -202,6 +202,8 @@ pub struct Tracks {
-     styling: bool = false
-     stretching: bool = false
+@@ -200,6 +200,8 @@ pub struct Tracks {
+     pub styling: bool = false
+     pub stretching: bool = false
      drawing: bool = false
 +    /// Device pixels in a point, where what rests is drawn on whole ones; 0 leaves it where layout put it.
 +    px: f32 = 0.0
-     /// Seconds a node takes to show that it is hovered, pressed or focused, and to stop (`motion/state.blood`).
-     state_fade: f32 = 0.0
-     fades: Vec<ui.engine.StateFade> = []
-diff --git a/pkg/ui/slab/slab.blood b/pkg/ui/slab/slab.blood
-index 29b25b1a..8d6c2feb 100644
---- a/pkg/ui/slab/slab.blood
-+++ b/pkg/ui/slab/slab.blood
-@@ -455,6 +455,10 @@ pub struct Style {
-     fade_exit: bool = false
-     /// Place direct children at their new positions on the same frame and skip child exit ghosts.
-     snap_children: bool = false
-+    /// Text that is a sign and not words: at rest it stands on whole device pixels, as a box does.
-+    sign: bool = false
-+    /// Set by the engine: a track moves this node, or one it is in, so it is drawn between pixels.
-+    adrift: bool = false
-     /// How large the node and all that is in it is drawn while the pointer holds it down and is
-     /// over it (`0.97` for a button); `1` leaves it. Down on `motion.INSTANT`, up
-     /// on `motion.POP`. Drawing only: layout, hit testing and accessibility keep the resting size.
+     /// Exact counts of `items` per non-`Plain` `Tracks.Kind`, kept in lockstep with the four flags
+     /// above so `Tracks.drop` updates them in O(1) without rescanning `items`.
+     priv sizing_count: u64 = 0u64
 diff --git a/pkg/ui/step.blood b/pkg/ui/step.blood
-index 46f79e73..c8e32065 100644
+index 53933aa7..8f973438 100644
 --- a/pkg/ui/step.blood
 +++ b/pkg/ui/step.blood
-@@ -305,6 +305,10 @@ pub fn Scene.set_pixel_scale<Msg>(mut w: ui.Scene<Msg>, scale: f32) {
+@@ -373,6 +373,10 @@ pub fn Scene.set_pixel_scale<Msg>(mut w: ui.Scene<Msg>, scale: f32) {
      }
  }
  
@@ -116,6 +101,21 @@ index 46f79e73..c8e32065 100644
 +@budget(max_heap_allocs: 0)
 +pub fn Scene.on_pixels<Msg>(mut w: ui.Scene<Msg>, px: f32) { w.motion.px = if std.f32.is_finite(px) && px > 0.0 { px } else { 0.0 } }
 +
- /// Sets how many seconds hover, press and keyboard focus take to show, from the next frame on;
- /// 0 shows them at once.
- @budget(max_heap_allocs: 0)
+ /// Records the backing display's current and peak refresh rates in Hz.
+ /// Non-finite or non-positive values fall back to `60.0`, and `peak` is clamped to at least
+ /// `current`. Does not invalidate the scene so idle refresh-rate drops never schedule a frame.
+diff --git a/pkg/ui/style.blood b/pkg/ui/style.blood
+index 0ddee069..7a5107d1 100644
+--- a/pkg/ui/style.blood
++++ b/pkg/ui/style.blood
+@@ -353,6 +353,10 @@ pub struct Style {
+     pub fade_exit: bool = false
+     /// Place direct children at their new positions on the same frame and skip child exit ghosts.
+     pub snap_children: bool = false
++    /// Text that is a sign and not words: at rest it stands on whole device pixels, as a box does.
++    pub sign: bool = false
++    /// Set by the engine: a track moves this node, or one it is in, so it is drawn between pixels.
++    pub adrift: bool = false
+     /// How large the node and all that is in it is drawn while the pointer holds it down and is
+     /// over it (`0.97` for a button); `1` leaves it. Down on `motion.INSTANT`, up
+     /// on `motion.POP`. Drawing only: layout, hit testing and accessibility keep the resting size.

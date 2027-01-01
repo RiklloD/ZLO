@@ -1,26 +1,26 @@
 diff --git a/pkg/ui/mac/metal_mac.m b/pkg/ui/mac/metal_mac.m
-index fab58e3a..6359af2b 100644
+index b7f5f5c4..b9aad0f7 100644
 --- a/pkg/ui/mac/metal_mac.m
 +++ b/pkg/ui/mac/metal_mac.m
-@@ -69,7 +69,7 @@ _Static_assert(MAX_CLIPS == UI_CLIP_CAP, "MAX_CLIPS must match ui_clips.h UI_CLI
+@@ -82,7 +82,7 @@ _Static_assert((size_t)GLYPH_MAX_PX * (size_t)GLYPH_MAX_PX * 4u <= LARGE_GLYPH_B
  #define GLYPH_SINGLE_BIN_PX 128
  #define GLYPH_FALLBACK      (LARGE_GLYPH_CAP + 1)
  #define GLYPH_COLOR_BIT     0x8000u
 -#define COLOR_GLYPH_KEY_BIT (1uLL << 50)
 +#define COLOR_GLYPH_KEY_BIT (1uLL << 63)
- #define ICON_ATLAS_INIT_SIZE 1024u
+ #define ICON_ATLAS_INIT_SIZE 256u
  #define ICON_ATLAS_MAX_SIZE  2048u
  #define GLYPH_HASH_SIZE   32768
-@@ -2597,7 +2597,7 @@ static bool txb_ensure_raster_scratch(UiMetal *m, uint32_t gw, uint32_t gh) {
-     if (nw == 0 || nh == 0) return false;
-     uint8_t *buf = malloc((size_t)nw * (size_t)nh);
-     if (!buf) return false;
+@@ -3123,7 +3123,7 @@ static bool txb_ensure_raster_scratch(UiMetal *m, uint32_t gw, uint32_t gh) {
+         m->raster_scratch_fail_frame = m->glyph_frame_seq;
+         return false;
+     }
 -    CGContextRef ctx = CGBitmapContextCreate(buf, (size_t)nw, (size_t)nh, 8, (size_t)nw, m->txb_gray_space, (CGBitmapInfo)kCGImageAlphaNone);
 +    CGContextRef ctx = CGBitmapContextCreate(buf, (size_t)nw, (size_t)nh, 8, (size_t)nw, m->txb_gray_space, (CGBitmapInfo)kCGImageAlphaOnly);
-     if (!ctx) { free(buf); return false; }
-     if (m->txb_raster_ctx) CGContextRelease(m->txb_raster_ctx);
-     free(m->txb_raster_buf);
-@@ -2671,14 +2671,34 @@ static inline bool glyph_col_has_ink(const uint8_t *scratch, size_t stride, int
+     if (!ctx) {
+         free(buf);
+         m->raster_scratch_fail_frame = m->glyph_frame_seq;
+@@ -3217,14 +3217,34 @@ static inline bool glyph_col_has_ink(const uint8_t *scratch, size_t stride, int
      return false;
  }
  
@@ -58,36 +58,34 @@ index fab58e3a..6359af2b 100644
      uint64_t h = key;
      h = (h ^ (h >> 30)) * 0xbf58476d1ce4e5b9uLL;
      h = (h ^ (h >> 27)) * 0x94d049bb133111ebuLL;
-@@ -2787,10 +2807,13 @@ miss:;
-         CGContextSetAllowsFontSubpixelPositioning(ctx, true);
+@@ -3357,8 +3377,11 @@ miss:;
+         CGContextSetTextMatrix(ctx, CGAffineTransformIdentity);
          CGContextSetRGBFillColor(ctx, 1.0, 1.0, 1.0, 1.0);
      } else {
 -        CGContextSetAllowsFontSmoothing(ctx, false);
+-        CGContextSetGrayFillColor(ctx, 1.0, 1.0);
 +        CGContextSetAllowsFontSmoothing(ctx, weight <= 4u);
 +        CGContextSetShouldSmoothFonts(ctx, weight <= 4u);
-         CGContextSetShouldSubpixelPositionFonts(ctx, true);
-         CGContextSetAllowsFontSubpixelPositioning(ctx, true);
--        CGContextSetGrayFillColor(ctx, 1.0, 1.0);
 +        // The bitmap holds coverage alone; the ink's grey only tells CoreGraphics how much to grow.
 +        static const CGFloat GREYS[5] = { 0.0, 0.537, 0.735, 0.880, 1.0 }; // luminance 0, 1/4 .. 1, encoded
 +        CGContextSetGrayFillColor(ctx, weight <= 4u ? GREYS[weight] : 1.0, 1.0);
      }
      // The persistent bitmap can be taller than this glyph. Translate the glyph into its top
      // gh rows so packed rows match the old per-glyph context bit-for-bit.
-@@ -2914,7 +2937,7 @@ static bool emit_glyph_inst(
-         subbin = 0;
-         floor_x = roundf(gx_px); // Integer placement matches the unshifted raster.
+@@ -3530,7 +3553,7 @@ static bool emit_glyph_inst(
+         subbin = (uint8_t)q;
      }
+     uint32_t prev_size = is_color ? m->color_atlas_size : m->atlas_size;
 -    const AtlasEntry *e = atlas_lookup_or_raster(m, rf, font_id, glyph, subbin, is_color);
 +    const AtlasEntry *e = atlas_lookup_or_raster(m, rf, font_id, glyph, subbin, is_color, is_color ? 0u : ink_weight(rf, m->scale, col));
-     if (!e || e->w == 0 || e->h == 0) return true;
- 
-     // At rest a glyph is the raster of its quarter-pixel bin on a whole pixel, and its
+     uint32_t cur_size = is_color ? m->color_atlas_size : m->atlas_size;
+     // Rescale before checking e so earlier glyphs stay valid even if this glyph trims to empty.
+     if (__builtin_expect(prev_size != 0u && cur_size != prev_size && *out_count > 0u, 0)) {
 diff --git a/pkg/ui/mac/shell_mac.m b/pkg/ui/mac/shell_mac.m
-index 2e59ade9..7f665b4d 100644
+index cd968022..3545450e 100644
 --- a/pkg/ui/mac/shell_mac.m
 +++ b/pkg/ui/mac/shell_mac.m
-@@ -101,6 +101,7 @@ typedef struct MacShell {
+@@ -103,6 +103,7 @@ typedef struct MacShell {
      bool               no_key;
      bool               ignores_mouse;
      bool               activating;
@@ -95,7 +93,7 @@ index 2e59ade9..7f665b4d 100644
      bool               tabbed;
      bool               unified_toolbar;
      bool               entering_fullscreen;
-@@ -1326,6 +1327,7 @@ static void apply_overlay_cursor_rects(NSView *view, uint64_t handle) {
+@@ -1446,6 +1447,7 @@ static void apply_overlay_cursor_rects(NSView *view, uint64_t handle) {
  
  @implementation UiOverlayMetalView
  - (CALayer *)makeBackingLayer { return [CAMetalLayer layer]; }
@@ -103,19 +101,21 @@ index 2e59ade9..7f665b4d 100644
  - (BOOL)isFlipped { return YES; }
  - (BOOL)wantsUpdateLayer { return YES; }
  - (NSView *)hitTest:(NSPoint)point {
-@@ -1419,8 +1421,24 @@ static void dispatch_edit_action(NSView *view, uint64_t handle, SEL action) {
-     if (wake) post_wakeup_event();
- }
+@@ -1543,8 +1545,26 @@ static void dispatch_edit_action(NSView *view, uint64_t handle, SEL action) {
+ static bool shell_apply_traffic_lights(MacShell *s);
+ static void shell_restore_traffic_lights(MacShell *s, NSWindow *win);
  
 +// Control and a click are the right button on a Mac: the press and its release both say so.
-+static uint32_t left_press_mods(MacShell *s, NSEventModifierFlags flags) {
++static uint32_t press_mods(MacShell *s, NSEventModifierFlags flags, uint32_t button) {
++    if (button != UI_BUTTON_LEFT) return translate_mods(flags) | (button << UI_BUTTON_SHIFT);
 +    s->control_press = (flags & NSEventModifierFlagControl) != 0;
 +    uint32_t m = translate_mods(flags);
-+    return s->control_press ? (m & ~8u) | (1u << 16) : m;
++    return s->control_press ? (m & ~8u) | (UI_BUTTON_RIGHT << UI_BUTTON_SHIFT) : m;
 +}
-+static uint32_t left_release_mods(MacShell *s, NSEventModifierFlags flags) {
++static uint32_t release_mods(MacShell *s, NSEventModifierFlags flags, uint32_t button) {
++    if (button != UI_BUTTON_LEFT) return translate_mods(flags) | (button << UI_BUTTON_SHIFT);
 +    uint32_t m = translate_mods(flags);
-+    if (s->control_press) m = (m & ~8u) | (1u << 16);
++    if (s->control_press) m = (m & ~8u) | (UI_BUTTON_RIGHT << UI_BUTTON_SHIFT);
 +    s->control_press = false;
 +    return m;
 +}
@@ -128,16 +128,16 @@ index 2e59ade9..7f665b4d 100644
  - (BOOL)isFlipped { return YES; }
  - (BOOL)wantsUpdateLayer { return YES; }
  - (BOOL)acceptsFirstResponder { return YES; }
-@@ -1452,7 +1470,7 @@ static void dispatch_edit_action(NSView *view, uint64_t handle, SEL action) {
+@@ -1576,7 +1596,7 @@ static void shell_restore_traffic_lights(MacShell *s, NSWindow *win);
              NSPoint pt = [self convertPoint:e.locationInWindow fromView:nil];
              inbox_push(s, (HostEvent){
                  .kind = 4u,
--                .mods = translate_mods(e.modifierFlags),
-+                .mods = left_press_mods(s, e.modifierFlags),
+-                .mods = translate_mods(e.modifierFlags) | (button << UI_BUTTON_SHIFT),
++                .mods = press_mods(s, e.modifierFlags, button),
                  .a = (int32_t)lround(pt.x * inv_ui * 16.0),
                  .b = (int32_t)lround(pt.y * inv_ui * 16.0),
                  .t_ns = shell_now_ns(s),
-@@ -1973,6 +1991,8 @@ static bool visit_pick_reopen_shell(void *ptr, void *ctx_ptr) {
+@@ -2200,6 +2220,8 @@ static bool visit_pick_reopen_shell(void *ptr, void *ctx_ptr) {
                  woke = inbox_push(s, ev);
              }
          }
@@ -146,77 +146,30 @@ index 2e59ade9..7f665b4d 100644
          if (woke) post_wakeup_event();
      }
      return YES;
-@@ -3128,7 +3148,7 @@ static uint64_t blood_ui_poll_impl(
-                             if (dst->metal_view && !sibling_drag) {
-                                 dst->pointer_on_sibling = false;
-                                 NSPoint pt = [dst->metal_view convertPoint:e.locationInWindow fromView:nil];
--                                inbox_push(dst, (HostEvent){ .kind = 3u, .a = (int32_t)lround(pt.x * inv_ui * 16.0), .b = (int32_t)lround(pt.y * inv_ui * 16.0), .t_ns = ts });
-+                                inbox_push(dst, (HostEvent){ .kind = 3u, .mods = translate_mods(e.modifierFlags), .a = (int32_t)lround(pt.x * inv_ui * 16.0), .b = (int32_t)lround(pt.y * inv_ui * 16.0), .t_ns = ts });
-                             }
-                             // Forward standard-window motion to AppKit (matching LeftMouseDown/Up and
-                             // RightMouse*) so native resize-edge tracking, titlebar hover, and cursor
-@@ -3152,7 +3172,7 @@ static uint64_t blood_ui_poll_impl(
+@@ -3932,7 +3954,7 @@ static uint64_t blood_ui_poll_impl(
                              // forwarding to AppKit so they never leak through to occluded sibling NSViews.
                              if (dst->metal_view) {
                                  NSPoint pt = [dst->metal_view convertPoint:e.locationInWindow fromView:nil];
--                                inbox_push(dst, (HostEvent){ .kind = 4u, .mods = translate_mods(e.modifierFlags), .a = (int32_t)lround(pt.x * inv_ui * 16.0), .b = (int32_t)lround(pt.y * inv_ui * 16.0), .t_ns = ts });
-+                                inbox_push(dst, (HostEvent){ .kind = 4u, .mods = left_press_mods(dst, e.modifierFlags), .a = (int32_t)lround(pt.x * inv_ui * 16.0), .b = (int32_t)lround(pt.y * inv_ui * 16.0), .t_ns = ts });
+-                                inbox_push(dst, (HostEvent){ .kind = 4u, .mods = translate_mods(e.modifierFlags) | (btn << UI_BUTTON_SHIFT), .a = (int32_t)lround(pt.x * inv_ui * 16.0), .b = (int32_t)lround(pt.y * inv_ui * 16.0), .t_ns = ts });
++                                inbox_push(dst, (HostEvent){ .kind = 4u, .mods = press_mods(dst, e.modifierFlags, btn), .a = (int32_t)lround(pt.x * inv_ui * 16.0), .b = (int32_t)lround(pt.y * inv_ui * 16.0), .t_ns = ts });
                              }
                              NSWindow *win = dst->window;
                              NSView *mv = dst->metal_view;
-@@ -3179,7 +3199,7 @@ static uint64_t blood_ui_poll_impl(
+@@ -3959,7 +3981,7 @@ static uint64_t blood_ui_poll_impl(
                              if (dst->is_panel && !hit_sibling && dst->metal_view) {
                                  dst->pointer_on_sibling = false;
                                  NSPoint pt = [dst->metal_view convertPoint:e.locationInWindow fromView:nil];
--                                inbox_push(dst, (HostEvent){ .kind = 4u, .mods = translate_mods(e.modifierFlags), .a = (int32_t)lround(pt.x * inv_ui * 16.0), .b = (int32_t)lround(pt.y * inv_ui * 16.0), .t_ns = ts });
-+                                inbox_push(dst, (HostEvent){ .kind = 4u, .mods = left_press_mods(dst, e.modifierFlags), .a = (int32_t)lround(pt.x * inv_ui * 16.0), .b = (int32_t)lround(pt.y * inv_ui * 16.0), .t_ns = ts });
+-                                inbox_push(dst, (HostEvent){ .kind = 4u, .mods = translate_mods(e.modifierFlags) | (btn << UI_BUTTON_SHIFT), .a = (int32_t)lround(pt.x * inv_ui * 16.0), .b = (int32_t)lround(pt.y * inv_ui * 16.0), .t_ns = ts });
++                                inbox_push(dst, (HostEvent){ .kind = 4u, .mods = press_mods(dst, e.modifierFlags, btn), .a = (int32_t)lround(pt.x * inv_ui * 16.0), .b = (int32_t)lround(pt.y * inv_ui * 16.0), .t_ns = ts });
                              }
                              end_shell_borrow(dst);
                              dst = NULL;
-@@ -3204,7 +3224,7 @@ static uint64_t blood_ui_poll_impl(
+@@ -3990,7 +4012,7 @@ static uint64_t blood_ui_poll_impl(
                              // drag that ended somewhere else.
                              if (dst->metal_view) {
                                  NSPoint pt = [dst->metal_view convertPoint:e.locationInWindow fromView:nil];
--                                inbox_push(dst, (HostEvent){ .kind = 5u, .a = (int32_t)lround(pt.x * inv_ui * 16.0), .b = (int32_t)lround(pt.y * inv_ui * 16.0), .t_ns = ts });
-+                                inbox_push(dst, (HostEvent){ .kind = 5u, .mods = left_release_mods(dst, e.modifierFlags), .a = (int32_t)lround(pt.x * inv_ui * 16.0), .b = (int32_t)lround(pt.y * inv_ui * 16.0), .t_ns = ts });
+-                                inbox_push(dst, (HostEvent){ .kind = 5u, .mods = translate_mods(e.modifierFlags) | (btn << UI_BUTTON_SHIFT), .a = (int32_t)lround(pt.x * inv_ui * 16.0), .b = (int32_t)lround(pt.y * inv_ui * 16.0), .t_ns = ts });
++                                inbox_push(dst, (HostEvent){ .kind = 5u, .mods = release_mods(dst, e.modifierFlags, btn), .a = (int32_t)lround(pt.x * inv_ui * 16.0), .b = (int32_t)lround(pt.y * inv_ui * 16.0), .t_ns = ts });
                                  if (!NSPointInRect(pt, dst->metal_view.bounds)) {
-                                     inbox_push(dst, (HostEvent){ .kind = 3u, .a = -16, .b = -16, .t_ns = ts });
-                                 } else {
-@@ -3232,7 +3252,7 @@ static uint64_t blood_ui_poll_impl(
-                             if (dst->metal_view) {
-                                 dst->pointer_on_sibling = false;
-                                 NSPoint pt = [dst->metal_view convertPoint:e.locationInWindow fromView:nil];
--                                inbox_push(dst, (HostEvent){ .kind = 3u, .a = (int32_t)lround(pt.x * inv_ui * 16.0), .b = (int32_t)lround(pt.y * inv_ui * 16.0), .t_ns = ts });
-+                                inbox_push(dst, (HostEvent){ .kind = 3u, .mods = translate_mods(e.modifierFlags), .a = (int32_t)lround(pt.x * inv_ui * 16.0), .b = (int32_t)lround(pt.y * inv_ui * 16.0), .t_ns = ts });
-                             }
-                             bool precise = e.hasPreciseScrollingDeltas;
-                             // 640.0 (40 pt * 16) for discrete wheel steps (40 pt per notch at 1/16 pt fixed-point).
-@@ -3245,8 +3265,26 @@ static uint64_t blood_ui_poll_impl(
-                                 .t_ns = ts,
-                             });
-                         }
--                    } else if (t == NSEventTypeRightMouseDown || t == NSEventTypeRightMouseUp || t == NSEventTypeRightMouseDragged) {
--                        bool over_overlay = overlay_active && shell_hit_view(dst, e.locationInWindow) == dst->overlay_metal_view;
-+                    } else if (t == NSEventTypeRightMouseDown || t == NSEventTypeRightMouseUp || t == NSEventTypeRightMouseDragged
-+                               || t == NSEventTypeOtherMouseDown || t == NSEventTypeOtherMouseUp || t == NSEventTypeOtherMouseDragged) {
-+                        NSView *hit_v = shell_hit_view(dst, e.locationInWindow);
-+                        bool over_overlay = overlay_active && hit_v == dst->overlay_metal_view;
-+                        // The right and the middle button, as `button_from_mods` in ../window/core.blood reads
-+                        // them. A release always arrives, wherever the pointer has gone since.
-+                        bool down = t == NSEventTypeRightMouseDown || t == NSEventTypeOtherMouseDown;
-+                        bool up = t == NSEventTypeRightMouseUp || t == NSEventTypeOtherMouseUp;
-+                        bool right = t == NSEventTypeRightMouseDown || t == NSEventTypeRightMouseUp || t == NSEventTypeRightMouseDragged;
-+                        uint32_t button = right ? (1u << 16) : e.buttonNumber == 2 ? (2u << 16) : 0u;
-+                        if (button != 0u && dst->metal_view && (up || over_overlay || hit_v == dst->metal_view)) {
-+                            NSPoint pt = [dst->metal_view convertPoint:e.locationInWindow fromView:nil];
-+                            inbox_push(dst, (HostEvent){
-+                                .kind = down ? 4u : up ? 5u : 3u,
-+                                .mods = translate_mods(e.modifierFlags) | (down || up ? button : 0u),
-+                                .a = (int32_t)lround(pt.x * inv_ui * 16.0),
-+                                .b = (int32_t)lround(pt.y * inv_ui * 16.0),
-+                                .t_ns = ts,
-+                            });
-+                        }
-                         if (!over_overlay) {
-                             end_shell_borrow(dst);
-                             dst = NULL;
+                                     if (dst->left_drag_owner == 0u && dst->right_drag_owner == 0u && dst->middle_drag_owner == 0u
+                                         && ([NSEvent pressedMouseButtons] & 7u) == 0u) {

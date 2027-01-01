@@ -8,20 +8,20 @@ they did.
 Cost: one more look for the view under the pointer, at an end only.
 
 diff --git a/pkg/ui/step.blood b/pkg/ui/step.blood
-index c8e32065..9d51be2f 100644
+index 8f973438..ae5a33c1 100644
 --- a/pkg/ui/step.blood
 +++ b/pkg/ui/step.blood
-@@ -4158,6 +4158,7 @@ priv fn on_wheel<Msg>(
-     let is_end = (phase is .Ended | .Cancelled) || (phase is .None && momentum_phase is .Ended | .Cancelled)
+@@ -5348,6 +5348,7 @@ priv fn on_wheel<Msg>(
+     let is_end = ui.engine.wheel_ends_stretch(phase, momentum_phase)
      let is_direct = precise && (phase is .Began | .Changed | .Stationary) && (momentum_phase is .None)
      let is_fling = !(momentum_phase is .None)
 +    let held = precise && !is_fling
      let allow_stretch = w.motion.pref is .Full
      let has_dy = std.f32.is_finite(dy) && dy != 0.0
-     let moved = false
-@@ -4168,6 +4169,13 @@ priv fn on_wheel<Msg>(
-         loop {
-             let .Some((s, idx)) = w.scroll_range_below(x, y, cursor) else { break () }
+     let wheel_ns = if w.wheel_time_ns != 0u64 { w.wheel_time_ns } else { w.now_ns }
+@@ -5385,6 +5386,13 @@ priv fn on_wheel<Msg>(
+                 continue
+             }
              let id = ui.Id { bits: s.key }
 +            // One that is held past its end goes on from there.
 +            let past = if held { w.eph.scroll_at(id, w.now_ns).x } else { 0.0 }
@@ -30,10 +30,10 @@ index c8e32065..9d51be2f 100644
 +                rem = 0.0
 +                break ()
 +            }
-             let can_stretch = s.overscroll is ui.Overscroll.Stretch && s.height > 0.0
-             if can_stretch && allow_stretch && is_direct && phase is .Began {
-                 if w.eph.stretch_catch(id, s.height, w.now_ns) { moved = true }
-@@ -4211,6 +4219,15 @@ priv fn on_wheel<Msg>(
+             if !use_ease && (is_direct || is_fling || precise) {
+                 if w.eph.cancel_wheel_ease(id, w.now_ns) { moved = true }
+             }
+@@ -5462,6 +5470,15 @@ priv fn on_wheel<Msg>(
      if is_end && w.eph.stretch_release_all(w.now_ns) {
          moved = true
      }
@@ -46,6 +46,6 @@ index c8e32065..9d51be2f 100644
 +            cursor = idx
 +        }
 +    }
+     finish_fling_wheel(mut w, phase, momentum_phase, w.wheel_time_ns)
      if moved { w.scroll_moved = true }
      paint_if(moved)
- }

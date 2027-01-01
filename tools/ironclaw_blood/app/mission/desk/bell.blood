@@ -127,8 +127,8 @@ fn presence(s: zlo.State, mut v: ui.View<zlo.Msg>) {
     let (at, w): (f32, f32) = (0.0, 0.0)
     let x: f32 = 0.0
     for i in 0u64..3 { if all[i].mode == now { at = x; w = wide[i] + 2.0 * beside }; x += wide[i] + 2.0 * beside }
-    let slid = v.spring("reach-x", at, ui.motion.GLIDE)
-    let grown = v.spring("reach-w", w, ui.motion.GLIDE)
+    let slid = v.spring("reach-x", at, motion.GLIDE)
+    let grown = v.spring("reach-w", w, motion.GLIDE)
     let ground = zlo.mission.desk.parts.ground(s)
     v.col("mc-reach", ui.Box { h: .Hug, gap: 4.0, pad: ui.Insets { top: 10.0, bottom: 6.0 } }) { mut v =>
         v.row("when", ui.Box { h: .Hug, pad: ui.Insets { left: gutter, right: gutter - hang }, align: .Center }) { mut v =>

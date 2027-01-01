@@ -139,7 +139,7 @@ test "a key leaves the page as soon as it is sent" {
         s.providers.llm = .Some(zlo.client.operator_llm.LlmConfigSnapshot { providers: [local("groq")] })
         zlo.providers.on(mut s, .Tile { provider: "groq" })
         assert s.providers.key_editor == "groq" && s.focus is .Some(_)
-        zlo.providers.on(mut s, .TypeKey(ui.FieldChange { operation: .Type, selection: ui.FieldSelection { anchor: 0, caret: 0 }, text: "sk-secret" }))
+        zlo.providers.on(mut s, .TypeKey(ui.FieldChange { operation: .Type, selection: ui.doc.Selection { anchor: 0, caret: 0 }, text: "sk-secret" }))
         assert !s.providers.key_input.is_empty()
         zlo.providers.on(mut s, .SaveKey)
         assert s.providers.key_input.is_empty()

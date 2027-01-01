@@ -3,38 +3,39 @@ ui, Linux: a window that is no longer tiled goes back to the size it had (Waylan
 A configure without a size leaves the choice to the window. It kept the size it was tiled to; it now takes the one it
 had while it was last neither tiled, maximised nor full screen.
 diff --git a/pkg/ui/linux/shell_linux.h b/pkg/ui/linux/shell_linux.h
-index 0190c213..fa105b29 100644
+index c8fafbe0..b7eb53e3 100644
 --- a/pkg/ui/linux/shell_linux.h
 +++ b/pkg/ui/linux/shell_linux.h
-@@ -250,6 +250,7 @@ typedef struct LinuxShell {
-     bool                  frame_skipped;
+@@ -248,6 +248,7 @@ typedef struct LinuxShell {
      bool                  configured;
      int32_t               pending_w, pending_h;
+     int32_t               acked_w, acked_h;   // last acked bounded surface size (0 = client choice)
 +    uint32_t              loose_w, loose_h; // its size while it was last neither tiled, maximised nor full screen
      bool                  pending_full;
-     bool                  acked_full; // the last acked configure was fullscreen
+     bool                  acked_full;         // the last acked configure was fullscreen
      bool                  pending_max;
 diff --git a/pkg/ui/linux/wayland_linux.c b/pkg/ui/linux/wayland_linux.c
-index accd3c82..fe1cbbfc 100644
+index a546f5d1..f7a4b978 100644
 --- a/pkg/ui/linux/wayland_linux.c
 +++ b/pkg/ui/linux/wayland_linux.c
-@@ -938,6 +938,11 @@ static void surf_configure(void *d, struct xdg_surface *xs, uint32_t ser) {
-     if (s->pending_w > 0 && s->pending_h > 0) {
-         set_size(s, wayland_points(s, s->pending_w), wayland_points(s, s->pending_h));
-     }
+@@ -1385,6 +1385,11 @@ static void surf_configure(void *d, struct xdg_surface *xs, uint32_t ser) {
+         s, aw, ah, s->pending_fixed, s->pending_exact,
+         (uint32_t)aw, (uint32_t)ah, s->pending_fixed, s->pending_fixed
+     );
 +    if (s->fullscreen || s->maximized || s->tiled) return;
 +    // No size named: the window's own choice, and that is the one it had before it was tiled or filled the screen.
-+    if ((s->pending_w <= 0 || s->pending_h <= 0) && s->loose_w > 0u) set_size(s, s->loose_w, s->loose_h);
++    if ((aw <= 0 || ah <= 0) && s->loose_w > 0u) set_size(s, s->loose_w, s->loose_h);
 +    s->loose_w = s->w_pt;
 +    s->loose_h = s->h_pt;
  }
  static const struct xdg_surface_listener surf_l = { .configure = surf_configure };
  
-@@ -1275,6 +1280,7 @@ UI_LINUX_INTERNAL void teardown_wayland(LinuxShell *s) {
-     if (s->port) { wp_viewport_destroy(s->port); s->port = NULL; }
-     s->port_w = s->port_h = 0;
-     s->solid_w = s->solid_h = 0;
+@@ -1850,6 +1855,8 @@ UI_LINUX_INTERNAL void teardown_wayland(LinuxShell *s) {
+     if (s->wl_viewport) { wp_viewport_destroy(s->wl_viewport); s->wl_viewport = NULL; }
+     s->wl_vp_w = 0;
+     s->wl_vp_h = 0;
++    s->solid_w = s->solid_h = 0;
 +    s->loose_w = s->loose_h = 0u;
-     if (s->frac_mgr) { wp_fractional_scale_manager_v1_destroy(s->frac_mgr); s->frac_mgr = NULL; }
-     if (s->porter) { wp_viewporter_destroy(s->porter); s->porter = NULL; }
      if (s->wl_surf) { wl_surface_destroy(s->wl_surf); s->wl_surf = NULL; }
+     release_wl_keyboard(s);
+     release_wl_pointer(s);

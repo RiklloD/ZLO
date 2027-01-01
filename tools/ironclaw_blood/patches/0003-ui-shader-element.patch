@@ -1,5 +1,5 @@
 diff --git a/pkg/ui/linux/shell_linux.c b/pkg/ui/linux/shell_linux.c
-index 68030d88..10f9ed2e 100644
+index 375b8aeb..9beb43fa 100644
 --- a/pkg/ui/linux/shell_linux.c
 +++ b/pkg/ui/linux/shell_linux.c
 @@ -7,6 +7,7 @@
@@ -10,7 +10,7 @@ index 68030d88..10f9ed2e 100644
  
  #if UI_LINUX_HAS_SHELL
  UI_LINUX_DEP_LIB("wayland-client");
-@@ -1791,6 +1792,35 @@ uint64_t blood_linux_image_release(uint64_t host, uint64_t image) {
+@@ -2168,6 +2169,35 @@ uint64_t blood_linux_image_release(uint64_t host, uint64_t image) {
      return 1;
  }
  
@@ -46,7 +46,7 @@ index 68030d88..10f9ed2e 100644
  uint64_t blood_linux_screenshot(uint64_t host, const uint8_t *path, uint64_t path_len) {
      BORROW_SHELL(s, host);
      if (!s || !s->gpu || !path || path_len == 0 || path_len >= 4096u) return 0;
-@@ -2568,6 +2598,22 @@ uint64_t blood_linux_image_release(uint64_t host, uint64_t image) {
+@@ -3003,6 +3033,22 @@ uint64_t blood_linux_image_release(uint64_t host, uint64_t image) {
      return 0;
  }
  
@@ -70,10 +70,10 @@ index 68030d88..10f9ed2e 100644
      (void)host; (void)path; (void)path_len;
      errno = ENOSYS;
 diff --git a/pkg/ui/linux/ui_linux.h b/pkg/ui/linux/ui_linux.h
-index e89734fd..0a2dd25c 100644
+index 53451973..305a731a 100644
 --- a/pkg/ui/linux/ui_linux.h
 +++ b/pkg/ui/linux/ui_linux.h
-@@ -242,6 +242,12 @@ void     ui_gpu_set_icon_run_prefix(UiGpu *g, uint32_t count);
+@@ -276,6 +276,12 @@ void     ui_gpu_set_icon_run_prefix(UiGpu *g, uint32_t count);
  bool     ui_gpu_register_face(UiGpu *g, uint32_t face, const uint8_t *spec, uint64_t spec_len, uint32_t weight);
  uint32_t ui_gpu_upload_image(UiGpu *g, uint32_t image, const uint8_t *rgba, uint64_t len, uint32_t w, uint32_t h);
  void     ui_gpu_release_image(UiGpu *g, uint32_t image);
@@ -87,7 +87,7 @@ index e89734fd..0a2dd25c 100644
  UiText  *ui_gpu_text(UiGpu *g);
  bool     ui_gpu_save_png(UiGpu *g, const char *path);
 diff --git a/pkg/ui/linux/wgpu_linux.c b/pkg/ui/linux/wgpu_linux.c
-index afbb843f..3c2198c3 100644
+index 4c58f3ce..b6680889 100644
 --- a/pkg/ui/linux/wgpu_linux.c
 +++ b/pkg/ui/linux/wgpu_linux.c
 @@ -6,6 +6,7 @@
@@ -130,7 +130,7 @@ index afbb843f..3c2198c3 100644
  
  struct UiGpu {
      UiLinuxPostPass     post_next;
-@@ -120,6 +139,7 @@ struct UiGpu {
+@@ -124,6 +143,7 @@ struct UiGpu {
      WGPUSampler         linear;
      WGPUBindGroup       frame_bg;
      Image               images[MAX_IMAGES + UI_MAX_EXTERNAL];
@@ -138,7 +138,7 @@ index afbb843f..3c2198c3 100644
      // Headless: the offscreen target every frame draws into and save_png reads.
      WGPUTexture         target_tex;
      WGPUTextureView     target_view;
-@@ -999,6 +1019,212 @@ void ui_gpu_release_image(UiGpu *g, uint32_t image) {
+@@ -1064,6 +1084,212 @@ void ui_gpu_release_image(UiGpu *g, uint32_t image) {
      if (g && slot != UINT32_MAX) drop_image(&g->images[slot]);
  }
  
@@ -351,7 +351,7 @@ index afbb843f..3c2198c3 100644
  // Draws 'count' image instances from 'first', one draw per run of instances naming the same image;
  // an instance whose image is not uploaded draws nothing.
  static void draw_images(UiGpu *g, WGPURenderPassEncoder rp, uint32_t first, uint32_t count) {
-@@ -1940,6 +2166,7 @@ bool ui_gpu_save_png(UiGpu *g, const char *path) {
+@@ -2101,6 +2327,7 @@ bool ui_gpu_save_png(UiGpu *g, const char *path) {
  
  void ui_gpu_destroy(UiGpu *g) {
      if (!g) return;
@@ -359,7 +359,7 @@ index afbb843f..3c2198c3 100644
      // Let every submitted frame finish before its buffers and textures go away.
      if (g->device && !is_device_lost(g)) wgpuDevicePoll(g->device, true, NULL);
      // The swapchain is the device's and the queue's: unconfigure it before either is released, or
-@@ -2044,6 +2271,23 @@ void ui_gpu_set_icon_run_prefix(UiGpu *g, uint32_t count) {
+@@ -2213,6 +2440,23 @@ void ui_gpu_set_icon_run_prefix(UiGpu *g, uint32_t count) {
      (void)g; (void)count;
  }
  
@@ -384,10 +384,10 @@ index afbb843f..3c2198c3 100644
      (void)g;
      return NULL;
 diff --git a/pkg/ui/package.blood b/pkg/ui/package.blood
-index 5d1e4bd9..026d06bc 100644
+index 75615e59..0c4ea75a 100644
 --- a/pkg/ui/package.blood
 +++ b/pkg/ui/package.blood
-@@ -19,7 +19,7 @@ Package {
+@@ -22,7 +22,7 @@ Package {
          // Common C sources would root desktop callbacks even in a zero-import WebAssembly build.
          common: Link { include_dirs: ["."] }
          macos: Link {
@@ -396,7 +396,7 @@ index 5d1e4bd9..026d06bc 100644
              include_dirs: ["mac"]
              c_flags: ["-std=c23", "-fobjc-arc"]
              frameworks: ["AppKit", "Metal", "QuartzCore", "CoreText", "CoreGraphics", "ImageIO", "UniformTypeIdentifiers", "Carbon", "CoreVideo", "IOSurface"]
-@@ -48,7 +48,7 @@ Package {
+@@ -50,7 +50,7 @@ Package {
          }
          // Zero-external-DLL Windows native desktop shell: owned D3D12 + DirectWrite + Win32/DComp + UIA.
          windows: Link {

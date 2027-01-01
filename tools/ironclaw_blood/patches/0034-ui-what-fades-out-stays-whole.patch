@@ -1,27 +1,25 @@
-ui: what fades out keeps its pictures and what is drawn in it
+ui: what fades out keeps what is drawn in it
 
-A node that leaves with `fade_exit` leaves a ghost of its box and its words. Pictures and canvases are spacers, which left
-none, and triangles went with the declaration: a card that closed lost them at once and faded without them.
+A node that leaves with `fade_exit` leaves a ghost of its box, its words and, since Blood 0.0.29, its pictures. What an app
+drew on a canvas went with the declaration: a card that closed lost it at once and faded without it.
 
-- The frame before hands them on (`motion/marks.blood`): the picture's id, and the strokes and triangles as they were last
-  resolved, with their clips. Each frame of the fade gives them to the next and draws them as strong as the ghost is, after
-  its box and before its words. A scale or a way to go (patches 0005, 0008) moves them with the rest.
+- The frame before hands it on (`motion/marks.blood`): the strokes and triangles as they were last resolved, with their
+  clips. Each frame of the fade gives them to the next and draws them as strong as the ghost is, after its box and before its
+  words. A scale or a way to go (patches 0005, 0008) moves them with the rest.
 - A stroke that ran along (`Drift`) stands still while it fades.
 
 Cost: nothing without `fade_exit`; with it a node that draws counts as one more that may fade, and what it draws is copied
 once per frame while it does.
-Limits: a picture the app takes off the graphics card in the same moment is gone at once.
 Test: `fade_exit_ghost_tests.blood`; to look at, `--page changes --film 8` of ZLO's gallery.
 
 diff --git a/pkg/ui/fade_exit_ghost_tests.blood b/pkg/ui/fade_exit_ghost_tests.blood
-index cac8572e..098d1c52 100644
+index a2a6a11d..daeaf0f9 100644
 --- a/pkg/ui/fade_exit_ghost_tests.blood
 +++ b/pkg/ui/fade_exit_ghost_tests.blood
-@@ -808,3 +808,93 @@ test "active IME preedit on a non-fading field does not allocate ghost_payload o
-     assert w.slab.shown.ghost_payload_cap == 0u64
-     assert w.slab.shown.id.len() > w.slab.shown.exiting_from.to_u64()
+@@ -933,6 +933,96 @@ test "fade_exit skips external-slot images in snapshots and ghost emission" {
+     assert sh.core.fb.images.is_empty()
  }
-+
+ 
 +// ── pictures and what is drawn ──
 +
 +@derive(Copy)
@@ -98,7 +96,7 @@ index cac8572e..098d1c52 100644
 +            }
 +        }
 +        // A canvas without a stroke leaves nothing behind.
-+        assert w.slab.shown.marks.kept.len() == 2u64
++        assert w.slab.shown.marks.kept.len() == 1u64
 +        step_sketch(mut w, mut app, mut sh, t0 * 3u64)
 +        assert seen(sh) == (0.0, 0.0, 0.0) && w.slab.shown.marks.kept.is_empty() && sh.core.fb.strokes.len() == whole - 1u64
 +        // Coming back in the middle of it draws each once.
@@ -111,37 +109,40 @@ index cac8572e..098d1c52 100644
 +        assert sh.core.fb.images.len() == 1u64 && sh.core.fb.strokes.len() == whole && w.slab.shown.marks.kept.is_empty()
 +    }
 +}
++
+ namespace ui.engine
+ 
+ @derive(Eq, Show, Copy)
 diff --git a/pkg/ui/gpu/encode.blood b/pkg/ui/gpu/encode.blood
-index 5670829f..4aa763b0 100644
+index 6cb6f841..9b66d69b 100644
 --- a/pkg/ui/gpu/encode.blood
 +++ b/pkg/ui/gpu/encode.blood
-@@ -333,9 +333,9 @@ pub fn FrameBuffers.ensure_for(mut fb: FrameBuffers, decl: ui.engine.Decl, shown
-         ui.engine.grow_vec(mut fb.text, ui.sat_add_u64(ui.sat_add_u64(decl.bytes.len(), shown.field_text.len()), ghost_bytes))
+@@ -348,9 +348,9 @@ pub fn FrameBuffers.ensure_for(mut fb: FrameBuffers, decl: ui.engine.Decl, shown
+         ui.engine.grow_vec(mut fb.text, std.u64.saturating_add(std.u64.saturating_add(decl.bytes.len(), shown.field_text.len()), ghost_bytes))
      }
      ui.engine.grow_vec(mut fb.icons, decl.icons.len() + ghost_icons)
 -    ui.engine.grow_vec(mut fb.tris, std.num.max<u64>(decl.tris.len(), shown.tris.len()))
--    ui.engine.grow_vec(mut fb.images, decl.images.len())
--    ui.engine.grow_vec(mut fb.strokes, std.num.max<u64>(decl.strokes.len(), shown.live.len()))
 +    ui.engine.grow_vec(mut fb.tris, std.num.max<u64>(decl.tris.len(), shown.tris.len()) + shown.marks.tris.len())
-+    ui.engine.grow_vec(mut fb.images, decl.images.len() + shown.marks.kept.len())
+     ui.engine.grow_vec(mut fb.images, decl.images.len() + ghost_images)
+-    ui.engine.grow_vec(mut fb.strokes, std.num.max<u64>(decl.strokes.len(), shown.live.len()))
 +    ui.engine.grow_vec(mut fb.strokes, std.num.max<u64>(decl.strokes.len(), shown.live.len()) + shown.marks.strokes.len())
-     let ml_fields: u64 = 0
-     for mk in decl.marks { if mk.multiline_field { ml_fields += 1 } }
      let ghost_field_clips: u64 = 0
-@@ -346,7 +346,7 @@ pub fn FrameBuffers.ensure_for(mut fb: FrameBuffers, decl: ui.engine.Decl, shown
-         }
+     if ghost_runs > 0 {
+         for gi in gt_from..shown.fade_texts.len() {
+@@ -364,7 +364,7 @@ pub fn FrameBuffers.ensure_for(mut fb: FrameBuffers, decl: ui.engine.Decl, shown
+     for ck in 0u64..cards.len() {
+         if cards[ck].is_stretch() { stretch_clip_n += 1u64 }
      }
-     let pt_clip_bound = std.num.min<u64>(decl.paint_texts.len(), shown.id.len())
--    ui.engine.grow_vec(mut fb.clips, std.num.min<u64>(shown.clips.len() + rounded_clips + ax_run_clips + shown.field_slides.len() + ml_fields + ghost_field_clips + decl.paints.len() + shown.field_paints.len() + pt_clip_bound + (if shown.ends.len() > 0u64 { shown.id.len() } else { 0u64 }), ui.engine.MAX_CLIPS))
-+    ui.engine.grow_vec(mut fb.clips, std.num.min<u64>(shown.clips.len() + rounded_clips + ax_run_clips + shown.field_slides.len() + ml_fields + ghost_field_clips + decl.paints.len() + shown.field_paints.len() + pt_clip_bound + (if shown.ends.len() > 0u64 { shown.id.len() } else { 0u64 }) + shown.marks.clips.len(), ui.engine.MAX_CLIPS))
+-    ui.engine.grow_vec(mut fb.clips, std.num.min<u64>(shown.clips.len() + rounded_clips + ax_run_clips + shown.field_slides.len() + ml_fields + ghost_field_clips + decl.paints.len() + shown.field_paints.len() + pt_clip_bound + stretch_clip_n + (if shown.ends.len() > 0u64 { shown.id.len() } else { 0u64 }), ui.engine.MAX_CLIPS))
++    ui.engine.grow_vec(mut fb.clips, std.num.min<u64>(shown.clips.len() + rounded_clips + ax_run_clips + shown.field_slides.len() + ml_fields + ghost_field_clips + decl.paints.len() + shown.field_paints.len() + pt_clip_bound + stretch_clip_n + (if shown.ends.len() > 0u64 { shown.id.len() } else { 0u64 }) + shown.marks.clips.len(), ui.engine.MAX_CLIPS))
      fb.clip_index.ensure()
  }
  
-@@ -857,6 +857,55 @@ priv fn emit_strokes_before(shown: ui.engine.Shown, limit_node: u64, mut bands:
+@@ -933,6 +933,49 @@ priv fn emit_strokes_before(shown: ui.engine.Shown, limit_node: u64, mut bands:
      }
  }
  
-+/// What ghost row `node` still shows: its triangles, its picture and its strokes, as `emit_sidecars_before` draws a live one's.
++/// What ghost row `node` still shows: its triangles and its strokes, as `emit_sidecars_before` draws a live one's.
 +@budget(max_heap_allocs: 0)
 +priv fn emit_kept_marks(shown: ui.engine.Shown, node: u64, k: KeptMarks, mut bands: DrawBands, mut fb: FrameBuffers) {
 +    let at = shown.presented[node]
@@ -168,12 +169,6 @@ index 5670829f..4aa763b0 100644
 +        if is_ov { bands.saw_ov_tri = true } else if bands.saw_ov_tri { bands.tris_mixed = true }
 +        fb.tris.push(t.with_band(band))
 +    }
-+    if !k.image.is_none() && at.w > 0.0 && at.h > 0.0 && touches_clip(at, clip, 0.0) {
-+        let overlay = shown.style[node].overlay
-+        let band = band_place_rect(mut bands, overlay, RANK_IMAGE, at, clip)
-+        let flags: u32 = (if overlay { ui.engine.QUAD_OVERLAY } else { 0u32 }) | (band << ui.engine.IMAGE_DRAW_BAND_SHIFT)
-+        fb.images.push(apply_image_clip(ui.engine.image_inst(at, clip, k.image, flags, alpha), clip, shown.clip_radii_at(node), mut fb))
-+    }
 +    last = ui.engine.NO_CLIP
 +    for i in k.strokes.to_u64()..k.strokes_to.to_u64() {
 +        let raw = shown.marks.strokes[i]
@@ -193,20 +188,21 @@ index 5670829f..4aa763b0 100644
  @inline(always)
  @budget(max_heap_allocs: 0)
  pub fn is_glass_style(st: ui.Style) -> bool {
-@@ -1280,7 +1329,8 @@ priv fn encode_rows(decl: ui.engine.Decl, shown: ui.engine.Shown, theme: ui.toke
+@@ -1633,7 +1676,8 @@ priv fn encode_rows(decl: ui.engine.Decl, shown: ui.engine.Shown, theme: ui.toke
              }
          }
          let is_run = (live && (k is ui.engine.Kind.Text || is_btn) && (decl.text_len[i] > 0u32 || has_preedit)) || has_ghost_run
--        if !has_surface && !is_run { continue }
+-        if !has_surface && !is_run {
 +        let marks: Option<KeptMarks> = if !live && shown.marks.kept.len() > 0u64 { shown.marks.of(shown.id[i]) } else { .None }
-+        if !has_surface && !is_run && marks is .None { continue }
-         let state: u8 = if live { paint_state(shown.state[i], shown.focus_visible) } else { 0u8 }
-         emit_sidecars_before(decl, shown, theme, gctx, i, mut bands, mut fb)
-         let at = shown.presented[i]
-@@ -1292,6 +1342,10 @@ priv fn encode_rows(decl: ui.engine.Decl, shown: ui.engine.Shown, theme: ui.toke
-             let _ = emit_surface(shown, theme, i, is_btn, false, at, clip, clip_r, alpha, mut bands, mut fb, state)
-             if retouched(shown) { retouch(shown, i, was, mut fb); was = drawn(fb) }
++        if !has_surface && !is_run && marks is .None {
+             if live && ui.trace_active(trace) {
+                 emit_sidecars_before(decl, shown, theme, gctx, i, mut bands, mut fb, mut trace)
+                 ui.trace_quad(mut trace, i, band_current(bands, shown.style[i].overlay))
+@@ -1662,6 +1706,11 @@ priv fn encode_rows(decl: ui.engine.Decl, shown: ui.engine.Shown, theme: ui.toke
+                 decl, shown, theme, i, field_paint, mut bands, mut fb,
+             )
          }
++        if retouched(shown) { retouch(shown, i, was, mut fb); was = drawn(fb) }
 +        if marks is .Some(k) {
 +            emit_kept_marks(shown, i, k, mut bands, mut fb)
 +            if retouched(shown) { retouch(shown, i, was, mut fb); was = drawn(fb) }
@@ -216,22 +212,20 @@ index 5670829f..4aa763b0 100644
              // A non-positive, NaN or infinite point size draws zero pixels, never 6 pt text.
 diff --git a/pkg/ui/motion/marks.blood b/pkg/ui/motion/marks.blood
 new file mode 100644
-index 00000000..bf69f4d5
+index 00000000..dccfd75d
 --- /dev/null
 +++ b/pkg/ui/motion/marks.blood
-@@ -0,0 +1,146 @@
-+/// What a node still shows beside its box and its words while it fades out: its picture, and what was drawn in it. The
+@@ -0,0 +1,138 @@
++/// What a node still shows beside its box, its words and its picture while it fades out: what was drawn in it. The
 +/// declaration is gone by then, so the frame before gives it, and each frame hands it to the next until the fade ends.
 +namespace ui.engine
 +
 +/// The marks of one ghost: `strokes` and `tris` up to their ends in `Marks`, in the node's own coordinates and with the
 +/// opacity `alpha` still in their ink.
 +@derive(Copy)
-+pub struct KeptMarks { id: ui.Id, image: ui.ImageId, alpha: f32, strokes: u32, strokes_to: u32, tris: u32, tris_to: u32 }
++pub struct KeptMarks { id: ui.Id, alpha: f32, strokes: u32, strokes_to: u32, tris: u32, tris_to: u32 }
 +
 +pub struct Marks {
-+    /// The pictures of live rows that fade out when they go, in tree order.
-+    pictures: Vec<ui.engine.ImageAt> = []
 +    kept: Vec<ui.engine.KeptMarks> = []
 +    strokes: Vec<ui.engine.StrokeInst> = []
 +    tris: Vec<ui.engine.TriInst> = []
@@ -242,7 +236,6 @@ index 00000000..bf69f4d5
 +
 +@budget(max_heap_allocs: 0)
 +fn Marks.clear(mut m: ui.engine.Marks) {
-+    m.pictures.clear()
 +    m.kept.clear()
 +    m.strokes.clear()
 +    m.tris.clear()
@@ -253,7 +246,7 @@ index 00000000..bf69f4d5
 +/// Where a walk over the live rows of a frame, first to last, is in what they draw. Canvases and triangles are in two
 +/// parts, each in tree order: those below the overlays and those in them.
 +@derive(Copy)
-+struct MarkWalk { picture: u64 = 0, canvas: u64 = 0, over: u64 = 0, split: u64 = 0, tri: u64 = 0, tri_over: u64 = 0, tri_split: u64 = 0 }
++struct MarkWalk { canvas: u64 = 0, over: u64 = 0, split: u64 = 0, tri: u64 = 0, tri_over: u64 = 0, tri_split: u64 = 0 }
 +
 +@budget(max_heap_allocs: 0)
 +fn MarkWalk.of(prev: ui.engine.Shown) -> MarkWalk {
@@ -268,13 +261,11 @@ index 00000000..bf69f4d5
 +/// Goes on to row `j` and tells whether it draws anything of this kind.
 +@budget(max_heap_allocs: 0)
 +fn MarkWalk.at(mut w: MarkWalk, prev: ui.engine.Shown, j: u64) -> bool {
-+    while w.picture < prev.marks.pictures.len() && prev.marks.pictures[w.picture].node.to_u64() < j { w.picture += 1u64 }
 +    while w.canvas < w.split && prev.lives[w.canvas].node.to_u64() < j { w.canvas += 1u64 }
 +    while w.over < prev.lives.len() && prev.lives[w.over].node.to_u64() < j { w.over += 1u64 }
 +    while w.tri < w.tri_split && prev.tri_nodes[w.tri].to_u64() < j { w.tri += 1u64 }
 +    while w.tri_over < prev.tri_nodes.len() && prev.tri_nodes[w.tri_over].to_u64() < j { w.tri_over += 1u64 }
-+    (w.picture < prev.marks.pictures.len() && prev.marks.pictures[w.picture].node.to_u64() == j)
-+        || (w.canvas < w.split && prev.lives[w.canvas].node.to_u64() == j)
++    (w.canvas < w.split && prev.lives[w.canvas].node.to_u64() == j)
 +        || (w.over < prev.lives.len() && prev.lives[w.over].node.to_u64() == j)
 +        || (w.tri < w.tri_split && prev.tri_nodes[w.tri].to_u64() == j)
 +        || (w.tri_over < prev.tri_nodes.len() && prev.tri_nodes[w.tri_over].to_u64() == j)
@@ -310,8 +301,7 @@ index 00000000..bf69f4d5
 +/// Row `j` of `prev`, where `w` stands, has just become a ghost.
 +@budget(max_heap_allocs: 0)
 +fn keep_marks(prev: ui.engine.Shown, w: MarkWalk, j: u64, mut shown: ui.engine.Shown) {
-+    let k = KeptMarks { id: prev.id[j], image: ui.ImageId.none(), alpha: ui.clamp01(prev.alpha[j]), strokes: shown.marks.strokes.len().to_u32(), strokes_to: 0u32, tris: shown.marks.tris.len().to_u32(), tris_to: 0u32 }
-+    if w.picture < prev.marks.pictures.len() && prev.marks.pictures[w.picture].node.to_u64() == j { k.image = prev.marks.pictures[w.picture].image }
++    let k = KeptMarks { id: prev.id[j], alpha: ui.clamp01(prev.alpha[j]), strokes: shown.marks.strokes.len().to_u32(), strokes_to: 0u32, tris: shown.marks.tris.len().to_u32(), tris_to: 0u32 }
 +    for (from, to) in [(w.canvas, w.split), (w.over, prev.lives.len())] {
 +        let c = from
 +        while c < to && prev.lives[c].node.to_u64() == j {
@@ -325,7 +315,7 @@ index 00000000..bf69f4d5
 +    }
 +    k.strokes_to = shown.marks.strokes.len().to_u32()
 +    k.tris_to = shown.marks.tris.len().to_u32()
-+    if !k.image.is_none() || k.strokes_to > k.strokes || k.tris_to > k.tris { shown.marks.kept.push(k) }
++    if k.strokes_to > k.strokes || k.tris_to > k.tris { shown.marks.kept.push(k) }
 +}
 +
 +/// The ghost `id` stays for another frame, and what it shows with it.
@@ -347,19 +337,17 @@ index 00000000..bf69f4d5
 +}
 +
 +/// Room in both frames for what the next one may have to keep: all that `shown` draws, and what it keeps already.
-+fn reserve_marks(decl: ui.engine.Decl, mut shown: ui.engine.Shown, mut prev: ui.engine.Shown) {
-+    let pictures = decl.images.len()
++fn reserve_marks(mut shown: ui.engine.Shown, mut prev: ui.engine.Shown) {
 +    let fades = shown.fade_exit_count > 0u64
 +    let strokes = shown.marks.strokes.len() + if fades { shown.live.len() } else { 0u64 }
 +    let tris = shown.marks.tris.len() + if fades { shown.tris.len() } else { 0u64 }
-+    let kept = shown.marks.kept.len() + if fades { std.num.min<u64>(shown.marks.pictures.len() + shown.lives.len() + shown.tris.len(), shown.exiting_from.to_u64()) } else { 0u64 }
++    let kept = shown.marks.kept.len() + if fades { std.num.min<u64>(shown.lives.len() + shown.tris.len(), shown.exiting_from.to_u64()) } else { 0u64 }
 +    let clips = shown.marks.clips.len() + if fades && strokes + tris > 0u64 { shown.clips.len() } else { 0u64 }
-+    grow_marks(mut shown.marks, pictures, kept, strokes, tris, clips)
-+    grow_marks(mut prev.marks, pictures, kept, strokes, tris, clips)
++    grow_marks(mut shown.marks, kept, strokes, tris, clips)
++    grow_marks(mut prev.marks, kept, strokes, tris, clips)
 +}
 +
-+priv fn grow_marks(mut m: ui.engine.Marks, pictures: u64, kept: u64, strokes: u64, tris: u64, clips: u64) {
-+    grow_vec(mut m.pictures, pictures)
++priv fn grow_marks(mut m: ui.engine.Marks, kept: u64, strokes: u64, tris: u64, clips: u64) {
 +    grow_vec(mut m.kept, kept)
 +    grow_vec(mut m.strokes, strokes)
 +    grow_vec(mut m.tris, tris)
@@ -367,115 +355,118 @@ index 00000000..bf69f4d5
 +    grow_vec(mut m.radii, clips)
 +}
 diff --git a/pkg/ui/routing/projection.blood b/pkg/ui/routing/projection.blood
-index eb594ece..adb354fb 100644
+index afb4592e..84c57d2b 100644
 --- a/pkg/ui/routing/projection.blood
 +++ b/pkg/ui/routing/projection.blood
-@@ -281,6 +281,15 @@ priv fn snapshot_fade_content(decl: ui.engine.Decl, i: u64, mut icon_ix: u64, mu
+@@ -407,6 +407,13 @@ priv fn snapshot_fade_content(decl: ui.engine.Decl, i: u64, mut icon_ix: u64, mu
      }
  }
  
-+/// Whether spacer `i` holds a picture or a canvas, and which picture, for when it is gone.
++/// Whether spacer `i` holds a canvas, for when it is gone.
 +@budget(max_heap_allocs: 0)
-+priv fn draws_marks(decl: ui.engine.Decl, i: u64, mut picture: u64, mut canvas: u64, mut shown: ui.engine.Shown) -> bool {
-+    while picture < decl.images.len() && decl.images[picture].node.to_u64() < i { picture += 1u64 }
++priv fn draws_marks(decl: ui.engine.Decl, i: u64, mut canvas: u64) -> bool {
 +    while canvas < decl.canvases.len() && decl.canvases[canvas].node.to_u64() < i { canvas += 1u64 }
-+    if picture < decl.images.len() && decl.images[picture].node.to_u64() == i { shown.marks.pictures.push(decl.images[picture]); return true }
 +    canvas < decl.canvases.len() && decl.canvases[canvas].node.to_u64() == i
 +}
 +
  @budget(max_heap_allocs: 0)
  priv fn pick_state_opacity(st: ui.Style, state: u8, base: f32) -> f32 {
      let is_pressed = (state & (ui.engine.PRESS | ui.engine.FOCUS)) != 0u8
-@@ -402,6 +411,8 @@ pub fn commit(decl: ui.engine.Decl, laid: ui.engine.Laid, eph: ui.engine.Ephemer
-     let p_stack: [ParentCache; 32] = [ParentCache {}; 32]
-     let p_sp: u64 = 0u64
+@@ -623,6 +630,7 @@ pub fn commit(decl: ui.engine.Decl, laid: ui.engine.Laid, eph: ui.engine.Ephemer
      let fade_icon_ix: u64 = 0u64
-+    let picture_ix: u64 = 0u64
+     let fade_img_ix: u64 = 0
+     let fade_img_stamp: u64 = 0
 +    let canvas_ix: u64 = 0u64
      let fade_slide_ix: u64 = 0u64
      let hover_ix: u64 = std.u64.MAX
      let press_ix: u64 = std.u64.MAX
-@@ -603,7 +614,7 @@ pub fn commit(decl: ui.engine.Decl, laid: ui.engine.Laid, eph: ui.engine.Ephemer
-         if show_focus && alpha > 0.0 && shown.style[i].focus_for == eph.focus {
-             shown.focus_anchor = i.to_u32()
-         }
--        if next_fade && is_ghostable_kind(decl.kind[i]) {
-+        if next_fade && (is_ghostable_kind(decl.kind[i]) || (decl.kind[i] is .Spacer && draws_marks(decl, i, mut picture_ix, mut canvas_ix, mut shown))) {
-             shown.fade_exit_count = shown.fade_exit_count + 1u64
-             snapshot_fade_content(decl, i, mut fade_icon_ix, mut fade_slide_ix, mut shown)
+@@ -1046,6 +1054,8 @@ pub fn commit(decl: ui.engine.Decl, laid: ui.engine.Laid, eph: ui.engine.Ephemer
+                         image,
+                         stamp: fade_img_stamp,
+                     })
++                } else if draws_marks(decl, i, mut canvas_ix) {
++                    shown.fade_exit_count = shown.fade_exit_count + 1
+                 }
+             }
          }
 diff --git a/pkg/ui/slab/motion.blood b/pkg/ui/slab/motion.blood
-index e9be1d34..35f1da8a 100644
+index a6c79fba..8e306f7f 100644
 --- a/pkg/ui/slab/motion.blood
 +++ b/pkg/ui/slab/motion.blood
-@@ -1123,16 +1123,19 @@ pub fn keep_ghosts(decl: ui.engine.Decl, prev: ui.engine.Shown, mut t: ui.engine
-             let src_text = if pk is .Text | .Button { p } else { ui.NO_NODE }
-             let src_icon = if pk is .Icon { p } else { ui.NO_NODE }
-             ghost(prev, j, src_text, src_icon, false, .None, track_payload, mut t, t_ns, live_now, ghost_limit, mut shown)
+@@ -1351,6 +1351,7 @@ pub fn keep_ghosts(decl: ui.engine.Decl, prev: ui.engine.Shown, mut t: ui.engine
+                 prev, j, src_text, src_icon, src_img, false, .None, track_payload,
+                 mut t, t_ns, live_now, ghost_limit, mut shown,
+             )
 +            if ghost_alive(shown, live_now, prev.id[j]) { carry_marks(prev, prev.id[j], mut shown) }
          }
      }
      if animate {
-         let prev_ti: u64 = 0u64
+@@ -1358,15 +1359,17 @@ pub fn keep_ghosts(decl: ui.engine.Decl, prev: ui.engine.Shown, mut t: ui.engine
          let prev_ii: u64 = 0u64
+         let prev_imi: u64 = 0
          let prev_fsi: u64 = 0u64
 +        let marks = MarkWalk.of(prev)
          for j in 0..prev_live {
              if !prev.style[j].fade_exit { continue }
              let k = prev.kind[j]
--            if !is_ghostable_kind(k) { continue }
 +            let drawn = MarkWalk.at(mut marks, prev, j)
-+            if !is_ghostable_kind(k) && !(k is .Spacer && drawn) { continue }
+             let src_img = if k is .Spacer {
+                 find_live_fade_image(prev, j, mut prev_imi)
+             } else {
+                 ui.NO_NODE
+             }
+-            if !is_ghostable_kind(k) && src_img == ui.NO_NODE { continue }
++            if !is_ghostable_kind(k) && src_img == ui.NO_NODE && !(k is .Spacer && drawn) { continue }
              let id = prev.id[j]
-             if t.now.find(decl.id, id) is .Some(_) { continue }
-             if ghost_alive(shown, live_now, id) { continue }
-@@ -1161,6 +1164,7 @@ pub fn keep_ghosts(decl: ui.engine.Decl, prev: ui.engine.Shown, mut t: ui.engine
-                 let start_v = std.num.min<f32>(std.num.max<f32>(scaled_v, -64.0), 0.0)
-                 t.transition(id, ui.Prop.Alpha, ui.motion.Pose { x: start_a, v: start_v }, 0.0, t_ns, exit_transition)
-                 ghost(prev, j, src_text, src_icon, use_preedit, fslide, track_payload, mut t, t_ns, live_now, ghost_limit, mut shown)
+             if !now_ready {
+                 t.now.fill(decl.id)
+@@ -1406,6 +1409,7 @@ pub fn keep_ghosts(decl: ui.engine.Decl, prev: ui.engine.Shown, mut t: ui.engine
+                     prev, j, src_text, src_icon, src_img, use_preedit, fslide, track_payload,
+                     mut t, t_ns, live_now, ghost_limit, mut shown,
+                 )
 +                if drawn && ghost_alive(shown, live_now, id) { keep_marks(prev, marks, j, mut shown) }
              }
          }
      }
 diff --git a/pkg/ui/slab/slab.blood b/pkg/ui/slab/slab.blood
-index 966aca67..935f1525 100644
+index 27376e7d..dac7c4cd 100644
 --- a/pkg/ui/slab/slab.blood
 +++ b/pkg/ui/slab/slab.blood
-@@ -1326,7 +1326,7 @@ pub const FADE_TEXT_MULTILINE: u8 = 2u8
- pub const FADE_TEXT_BACKDROP: u8 = 4u8
+@@ -642,7 +642,7 @@ pub const FADE_TEXT_BACKDROP: u8 = 4u8
+ priv const FADE_TEXT_PLACEHOLDER: u8 = 8
  
  /// True when a `fade_exit` node of kind `k` may spawn an exit ghost.
--/// `Spacer` renders nothing; `Surface` is a native subview slot whose `SurfacePlacement` carries
-+/// `Spacer` renders nothing itself (one with a picture or a canvas leaves one for that); `Surface` is a native subview slot whose `SurfacePlacement` carries
+-/// Plain `Spacer` renders nothing (uploaded-image spacers are snapshotted separately);
++/// Plain `Spacer` renders nothing (one with an uploaded image or a canvas is snapshotted separately);
+ /// `Surface` is a native subview slot whose `SurfacePlacement` carries
  /// no alpha channel and must not stay pinned after unmount or slot reuse.
  @inline(always)
- @budget(max_heap_allocs: 0)
-@@ -1440,6 +1440,8 @@ pub struct Shown {
-     fade_icons_cap: u64 = 0u64
-     fade_bytes_cap: u64 = 0u64
-     ghost_payload_cap: u64 = 0u64
-+    /// The pictures, strokes and triangles of what fades out (`motion/marks.blood`).
-+    marks: ui.engine.Marks = ui.engine.Marks {}
-     exiting_from: u32
-     /// Count of live rows in `0..exiting_from` carrying `fade_exit` on ghost-eligible kinds.
-     fade_exit_count: u64 = 0u64
-@@ -1525,6 +1527,7 @@ pub fn Shown.clear(mut s: ui.engine.Shown) {
-     s.fade_icons.clear()
+@@ -866,6 +866,8 @@ pub struct Shown {
+     priv fade_images_cap: u64 = 0
+     pub fade_bytes_cap: u64 = 0u64
+     pub ghost_payload_cap: u64 = 0u64
++    /// The strokes and triangles of what fades out (`motion/marks.blood`).
++    pub marks: ui.engine.Marks = ui.engine.Marks {}
+     pub exiting_from: u32
+     /// Count of live rows in `0..exiting_from` carrying `fade_exit` on ghost-eligible kinds
+     /// or uploaded-image `Spacer` nodes.
+@@ -1055,6 +1057,7 @@ pub fn Shown.clear(mut s: ui.engine.Shown) {
+     s.fade_images.clear()
      s.fade_bytes.clear()
      s.ghost_payload.clear()
 +    s.marks.clear()
      s.ghost_texts_from = 0u32
      s.ghost_icons_from = 0u32
-     s.ghost_bytes_from = 0u32
+     s.ghost_images_from = 0
 diff --git a/pkg/ui/window/reserve.blood b/pkg/ui/window/reserve.blood
-index 7896f768..2845baa5 100644
+index 76dfb2b8..b4418bba 100644
 --- a/pkg/ui/window/reserve.blood
 +++ b/pkg/ui/window/reserve.blood
-@@ -337,6 +337,7 @@ pub fn ensure_sidecars(
+@@ -315,6 +315,7 @@ pub fn ensure_sidecars(
              }
          }
      }
-+    reserve_marks(primary, mut shown, mut prev)
-     let (live_ft, live_fi, live_fb) = decl_fade_need(primary)
++    reserve_marks(mut shown, mut prev)
+     let (live_ft, live_fi, live_fim, live_fb) = decl_fade_need(primary)
      let prev_ft = std.num.max<u64>(shown.fade_texts.len(), prev.fade_texts.len())
      let prev_fi = std.num.max<u64>(shown.fade_icons.len(), prev.fade_icons.len())

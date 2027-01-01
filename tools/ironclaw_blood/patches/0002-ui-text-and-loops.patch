@@ -1,8 +1,8 @@
 diff --git a/pkg/ui/canvas.blood b/pkg/ui/canvas.blood
-index d1c52eb6..113da10f 100644
+index 51e3e357..637461ee 100644
 --- a/pkg/ui/canvas.blood
 +++ b/pkg/ui/canvas.blood
-@@ -183,8 +183,8 @@ pub enum Drift {
+@@ -63,8 +63,8 @@ pub enum Drift {
      Spin { rad_per_s: f32 }
      /// The window grows from `s0` to `s1` and starts over every `period_ns`: a ring filling, a line drawing on.
      Fill { period_ns: u64 }
@@ -13,41 +13,41 @@ index d1c52eb6..113da10f 100644
  }
  
  /// How a stroke is drawn: its width, its ink, the visible window of its arc length (`s0`..`s1`,
-@@ -792,9 +792,10 @@ pub fn drifted(st: ui.engine.StrokeInst, d: ui.canvas.Drift, t_ns: u64) -> ui.en
+@@ -683,9 +683,10 @@ pub fn drifted(st: ui.engine.StrokeInst, d: ui.canvas.Drift, t_ns: u64) -> ui.en
                  ui.engine.StrokeInst { ctrl: std.simd.f32x4.from_array([c[0u64], c[1u64], c[2u64] + by, c[3u64] + by]), ..st }
              }
          }
 -        ui.canvas.Drift.Breathe { period_ns, low } => {
 +        ui.canvas.Drift.Breathe { period_ns, low, phase_ns } => {
              let lo: f32 = ui.clamp01(low)
--            let wave: f32 = 0.5 + 0.5 * std.f32.cos(cycle(t_ns, period_ns) * ui.motion.TAU)
+-            let wave: f32 = 0.5 + 0.5 * std.f32.cos(cycle(t_ns, period_ns) * motion.TAU)
 +            let behind: u64 = if period_ns == 0u64 { 0u64 } else { period_ns - phase_ns % period_ns }
-+            let wave: f32 = 0.5 + 0.5 * std.f32.cos(cycle(t_ns.wrapping_add(behind), period_ns) * ui.motion.TAU)
++            let wave: f32 = 0.5 + 0.5 * std.f32.cos(cycle(t_ns.wrapping_add(behind), period_ns) * motion.TAU)
              scale_alpha(st, lo + (1.0 - lo) * wave)
          }
      }
 diff --git a/pkg/ui/text/measure_cache.blood b/pkg/ui/text/measure_cache.blood
-index 04e8ce6d..8fdd3a32 100644
+index 1bedc673..b21f28e9 100644
 --- a/pkg/ui/text/measure_cache.blood
 +++ b/pkg/ui/text/measure_cache.blood
 @@ -4,16 +4,16 @@
  namespace ui.engine
  
  /// Maximum distinct `(size_pt, slot, features, text)` entries retained in a `TextMeasureCache`.
--const MAX_MEASURE_ENTRIES: u64 = 1024u64
-+const MAX_MEASURE_ENTRIES: u64 = 16384u64
+-pub const MAX_MEASURE_ENTRIES: u64 = 1024u64
++pub const MAX_MEASURE_ENTRIES: u64 = 16384u64
  /// Maximum total UTF-8 bytes stored across all retained `TextMeasureCache` entries.
--const MAX_MEASURE_BYTES: u64 = 65536u64
-+const MAX_MEASURE_BYTES: u64 = 1048576u64
+-pub const MAX_MEASURE_BYTES: u64 = 65536u64
++pub const MAX_MEASURE_BYTES: u64 = 1048576u64
  /// Maximum byte length of a single string admitted into `TextMeasureCache` (longer strings
  /// bypass the cache and return the deterministic fallback width without queuing a host lookup).
- const MAX_MEASURE_SINGLE_STR: u64 = 4096u64
+ pub const MAX_MEASURE_SINGLE_STR: u64 = 4096u64
  /// Maximum unique cache misses queued for host resolution during a single `draw` pass.
--const MAX_MEASURE_PENDING: u64 = 256u64
-+const MAX_MEASURE_PENDING: u64 = 4096u64
+-pub const MAX_MEASURE_PENDING: u64 = 256u64
++pub const MAX_MEASURE_PENDING: u64 = 4096u64
  /// Maximum total UTF-8 bytes queued in `pending_bytes` during a single `draw` pass.
--const MAX_MEASURE_PENDING_BYTES: u64 = 65536u64
-+const MAX_MEASURE_PENDING_BYTES: u64 = 524288u64
+-pub const MAX_MEASURE_PENDING_BYTES: u64 = 65536u64
++pub const MAX_MEASURE_PENDING_BYTES: u64 = 524288u64
  /// Maximum total `draw` passes per frame (1 initial draw plus up to 3 resolve-and-redraw passes).
- const MAX_MEASURE_PASSES: u8 = 4u8
+ pub const MAX_MEASURE_PASSES: u8 = 4u8
  /// Sentinel stored in open-addressed hash buckets for an empty slot.

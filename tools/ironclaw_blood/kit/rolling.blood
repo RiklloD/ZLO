@@ -192,7 +192,7 @@ pub fn rolling<M>(mut v: ui.View<M>, l: Look, key: str, text: str, t: Type) {
     // How long all of it takes: the spring is there after ten of its radians.
     let whole = roll.enter.duration * 10.0 / 6.2832
     if was is .Some(old) && old.text != text && !l.reduced { arrivals(mut v, f, old, note, now, xs, whole, mut from, mut wait, mut takes) }
-    let quick: ui.Transition = .Curve(ui.motion.Spring { duration: std.num.min<f32>(whole, 0.18) * 0.62832, bounce: 0.0 })
+    let quick: ui.Transition = .Curve(motion.Spring { duration: std.num.min<f32>(whole, 0.18) * 0.62832, bounce: 0.0 })
     let st = l.type_style(mut v, t)
     let digits = l.type_style(mut v, Type { align: .Center, ..t })
     let wide = if l.reduced { total } else { v.spring("$key-wide", total, roll) }

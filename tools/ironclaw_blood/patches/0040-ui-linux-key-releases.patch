@@ -7,9 +7,10 @@ also when the two come in different reads (the host waits up to 2 ms for the pre
 Used by `app/games/hands.blood`; checked live with `dev/live` (`key:` and `keydown:`).
 
 diff --git a/pkg/ui/linux/shell_linux.c b/pkg/ui/linux/shell_linux.c
+index 547da740..cc5d0787 100644
 --- a/pkg/ui/linux/shell_linux.c
 +++ b/pkg/ui/linux/shell_linux.c
-@@ -753,6 +753,31 @@
+@@ -1002,6 +1002,31 @@ UI_LINUX_INTERNAL void key_down(LinuxShell *s, uint32_t key) {
      key_down_repeat(s, key, false);
  }
  
@@ -42,9 +43,10 @@ diff --git a/pkg/ui/linux/shell_linux.c b/pkg/ui/linux/shell_linux.c
  #include "glide_linux.c"
  #include "drop_linux.c"
 diff --git a/pkg/ui/linux/shell_linux.h b/pkg/ui/linux/shell_linux.h
+index d1ad78ac..6a0fbe6a 100644
 --- a/pkg/ui/linux/shell_linux.h
 +++ b/pkg/ui/linux/shell_linux.h
-@@ -300,6 +300,9 @@
+@@ -304,6 +304,9 @@ typedef struct LinuxShell {
      XiAxis            xi_axis[2];      // across, and up and down
      X11Drop           drop;
      bool              x11_has_rel;
@@ -54,18 +56,19 @@ diff --git a/pkg/ui/linux/shell_linux.h b/pkg/ui/linux/shell_linux.h
      // Latched by X11 expose/map and Wayland frame_done on skipped frames; drained as EV_RESIZE
      // with the current dimensions.
      bool              repaint_pending;
-@@ -430,6 +433,7 @@
+@@ -445,6 +448,7 @@ UI_LINUX_INTERNAL void     ui_linux_end_borrow_shell(uint64_t handle);
  UI_LINUX_INTERNAL uint32_t xkb_mods(struct xkb_state *st);
  UI_LINUX_INTERNAL void     compose_reset(LinuxShell *s);
  UI_LINUX_INTERNAL void     key_down(LinuxShell *s, uint32_t key);
 +UI_LINUX_INTERNAL void     key_up(LinuxShell *s, uint32_t key);
  UI_LINUX_INTERNAL void     key_down_sym_repeat(LinuxShell *s, xkb_keysym_t sym, uint32_t text_ch, bool is_repeat);
  UI_LINUX_INTERNAL void     key_down_repeat(LinuxShell *s, uint32_t key, bool is_repeat);
- UI_LINUX_INTERNAL void     ui_linux_ime_queue_commit_locked(LinuxShell *s, const uint8_t *bytes, uint32_t len, bool composed, uint64_t ts);
+ UI_LINUX_INTERNAL bool     ui_linux_ime_queue_commit_locked(LinuxShell *s, const uint8_t *bytes,
 diff --git a/pkg/ui/linux/wayland_linux.c b/pkg/ui/linux/wayland_linux.c
+index c55144e1..2556b47e 100644
 --- a/pkg/ui/linux/wayland_linux.c
 +++ b/pkg/ui/linux/wayland_linux.c
-@@ -539,8 +539,9 @@
+@@ -844,8 +844,9 @@ static void kbd_key(void *d, struct wl_keyboard *k, uint32_t ser, uint32_t t, ui
              s->rep_key = kc;
              s->rep_next_ns = mono_ns() + (uint64_t)s->rep_delay_ms * 1000000uLL;
          }
@@ -78,9 +81,10 @@ diff --git a/pkg/ui/linux/wayland_linux.c b/pkg/ui/linux/wayland_linux.c
  }
  static void kbd_mods(void *d, struct wl_keyboard *k, uint32_t ser, uint32_t dep, uint32_t lat, uint32_t lock, uint32_t grp) {
 diff --git a/pkg/ui/linux/x11_linux.c b/pkg/ui/linux/x11_linux.c
+index f4a058d1..a5113746 100644
 --- a/pkg/ui/linux/x11_linux.c
 +++ b/pkg/ui/linux/x11_linux.c
-@@ -1540,13 +1540,28 @@
+@@ -1788,14 +1788,29 @@ static void x11_refresh_display_scale(LinuxShell *s) {
      ui_linux_request_repaint(s);
  }
  
@@ -96,6 +100,7 @@ diff --git a/pkg/ui/linux/x11_linux.c b/pkg/ui/linux/x11_linux.c
      X11ClipState *cs = x11_clip_find(s);
      xcb_generic_event_t *ev;
      bool exposed = false;
+     bool scale_dirty = false;
 -    while ((ev = xcb_poll_for_event(s->xcb)) != NULL) {
 +    while ((ev = xcb_poll_for_event(s->xcb)) != NULL || (x11_more(s) && (ev = xcb_poll_for_event(s->xcb)) != NULL)) {
          uint8_t type = ev->response_type & 0x7Fu;
@@ -110,7 +115,7 @@ diff --git a/pkg/ui/linux/x11_linux.c b/pkg/ui/linux/x11_linux.c
          if (type == XCB_CLIENT_MESSAGE) {
              const xcb_client_message_event_t *cm = (const xcb_client_message_event_t *)ev;
              if (s->wm_protocols != XCB_ATOM_NONE && s->wm_delete != XCB_ATOM_NONE
-@@ -1596,6 +1611,10 @@
+@@ -1847,6 +1862,10 @@ UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
              x11_repeat_record_release(
                  &s->x11_has_rel, &s->x11_last_rel_detail, &s->x11_last_rel_time,
                  s->no_key, synthetic, (uint8_t)kr->detail, (uint32_t)kr->time, (uint32_t)XCB_CURRENT_TIME);
@@ -121,14 +126,23 @@ diff --git a/pkg/ui/linux/x11_linux.c b/pkg/ui/linux/x11_linux.c
              if (!s->no_key && s->xkb_st && s->ime_on) (void)ui_linux_ime_key(s, xkb_state_key_get_one_sym(s->xkb_st, kr->detail), (uint32_t)kr->detail - 8u, kr->state & 0xFFu, true);
          } else if (type == XCB_FOCUS_IN || type == XCB_FOCUS_OUT) {
              s->x11_has_rel = false;
-@@ -1735,6 +1754,10 @@
-         }
+@@ -1927,6 +1946,8 @@ UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
+             }
+         } else if (type == XCB_PROPERTY_NOTIFY) {
+             const xcb_property_notify_event_t *pn = (const xcb_property_notify_event_t *)ev;
++            // Now maximised, set against an edge, or loose again, which may come after its size did.
++            if (pn->window == s->xwin && pn->atom != XCB_ATOM_NONE && (pn->atom == s->net_state || pn->atom == s->gtk_edges)) exposed = true;
+             if (cs && cs->reading && cs->read_incr && pn->window == s->xwin && pn->atom == cs->atom_prop && pn->state == XCB_PROPERTY_NEW_VALUE) {
+                 x11_clip_read_prop(s, cs, cs->atom_prop);
+             } else if (!synthetic && s->xroot0 != XCB_WINDOW_NONE
+@@ -2025,6 +2046,10 @@ UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
          free(ev);
+         if (s->dead) break;
      }
 +    if (s->x11_up != 0u) {
 +        key_up(s, s->x11_up);
 +        s->x11_up = 0u;
 +    }
-     if (exposed) ui_linux_request_repaint(s);
- }
- 
+     if (s->x11_withdraw_state == X11_WITHDRAW_SHOW_PENDING && !s->dead
+         && mono_ns() >= s->x11_withdraw_deadline_ns) {
+         x11_finish_withdraw(s);

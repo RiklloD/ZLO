@@ -18,7 +18,7 @@ fn state() -> zlo.State needs { std.sys.Random } {
 fn asked(kind: str) -> zlo.client.peer.AgentRequestView { zlo.computers.tests.read("{\"request_id\":\"r1\",\"thread_id\":\"t1\",\"status\":\"pending\",\"created_at\":1,\"expires_at\":2,$kind}") }
 
 fn types(mut s: zlo.State, key: str, text: str) {
-    zlo.on(mut s, .Chat(.Asks(.Secret { key: key.clone(), change: ui.FieldChange { operation: .Type, selection: ui.FieldSelection { anchor: 0, caret: 0 }, text: text.clone() } })))
+    zlo.on(mut s, .Chat(.Asks(.Secret { key: key.clone(), change: ui.FieldChange { operation: .Type, selection: ui.doc.Selection { anchor: 0, caret: 0 }, text: text.clone() } })))
 }
 
 /// The answer that is on its way.

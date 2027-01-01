@@ -27,24 +27,24 @@ pub struct Tune {
     pub frost_blur: f32 = 22.0
 }
 
-fn moving(duration: f32, bounce: f32) -> ui.motion.Token {
-    let s = ui.motion.Spring { duration, bounce }
-    ui.motion.Token { enter: s, exit: s }
+fn moving(duration: f32, bounce: f32) -> motion.Token {
+    let s = motion.Spring { duration, bounce }
+    motion.Token { enter: s, exit: s }
 }
 
 /// A toggled fill, or a mark sliding to what was picked.
-pub fn Look.slide(l: Look) -> ui.motion.Token { moving(l.tune.slide, 0.0) }
+pub fn Look.slide(l: Look) -> motion.Token { moving(l.tune.slide, 0.0) }
 /// The selection's pill between tabs or rows.
-pub fn Look.pill(l: Look) -> ui.motion.Token { moving(l.tune.pill, l.tune.pill_bounce) }
+pub fn Look.pill(l: Look) -> motion.Token { moving(l.tune.pill, l.tune.pill_bounce) }
 /// A segmented control's knob.
-pub fn Look.tab_slide(l: Look) -> ui.motion.Token { moving(l.tune.tab_slide, 0.0) }
+pub fn Look.tab_slide(l: Look) -> motion.Token { moving(l.tune.tab_slide, 0.0) }
 /// A figure rolling to its new value.
-pub fn Look.roll(l: Look) -> ui.motion.Token { moving(l.tune.roll, 0.0) }
+pub fn Look.roll(l: Look) -> motion.Token { moving(l.tune.roll, 0.0) }
 /// The sidebar and the side panes opening and closing.
-pub fn Look.reveal(l: Look) -> ui.motion.Token { moving(l.tune.reveal, l.tune.reveal_bounce) }
+pub fn Look.reveal(l: Look) -> motion.Token { moving(l.tune.reveal, l.tune.reveal_bounce) }
 
 /// The same for what leaves faster than it comes, in `ratio` of the time.
-pub fn Look.revealing(l: Look, ratio: f32) -> ui.motion.Token { ui.motion.Token { exit: moving(l.tune.reveal * ratio, l.tune.reveal_bounce).enter, ..l.reveal() } }
+pub fn Look.revealing(l: Look, ratio: f32) -> motion.Token { motion.Token { exit: moving(l.tune.reveal * ratio, l.tune.reveal_bounce).enter, ..l.reveal() } }
 
 /// `Style.press_scale` of a button, a chip, a toggle.
 pub fn Look.press(l: Look) -> f32 { l.tune.press }

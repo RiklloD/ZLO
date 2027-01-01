@@ -38,7 +38,7 @@ fn picker(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32) {
     let row_h = l.line_h(l.sm()) + 8.0
     let at: Option<u64> = .None
     for i in 0..o.threads.len() { if o.threads[i].thread_id == o.thread { at = .Some(i) } }
-    let top = v.spring("thread-pill", (at ?? 0).to_f32() * row_h, ui.motion.SNAP)
+    let top = v.spring("thread-pill", (at ?? 0).to_f32() * row_h, motion.SNAP)
     let wash = l.p.accent_wash.on(l.p.bg)
     v.scroll("threads", ui.Box { w: .Fill, h: .Hug, max_h: 220.0 }) { mut v =>
         v.stack("all", ui.Box { w: .Fill, h: .Hug }) { mut v =>

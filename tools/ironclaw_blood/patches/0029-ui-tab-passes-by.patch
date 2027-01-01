@@ -4,33 +4,34 @@ Whatever listens to the pointer is a stop of the Tab key. A text whose words can
 took a dozen presses to cross. `View.describe(ui.PASSED, "")` lets the Tab key pass the node declared last; the pointer
 still gives it the keyboard. Screen readers are not told of the bit.
 diff --git a/pkg/ui/a11y.blood b/pkg/ui/a11y.blood
-index 6ceef568..6eb3cfd8 100644
+index 6d0e25ca..b94727ed 100644
 --- a/pkg/ui/a11y.blood
 +++ b/pkg/ui/a11y.blood
-@@ -83,6 +83,9 @@ pub const SELECTED: u8 = 4u8
+@@ -1025,7 +1025,7 @@ priv fn build(decl: ui.engine.Decl, shown: ui.engine.Shown, voice: ui.Id, mut a:
+                     is_radio = !mk.is_switch
+                     flags = flags & (255u8 ^ ui.CHECKED)
+                 }
+-                flags = flags | mk.flags
++                flags = flags | (mk.flags & 63u8)
+                 if mk.extra == 0u8 && mk.value_len > 0u32 {
+                     vat = mk.value_at
+                     vlen = mk.value_len
+diff --git a/pkg/ui/sem.blood b/pkg/ui/sem.blood
+index 688fbf22..672220da 100644
+--- a/pkg/ui/sem.blood
++++ b/pkg/ui/sem.blood
+@@ -8,3 +8,6 @@ pub const SELECTED: u8 = 4u8
  pub const DISABLED: u8 = 8u8
  pub const SELECTABLE: u8 = 16u8
  pub const READ_ONLY: u8 = 32u8
 +/// Not for a screen reader: the Tab key passes the node by. A text whose words can be selected listens to the
 +/// pointer and may hold the keyboard, and is still no stop on the way through a page.
 +pub const PASSED: u8 = 64u8
- 
- namespace ui.engine
- 
-@@ -905,7 +908,7 @@ priv fn build(decl: ui.engine.Decl, shown: ui.engine.Shown, voice: ui.Id, mut a:
-                 is_draggable = is_draggable || mk.draggable
-                 is_input_handler = is_input_handler || mk.input_handler
-                 if mk.field_label is .Some(_) { field_label = mk.field_label }
--                flags = flags | mk.flags
-+                flags = flags | (mk.flags & 63u8)
-                 if mk.value_len > 0u32 {
-                     vat = mk.value_at
-                     vlen = mk.value_len
 diff --git a/pkg/ui/step.blood b/pkg/ui/step.blood
-index 9d51be2f..57c2b111 100644
+index ae5a33c1..687fd001 100644
 --- a/pkg/ui/step.blood
 +++ b/pkg/ui/step.blood
-@@ -3808,13 +3808,21 @@ fn tab_focus<Msg>(w: Scene<Msg>, reverse: bool) -> ui.Id {
+@@ -4613,13 +4613,21 @@ fn tab_focus<Msg>(w: Scene<Msg>, reverse: bool) -> ui.Id {
          let p = ui.authority.Pick { stamp: table.stamp, target }
          if ui.authority.admit(w.authority, p) is .None { continue }
          let id = ui.Id { bits: target.owner.key }

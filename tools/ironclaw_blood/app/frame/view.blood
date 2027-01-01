@@ -201,7 +201,7 @@ pub fn pane_glyph(mut v: ui.View<zlo.Msg>, key: str, open: bool, right: bool, si
     v.row(key, ui.Box { w: .Fixed { pt: size }, h: .Fixed { pt: size }, align: .Center, justify: .Center }) { mut v =>
         v.row("frame", ui.Box { style: box, w: .Fixed { pt: 19.75 * u }, h: .Fixed { pt: 17.75 * u }, align: .Center, justify: if right { .End } else { .Start }, pad: ui.Insets.xy(4.0 * u, 0.0) }) { mut v =>
             let pane = v.style(ui.Style { bg: .Some(ink), hover_bg: .Some(lit), radius: 0.875 * u, inherit_hover: true })
-            v.rect("pane", ui.Box { style: pane, w: .Fixed { pt: v.spring(key, if open { 5.5 } else { 1.75 }, ui.motion.GLIDE) * u }, h: .Fixed { pt: 9.0 * u } })
+            v.rect("pane", ui.Box { style: pane, w: .Fixed { pt: v.spring(key, if open { 5.5 } else { 1.75 }, motion.GLIDE) * u }, h: .Fixed { pt: 9.0 * u } })
         }
     }
 }

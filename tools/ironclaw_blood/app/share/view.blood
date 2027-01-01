@@ -9,8 +9,8 @@ const INDIGO: u32 = 0x6366f1
 const INDIGO_SOFT: u32 = 0x818cf8
 const AMBER: u32 = 0xf59e0b
 /// A card on its way to another place in the stack, and on its way out of it and back.
-const RESORT: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.26, bounce: 0.0 }, exit: ui.motion.Spring { duration: 0.26, bounce: 0.0 } }
-const ZOOM: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.32, bounce: 0.0 }, exit: ui.motion.Spring { duration: 0.26, bounce: 0.0 } }
+const RESORT: motion.Token = motion.Token { enter: motion.Spring { duration: 0.26, bounce: 0.0 }, exit: motion.Spring { duration: 0.26, bounce: 0.0 } }
+const ZOOM: motion.Token = motion.Token { enter: motion.Spring { duration: 0.32, bounce: 0.0 }, exit: motion.Spring { duration: 0.26, bounce: 0.0 } }
 
 /// What a card lies on where it has no picture.
 const BARE: u32 = 0x0d0d0d

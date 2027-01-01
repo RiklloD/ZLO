@@ -14,6 +14,19 @@ own part of the window, and the window's pass stored and loaded once more. At re
 Limits: eight blurred panes a frame, the rest solid. Solid too: a drawable that cannot be read back, which is one
 made before the first pane appeared, and panes above a native view (they lie in a layer of their own).
 
+diff --git a/pkg/ui/abi.blood b/pkg/ui/abi.blood
+index 55603e97..9ce2bac8 100644
+--- a/pkg/ui/abi.blood
++++ b/pkg/ui/abi.blood
+@@ -149,7 +149,7 @@ pub struct Gradient {
+     pub vertical: bool = false
+     pub rim_alpha: f32 = 0.0
+     /// Only the box's own border, `border_w` wide, is drawn, in the gradient: the light along the edge of
+-    /// a pane one looks through. In the quad it is a negative `rim_alpha`. Linux; elsewhere it is filled.
++    /// a pane one looks through. In the quad it is a negative `rim_alpha`. Linux and macOS; elsewhere it is filled.
+     pub ring: bool = false
+ }
+ 
 diff --git a/pkg/ui/frost_tests.blood b/pkg/ui/frost_tests.blood
 index 464e22c2..336e01fb 100644
 --- a/pkg/ui/frost_tests.blood
@@ -36,10 +49,10 @@ index 464e22c2..336e01fb 100644
              let w = ui.Window.open(200.0, 200.0, "Frost", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless { scale: ui.BackingScale.Scale1x })
              defer w.close()
 diff --git a/pkg/ui/gpu/abi.blood b/pkg/ui/gpu/abi.blood
-index 87b02418..f5a92669 100644
+index 9349a406..01ea2326 100644
 --- a/pkg/ui/gpu/abi.blood
 +++ b/pkg/ui/gpu/abi.blood
-@@ -209,8 +209,8 @@ pub const MAX_MATERIALS: u32 = 8u32
+@@ -46,8 +46,8 @@ pub const MAX_MATERIALS: u32 = 8u32
  
  /// `QuadInst.flags`: continuous squircle corners, the modal overlay layer, and a frosted backdrop.
  /// An overlay quad flagged `QUAD_FROST` first lays a blur of what the base layer drew under it
@@ -50,20 +63,21 @@ index 87b02418..f5a92669 100644
  /// to blur, so the flag does nothing there.
  pub const QUAD_SQUIRCLE: u32 = 1u32
  pub const QUAD_OVERLAY: u32 = 4u32
-@@ -317,7 +317,7 @@ pub struct Gradient {
-     vertical: bool = false
-     rim_alpha: f32 = 0.0
-     /// Only the box's own border, `border_w` wide, is drawn, in the gradient: the light along the edge of
--    /// a pane one looks through. In the quad it is a negative `rim_alpha`. Linux; elsewhere it is filled.
-+    /// a pane one looks through. In the quad it is a negative `rim_alpha`. Linux and macOS; elsewhere it is filled.
-     ring: bool = false
+@@ -618,7 +618,8 @@ pub fn gradient_quad(rect: ui.Rect, clip: ui.Rect, flags: u32, radius: f32, from
+         second_ink: premul(to, alpha_mul)
+         shadow: half4(
+             if vertical { 1.0 } else { 0.0 },
+-            ui.clamp01(half_mul_alpha(rim_alpha, alpha_mul)), 0.0, 0.0,
++            // Below zero it stands for the ring alone (`ui.Gradient.ring`).
++            if rim_alpha < 0.0 { -1.0 } else { ui.clamp01(half_mul_alpha(rim_alpha, alpha_mul)) }, 0.0, 0.0,
+         )
+     }
  }
- 
 diff --git a/pkg/ui/gpu/encode.blood b/pkg/ui/gpu/encode.blood
-index cfa7840f..5670829f 100644
+index b5a10a2c..6cb6f841 100644
 --- a/pkg/ui/gpu/encode.blood
 +++ b/pkg/ui/gpu/encode.blood
-@@ -916,7 +916,7 @@ priv fn emit_surface(shown: ui.engine.Shown, theme: ui.tokens.Theme, i: u64, is_
+@@ -991,7 +991,7 @@ priv fn emit_surface(shown: ui.engine.Shown, theme: ui.tokens.Theme, i: u64, is_
      if !touches_clip(at, clip, quad_reach(shown.style[i], focus)) { return false }
      let clear = ui.Color.clear()
      let overlay = shown.style[i].overlay
@@ -73,10 +87,10 @@ index cfa7840f..5670829f 100644
      let vibrancy = shown.style[i].vibrancy
      let border_w = ui.nonneg_f32(if held { shown.style[i].pressed_border_w ?? shown.style[i].border_w } else { shown.style[i].border_w })
 diff --git a/pkg/ui/gpu_abi_tests.blood b/pkg/ui/gpu_abi_tests.blood
-index dec0bffc..ebd63182 100644
+index 9c8df3ef..a4ee8573 100644
 --- a/pkg/ui/gpu_abi_tests.blood
 +++ b/pkg/ui/gpu_abi_tests.blood
-@@ -348,13 +348,19 @@ priv fn only_quad(app: FrostApp) -> Option<ui.engine.QuadInst> {
+@@ -378,13 +378,19 @@ priv fn only_quad(app: FrostApp) -> Option<ui.engine.QuadInst> {
      if sh.core.fb.quads.len() == 1u64 { Option<ui.engine.QuadInst>.Some { value: sh.core.fb.quads[0u64] } } else { Option<ui.engine.QuadInst>.None }
  }
  
@@ -99,7 +113,7 @@ index dec0bffc..ebd63182 100644
      let clipped = ui.engine.frosted(q, 3.0)
      assert std.simd.f16x4.to_array(clipped.border)[3u64].to_f32() == 1.0 && clipped.flags == q.flags
 diff --git a/pkg/ui/mac/metal_mac.m b/pkg/ui/mac/metal_mac.m
-index 2b4c29bf..304b499e 100644
+index e70e85f0..8ddc5f26 100644
 --- a/pkg/ui/mac/metal_mac.m
 +++ b/pkg/ui/mac/metal_mac.m
 @@ -2,7 +2,7 @@
@@ -111,7 +125,7 @@ index 2b4c29bf..304b499e 100644
  #if !__has_feature(objc_arc)
  #error "pkg/ui/mac requires -fobjc-arc"
  #endif
-@@ -100,8 +100,12 @@ _Static_assert(MAX_CLIPS == UI_CLIP_CAP, "MAX_CLIPS must match ui_clips.h UI_CLI
+@@ -114,8 +114,12 @@ _Static_assert((size_t)GLYPH_MAX_PX * (size_t)GLYPH_MAX_PX * 4u <= LARGE_GLYPH_B
  #define FACE_TABULAR_MONO 6
  #define FACE_USER         16
  #define FACE_SLOTS        256
@@ -125,7 +139,7 @@ index 2b4c29bf..304b499e 100644
  #define QUAD_FROST       16u
  
  typedef struct {
-@@ -311,11 +315,14 @@ typedef struct {
+@@ -328,11 +332,14 @@ typedef struct {
      uint32_t        frost_n;
      FrostUniforms   frost[MAX_FROSTED];
      uint32_t        frost_quad[MAX_FROSTED];
@@ -141,7 +155,7 @@ index 2b4c29bf..304b499e 100644
  } UiPipeline;
  
  // One retained snapshot per encode: a frame never mixes a reloaded shader with an old one.
-@@ -431,6 +438,12 @@ struct UiMetal {
+@@ -470,6 +477,12 @@ struct UiMetal {
      uint32_t                   blur_w;
      uint32_t                   blur_h;
      uint32_t                   blur_idle_frames;
@@ -154,7 +168,7 @@ index 2b4c29bf..304b499e 100644
      CAMetalLayer              *layer;
      // Optional transparent overlay CAMetalLayer drawn above hosted sibling NSViews when live.
      CAMetalLayer              *overlay_layer;
-@@ -5080,6 +5093,11 @@ static bool ensure_offscreen_texture(UiMetal *m) {
+@@ -5896,6 +5909,11 @@ static bool ensure_offscreen_texture(UiMetal *m) {
      return m->offscreen_tex != nil;
  }
  
@@ -166,7 +180,7 @@ index 2b4c29bf..304b499e 100644
  // The blur ping-pong targets at half-point resolution (a quarter of a Retina display's pixels).
  static bool ensure_blur_textures(UiMetal *m) {
      uint32_t w = m->width_pt > 1 ? (m->width_pt / 2u) : 1u;
-@@ -5154,6 +5172,9 @@ static id<MTLLibrary> source_library(id<MTLDevice> dev, const char *msl_src, siz
+@@ -5975,6 +5993,9 @@ static id<MTLLibrary> source_library(id<MTLDevice> dev, const char *msl_src, siz
      return lib;
  }
  
@@ -176,7 +190,7 @@ index 2b4c29bf..304b499e 100644
  // Startup, first use and live reload share the same entry points and blend contracts.
  static bool build_pipeline(UiMetalPipelines *p, UiPipeline pass, char *diag, size_t cap) {
      static NSString *const names[PIPE_COUNT][2] = {
-@@ -5166,6 +5187,11 @@ static bool build_pipeline(UiMetalPipelines *p, UiPipeline pass, char *diag, siz
+@@ -5987,6 +6008,11 @@ static bool build_pipeline(UiMetalPipelines *p, UiPipeline pass, char *diag, siz
          [PIPE_IMAGE]       = { @"image_vs", @"image_fs" },
          [PIPE_BLUR]        = { @"vs_fullscreen", @"fs_blur" },
          [PIPE_FROST]       = { @"vs_frosted", @"fs_frosted" },
@@ -188,7 +202,7 @@ index 2b4c29bf..304b499e 100644
      };
      MTLRenderPipelineDescriptor *pd = [MTLRenderPipelineDescriptor new];
      pd.vertexFunction = [p->library newFunctionWithName:names[pass][0]];
-@@ -5176,11 +5202,11 @@ static bool build_pipeline(UiMetalPipelines *p, UiPipeline pass, char *diag, siz
+@@ -5997,11 +6023,11 @@ static bool build_pipeline(UiMetalPipelines *p, UiPipeline pass, char *diag, siz
      }
  
      MTLRenderPipelineColorAttachmentDescriptor *color = pd.colorAttachments[0];
@@ -204,7 +218,7 @@ index 2b4c29bf..304b499e 100644
          color.blendingEnabled = YES;
          color.sourceRGBBlendFactor = MTLBlendFactorOne;
          color.sourceAlphaBlendFactor = pass == PIPE_FROST ? MTLBlendFactorSource1Alpha : MTLBlendFactorOne;
-@@ -5217,7 +5243,7 @@ static bool open_ui_pipelines(UiMetal *m, char *diag, size_t cap) {
+@@ -6038,7 +6064,7 @@ static bool open_ui_pipelines(UiMetal *m, char *diag, size_t cap) {
      return p->library && build_pipeline(p, PIPE_QUAD, diag, cap);
  }
  
@@ -213,7 +227,7 @@ index 2b4c29bf..304b499e 100644
  static bool build_ui_pipelines(id<MTLDevice> dev, const char *src, size_t len,
                                 UiMetalPipelines *out, char *diag, size_t cap) {
      out->library = source_library(dev, src, len, diag, cap);
-@@ -5238,6 +5264,11 @@ static bool frame_pipelines(UiMetal *m, const UiLastFrame *f, bool frost, UiMeta
+@@ -6059,6 +6085,11 @@ static bool frame_pipelines(UiMetal *m, const UiLastFrame *f, bool frost, UiMeta
          [PIPE_IMAGE] = f->base_i_count || f->ov_i_count,
          [PIPE_BLUR] = frost,
          [PIPE_FROST] = frost,
@@ -225,7 +239,7 @@ index 2b4c29bf..304b499e 100644
      };
      pthread_mutex_lock(&m->pso_mu);
      *out = m->pipelines;
-@@ -5711,6 +5742,7 @@ void ui_metal_resize(UiMetal *m, uint32_t width_pt, uint32_t height_pt, float sc
+@@ -6533,6 +6564,7 @@ void ui_metal_resize(UiMetal *m, uint32_t width_pt, uint32_t height_pt, float sc
      m->blur_w = 0u;
      m->blur_h = 0u;
      m->blur_idle_frames = 0u;
@@ -233,16 +247,23 @@ index 2b4c29bf..304b499e 100644
      if (!m->headless) {
          if (m->layer) {
              m->layer.contentsScale = m->scale;
-@@ -5852,9 +5884,173 @@ static void draw_glyphs_range(
+@@ -6674,9 +6706,181 @@ static void draw_glyphs_range(
      draw_glyphs(m, glyph_pso, color_glyph_pso, enc, ri, start, count);
  }
  
-+// Bind the active render-target pixel dimensions for frag_pt, since live CAMetalLayer
-+// drawableSize can differ by 1-2 px from round(viewport_pt * scale) under sync_metal_scale.
-+static inline void bind_target_px(id<MTLRenderCommandEncoder> enc, id<MTLTexture> tex) {
++// Bind the active render-target pixel dimensions for frag_pt (fragment buffer 4) and the
++// per-axis glyph_vs projection extent (vertex buffer 4).
++static inline void bind_target_px(id<MTLRenderCommandEncoder> enc, id<MTLTexture> tex,
++                                  const FrameUniforms *u) {
 +    float px[2] = { (float)(tex ? tex.width : 1u), (float)(tex ? tex.height : 1u) };
++    float proj_px[2] = {
++        u ? glyph_proj_dim(px[0], u->viewport_pt[0], u->scale) : px[0],
++        u ? glyph_proj_dim(px[1], u->viewport_pt[1], u->scale) : px[1],
++    };
++    [enc setVertexBytes:proj_px length:sizeof(proj_px) atIndex:4];
 +    [enc setFragmentBytes:px length:sizeof(px) atIndex:4];
 +}
++
 +
 +// What a frame draws into, and how its pass goes on after a blur came between: `enc` is another one then, and nil
 +// when Metal gave none, which ends the frame.
@@ -250,6 +271,7 @@ index 2b4c29bf..304b499e 100644
 +    id<MTLCommandBuffer>        cb;
 +    id<MTLTexture>              tex;
 +    id<MTLRenderCommandEncoder> enc;
++    const FrameUniforms         *u;
 +    // Some quad is frosted, what is drawn so far can be read, and how many read it already.
 +    bool                        glassy, readable;
 +    uint32_t                    glasses;
@@ -261,7 +283,7 @@ index 2b4c29bf..304b499e 100644
 +    rpd.colorAttachments[0].loadAction = MTLLoadActionLoad;
 +    rpd.colorAttachments[0].storeAction = MTLStoreActionStore;
 +    d->enc = [d->cb renderCommandEncoderWithDescriptor:rpd];
-+    if (d->enc) bind_target_px(d->enc, d->tex);
++    if (d->enc) bind_target_px(d->enc, d->tex, d->u);
 +    return d->enc != nil;
 +}
 +
@@ -408,7 +430,7 @@ index 2b4c29bf..304b499e 100644
      uint32_t ri,
      const FrameUniforms *u,
      const UiMetalPipelines *psos,
-@@ -5870,12 +6066,15 @@ static void draw_layer(
+@@ -6692,12 +6896,15 @@ static void draw_layer(
      const UiLayerBands *bands
  ) {
      const InstanceSlot *slot = &m->slots[ri];
@@ -425,7 +447,7 @@ index 2b4c29bf..304b499e 100644
          draw_tris(m, psos->state[PIPE_TRI], enc, ri, t_start, t_count, u);
          draw_images(m, psos->state[PIPE_IMAGE], enc, slot->images.buffer, idst, i_start, i_count, slot->clips.buffer, u);
          draw_strokes(m, psos->state[PIPE_STROKE], enc, ri, s_start, s_count, u);
-@@ -5891,7 +6090,9 @@ static void draw_layer(
+@@ -6713,7 +6920,9 @@ static void draw_layer(
          if (qi < qe) {
              uint32_t q_end = ui_quad_band_end(qdst, qi, qe, b);
              if (q_end > qi) {
@@ -436,32 +458,38 @@ index 2b4c29bf..304b499e 100644
                  qi = q_end;
              }
          }
-@@ -5925,13 +6126,6 @@ static void draw_layer(
+@@ -6747,19 +6956,6 @@ static void draw_layer(
      }
  }
  
--// Bind the active render-target pixel dimensions for frag_pt, since live CAMetalLayer
--// drawableSize can differ by 1-2 px from round(viewport_pt * scale) under sync_metal_scale.
--static inline void bind_target_px(id<MTLRenderCommandEncoder> enc, id<MTLTexture> tex) {
+-// Bind the active render-target pixel dimensions for frag_pt (fragment buffer 4) and the
+-// per-axis glyph_vs projection extent (vertex buffer 4).
+-static inline void bind_target_px(id<MTLRenderCommandEncoder> enc, id<MTLTexture> tex,
+-                                  const FrameUniforms *u) {
 -    float px[2] = { (float)(tex ? tex.width : 1u), (float)(tex ? tex.height : 1u) };
+-    float proj_px[2] = {
+-        u ? glyph_proj_dim(px[0], u->viewport_pt[0], u->scale) : px[0],
+-        u ? glyph_proj_dim(px[1], u->viewport_pt[1], u->scale) : px[1],
+-    };
+-    [enc setVertexBytes:proj_px length:sizeof(proj_px) atIndex:4];
 -    [enc setFragmentBytes:px length:sizeof(px) atIndex:4];
 -}
 -
  static bool encode_frame_passes(
      UiMetal *m,
      id<MTLCommandBuffer> cb,
-@@ -5968,8 +6162,9 @@ static bool encode_frame_passes(
+@@ -6796,8 +6992,9 @@ static bool encode_frame_passes(
      if (!enc) return false;
-     bind_target_px(enc, target_tex);
+     bind_target_px(enc, target_tex, &u);
  
-+    UiPass d = { .cb = cb, .tex = target_tex, .enc = enc, .glassy = f->glassy, .readable = !target_tex.framebufferOnly };
++    UiPass d = { .cb = cb, .tex = target_tex, .enc = enc, .u = &u, .glassy = f->glassy, .readable = !target_tex.framebufferOnly };
      draw_layer(
 -        m, enc, ri, &u, &psos, &mats,
 +        m, &d, ri, &u, &psos, &mats,
          0u, f->base_q_end,
          0u, f->base_t_count,
          0u, f->base_i_count,
-@@ -5978,6 +6173,8 @@ static bool encode_frame_passes(
+@@ -6806,6 +7003,8 @@ static bool encode_frame_passes(
          0u, f->base_g_count,
          f->base_max_band, f->base_band_mask, &m->slots[ri].base_bands
      );
@@ -470,10 +498,10 @@ index 2b4c29bf..304b499e 100644
      if (frost && ensure_blur_textures(m)) {
          // Close the base pass, blur it at half-point resolution (three spacings, both directions),
          // then reopen the target and lay the blur inside each frosted quad before the overlay draws.
-@@ -6023,10 +6220,14 @@ static bool encode_frame_passes(
+@@ -6851,10 +7050,14 @@ static bool encode_frame_passes(
          enc = [cb renderCommandEncoderWithDescriptor:orpd];
          if (!enc) return false;
-         bind_target_px(enc, overlay_tex);
+         bind_target_px(enc, overlay_tex, &u);
 +        // Nothing of the window is in a layer of its own, so there is nothing to blur.
 +        d.tex = overlay_tex;
 +        d.readable = false;
@@ -486,7 +514,7 @@ index 2b4c29bf..304b499e 100644
              f->ov_q_start, f->ov_q_count,
              f->base_t_count, f->ov_t_count,
              f->base_i_count, f->ov_i_count,
-@@ -6035,6 +6236,8 @@ static bool encode_frame_passes(
+@@ -6863,6 +7066,8 @@ static bool encode_frame_passes(
              f->ov_g_start, f->ov_g_count,
              f->ov_max_band, f->ov_band_mask, &m->slots[ri].ov_bands
          );
@@ -495,7 +523,7 @@ index 2b4c29bf..304b499e 100644
      }
      [enc endEncoding];
  
-@@ -6494,14 +6697,16 @@ uint64_t ui_metal_render_frame(
+@@ -7369,14 +7574,16 @@ uint64_t ui_metal_render_frame(
          uint32_t ov_q_start = base_q_end;
          qn = ov_q_start + ov_q_count;
  
@@ -514,7 +542,7 @@ index 2b4c29bf..304b499e 100644
              frost_quad[frost_n] = i;
              frost[frost_n++] = (FrostUniforms){
                  .rect = { q->rect[0], q->rect[1], q->rect[2], q->rect[3] },
-@@ -6518,7 +6723,7 @@ uint64_t ui_metal_render_frame(
+@@ -7393,7 +7600,7 @@ uint64_t ui_metal_render_frame(
          pthread_mutex_lock(&m->post_pass_mu);
          bool post_pass_on = m->post_pass_fn != NULL;
          pthread_mutex_unlock(&m->post_pass_mu);
@@ -523,7 +551,7 @@ index 2b4c29bf..304b499e 100644
  
          // The frame's own clips take slots 0..fb_cn, the ones StrokeInst/TriInst meta[0] name; the
          // clips shaped below for IconRuns and TextRuns follow them, so neither overwrites the other.
-@@ -6910,6 +7115,7 @@ uint64_t ui_metal_render_frame(
+@@ -7836,6 +8043,7 @@ uint64_t ui_metal_render_frame(
              .has_mono_glyphs = has_mono_glyphs,
              .has_color_glyphs = has_color_glyphs,
              .frost_n = frost_n,
@@ -531,7 +559,7 @@ index 2b4c29bf..304b499e 100644
              .uniforms = u,
          };
          if (base_max_band > 0u) memcpy(lf.base_band_mask, base_band_mask, sizeof(lf.base_band_mask));
-@@ -6969,6 +7175,11 @@ uint64_t ui_metal_render_frame(
+@@ -7895,6 +8103,11 @@ uint64_t ui_metal_render_frame(
                  m->blur_h = 0u;
              }
          }
@@ -543,7 +571,7 @@ index 2b4c29bf..304b499e 100644
          uint32_t cb_flags = 0u;
          if (m->icon_atlas_prev) cb_flags |= UI_ASYNC_FAIL_ICON_GROW;
          if (ov_drawable && !has_overlay && m->overlay_dirty) cb_flags |= UI_ASYNC_FAIL_OVERLAY_CLEAR;
-@@ -7086,7 +7297,7 @@ uint64_t ui_metal_dropped_quads(UiMetal *m) { return m ? m->dropped_quads : 0; }
+@@ -8032,7 +8245,7 @@ uint64_t ui_metal_dropped_glyphs(UiMetal *m) { return m ? m->dropped_glyphs : 0;
  // Let ImageIO choose its usual filters for images and shaded surfaces.
  static bool flat_ui_frame(const UiMetal *m) {
      const UiLastFrame *f = &m->last_frame;
@@ -552,7 +580,7 @@ index 2b4c29bf..304b499e 100644
      const QuadInst *quads = m->slots[f->ri].quads.items;
      for (uint32_t i = 0; i < f->base_q_end + f->ov_q_count; i++) {
          if (quads[i].kind != 0 || quads[i].shadow[3] > 0) return false;
-@@ -7373,6 +7584,8 @@ void ui_metal_destroy(UiMetal *m) {
+@@ -8319,6 +8532,8 @@ void ui_metal_destroy(UiMetal *m) {
      m->pipelines = (UiMetalPipelines){0};
      for (uint32_t i = 0; i < UI_MAX_MATERIALS; i++) m->materials.state[i] = nil;
      m->materials.any = false;
@@ -562,22 +590,24 @@ index 2b4c29bf..304b499e 100644
      m->blur_tex_b = nil;
      for (uint32_t i = 0; i < UI_MAX_EXTERNAL; i++) m->externals[i] = nil;
 diff --git a/pkg/ui/mac/shaders.metal.inc b/pkg/ui/mac/shaders.metal.inc
-index 0ef2a73e..65e2d1ff 100644
+index edfdeee6..98e794ab 100644
 --- a/pkg/ui/mac/shaders.metal.inc
 +++ b/pkg/ui/mac/shaders.metal.inc
-@@ -10,8 +10,9 @@
+@@ -10,9 +10,10 @@
  //   glow and an inner specular rim lit from above and at the corners.
  // - Instanced 64-byte ImageInst: an uploaded RGBA8 texture or an external texture slot stretched over
  //   a rect, clipped and tinted.
 -// - Frosted backdrop: a 9-tap separable Gaussian ping-pong at half-point resolution, laid inside the
--//   rounded rect of each QUAD_FROST overlay quad, bent toward its centre at the rim and lit along it.
+-//   rounded rect of each QUAD_FROST overlay quad, bent toward its centre at the rim, adding no
+-//   light of its own.
 +// - Frosted backdrop of lit glass (kinds 2 and 3): a 9-tap separable Gaussian ping-pong at half-point resolution,
-+//   laid inside the rounded rect of each QUAD_FROST overlay quad, bent toward its centre at the rim and lit along it.
++//   laid inside the rounded rect of each QUAD_FROST overlay quad, bent toward its centre at the rim, adding no light
++//   of its own.
 +// - Frosted rects and gradients on either layer (glass_*): what is drawn so far, halved, smoothed and filtered.
  // QuadInst, GlyphInst, StrokeInst, ImageInst, FrameUniforms and FrostUniforms, with their layout asserts,
  // are ui_types.metal.inc, derived from libs/ui/gpu_abi.blood with the same layouts as ui_types.h.
  #ifndef UI_TYPES_METAL
-@@ -393,6 +394,13 @@ fragment QuadFOut quad_fs(
+@@ -396,6 +397,13 @@ fragment QuadFOut quad_fs(
          float4 grad = mix(float4(q.fill), float4(q.second_ink), t);
          float bw = float(q.border.x);
          float rim_a = float(q.shadow.y);
@@ -591,7 +621,7 @@ index 0ef2a73e..65e2d1ff 100644
          float ra = 0.0f;
          if (bw > 0.01f && rim_a > 0.001f) {
              float inner_cov = clamp(0.5f - (d + bw) / (2.0f * aa), 0.0f, 1.0f);
-@@ -1145,3 +1153,151 @@ fragment FrostedFOut fs_frosted(
+@@ -1132,3 +1140,151 @@ fragment FrostedFOut fs_frosted(
      out.source = float4(0.0f, 0.0f, 0.0f, b.a);
      return out;
  }
@@ -743,13 +773,13 @@ index 0ef2a73e..65e2d1ff 100644
 +    out_col.rgb = ign_dither_srgb(in.pos.xy, out_col);
 +    return QuadFOut { out_col, float4(0.0f, 0.0f, 0.0f, mask) };
 +}
-diff --git a/pkg/ui/slab/slab.blood b/pkg/ui/slab/slab.blood
-index b1a2905c..8ad0c0fc 100644
---- a/pkg/ui/slab/slab.blood
-+++ b/pkg/ui/slab/slab.blood
-@@ -510,12 +510,12 @@ pub struct Style {
+diff --git a/pkg/ui/style.blood b/pkg/ui/style.blood
+index b99f0425..83c34baa 100644
+--- a/pkg/ui/style.blood
++++ b/pkg/ui/style.blood
+@@ -408,12 +408,12 @@ pub struct Style {
      /// On an `overlay` container, whether it acts as a hit- and focus-blocking modal backdrop.
-     blocks_input: bool = true
+     pub blocks_input: bool = true
      /// The opacity (0..1) of a blur of what lies under the box, laid inside its rounded rect before it
 -    /// draws (`ui.QUAD_FROST`); 0 none. On Linux that is everything drawn before it, on either layer,
 -    /// and the fill is laid over it as encoded sRGB blends, with no shadow under it. On the Mac only an
@@ -757,11 +787,11 @@ index b1a2905c..8ad0c0fc 100644
 +    /// draws (`ui.QUAD_FROST`); 0 none. On Linux and macOS that is everything drawn before it, on either layer,
 +    /// and the fill is laid over it as encoded sRGB blends, with no shadow under it. Lit `glass` has it on the
 +    /// Mac only as an `overlay`, and what it blurs is the base layer.
-     frost: f32 = 0.0
+     pub frost: f32 = 0.0
 -    /// How far what lies under a frosted box is blurred, and its colours (Linux; the Mac has a look
 -    /// of its own).
 +    /// How far what lies under a frosted box is blurred, and its colours (Linux and macOS; lit glass has a look of
 +    /// its own).
-     backdrop: ui.Backdrop = ui.Backdrop {}
+     pub backdrop: ui.Backdrop = ui.Backdrop {}
      /// Its surface on the Mac: flat, or lit glass (`ui.QUAD_GLASS`, `ui.QUAD_GLASS_PILL`) whose rim
      /// is its border, or a faint white one.

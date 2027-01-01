@@ -15,7 +15,7 @@ set -uo pipefail
 cd "$(dirname "$0")"
 # `~/.local/blood` may be a wrapper that lets only so many runs at once; the pinned folder is for a
 # computer that has nothing there.
-export PATH="$HOME/.local/blood:$HOME/.local/blood-0.0.23:$PATH"
+export PATH="$HOME/.local/blood:$HOME/.local/blood-0.0.29:$PATH"
 
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
@@ -85,6 +85,8 @@ speech() {
 # up to 10 GB for one, and more than 12 for all of them at once.
 pieces() { # store
   local f n sum=0 bad=0 files=()
+  # Some lean on what the client's tests share, and files that are named are all that Blood reads by itself.
+  blood load . --db "$stores/$1" || return 1
   piece() {
     [ ${#files[@]} -gt 0 ] || return 0
     BLOOD_JOBS=${BLOOD_JOBS:-4} blood test "${files[@]}" --db "$stores/$1" </dev/null || bad=1

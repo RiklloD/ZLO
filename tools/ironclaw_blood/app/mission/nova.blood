@@ -221,7 +221,7 @@ pub fn step(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, spoken: str, w: f32
 pub fn rise(l: zlo.kit.Look, nth: u64 = 0) -> ui.Style {
     ui.Style {
         enter_dy: 7.0, fade_enter: true, fade_exit: true, enter_always: true, enter_delay: if l.reduced { 0.0 } else { 0.05 * nth.to_f32() }
-        transition: .Curve(ui.motion.Spring { duration: 0.26, bounce: 0.0 }), exit: .Curve(ui.motion.Spring { duration: 0.117, bounce: 0.0 })
+        transition: .Curve(motion.Spring { duration: 0.26, bounce: 0.0 }), exit: .Curve(motion.Spring { duration: 0.117, bounce: 0.0 })
     }
 }
 

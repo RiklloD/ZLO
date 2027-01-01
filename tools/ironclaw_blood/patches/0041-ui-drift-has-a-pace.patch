@@ -10,10 +10,10 @@ drifts go on with every frame, as before.
 Test: `kit/loops_tests.blood` of ZLO; `canvas_tests.blood` and `kit/checkbox_tests.blood` expected a picture with every frame.
 
 diff --git a/pkg/ui/app/runner.blood b/pkg/ui/app/runner.blood
-index fd39c88..f4aad3d 100644
+index 7752981f..3d1f58ad 100644
 --- a/pkg/ui/app/runner.blood
 +++ b/pkg/ui/app/runner.blood
-@@ -2142,7 +2142,10 @@ priv fn queue_due_timer_ticks<WinId, Msg>(mut r: ui.app.Runner<WinId, Msg>, host
+@@ -2068,7 +2068,10 @@ priv fn queue_due_timer_ticks<WinId, Msg>(mut r: ui.app.Runner<WinId, Msg>, host
          }
          let s_now = r.live[wi].session.now_ns()
          let eff_now = if host_now > s_now { host_now } else { s_now }
@@ -26,10 +26,10 @@ index fd39c88..f4aad3d 100644
              let cover_ns = if s_now > max_due { s_now } else { max_due }
              if !has_tick_covering(r, seq, polled_n, cover_ns) && r.ev_n < r.ev_buf.len() {
 diff --git a/pkg/ui/canvas.blood b/pkg/ui/canvas.blood
-index 113da10..986a1f8 100644
+index 637461ee..eef47885 100644
 --- a/pkg/ui/canvas.blood
 +++ b/pkg/ui/canvas.blood
-@@ -187,6 +187,28 @@ pub enum Drift {
+@@ -67,6 +67,28 @@ pub enum Drift {
      Breathe { period_ns: u64, low: f32, phase_ns: u64 = 0u64 }
  }
  
@@ -59,7 +59,7 @@ index 113da10..986a1f8 100644
  /// normalized, the whole stroke by default), the pixel feather that fades a tail toward `s0`, a
  /// dash period and duty, its cap bits, and how it moves with time.
 diff --git a/pkg/ui/canvas_tests.blood b/pkg/ui/canvas_tests.blood
-index 8f148bd..ffe689e 100644
+index f346f4dc..5a150d1a 100644
 --- a/pkg/ui/canvas_tests.blood
 +++ b/pkg/ui/canvas_tests.blood
 @@ -224,24 +224,24 @@ priv fn warm_status(mut w: ui.Scene<ui.canvas_tests.MeterMsg>, mut app: StatusAp
@@ -92,10 +92,10 @@ index 8f148bd..ffe689e 100644
      let at = w.slab.shown.presented[node]
      let moved = std.simd.f32x4.to_array(fb.strokes[1u64].ctrl)
 diff --git a/pkg/ui/kit/checkbox_tests.blood b/pkg/ui/kit/checkbox_tests.blood
-index 67bd57a..cba0601 100644
+index 9fc578eb..8fa71295 100644
 --- a/pkg/ui/kit/checkbox_tests.blood
 +++ b/pkg/ui/kit/checkbox_tests.blood
-@@ -292,7 +292,7 @@ test "spinner lays out at size_pt, guards non-positive sizes, and drifts on Pain
+@@ -283,7 +283,7 @@ test "spinner lays out at size_pt, guards non-positive sizes, and drifts on Pain
      assert sh.core.fb.strokes.len() == 1
  
      // A timer tick runs a Paint frame without rebuilding declarations.
@@ -105,10 +105,10 @@ index 67bd57a..cba0601 100644
      assert kind is .Paint
  
 diff --git a/pkg/ui/routing/projection.blood b/pkg/ui/routing/projection.blood
-index adb354f..dd65a46 100644
+index 84c57d2b..6893eb38 100644
 --- a/pkg/ui/routing/projection.blood
 +++ b/pkg/ui/routing/projection.blood
-@@ -694,6 +694,10 @@ priv fn emit_canvas_rec(decl: ui.engine.Decl, rec: ui.canvas.Rec, t_ns: u64, nod
+@@ -1156,6 +1156,10 @@ priv fn emit_canvas_rec(decl: ui.engine.Decl, rec: ui.canvas.Rec, t_ns: u64, nod
                      ui.engine.NO_CLIP
                  }
                  shown.live.push(ui.canvas.styled(moved, ix, alpha, node_ov))
@@ -119,7 +119,7 @@ index adb354f..dd65a46 100644
              }
          }
      }
-@@ -1059,6 +1063,7 @@ fn refresh_hover_sidecars(decl: ui.engine.Decl, now_ns: u64, mut shown: ui.engin
+@@ -1663,6 +1667,7 @@ pub fn refresh_hover_sidecars(decl: ui.engine.Decl, now_ns: u64, mut shown: ui.e
          shown.clip_slot_radii.clear()
          shown.live.clear()
          shown.lives.clear()
@@ -128,20 +128,20 @@ index adb354f..dd65a46 100644
          shown.tri_nodes.clear()
          paint_live(decl, now_ns, mut shown)
 diff --git a/pkg/ui/slab/slab.blood b/pkg/ui/slab/slab.blood
-index 5f71a05..055d64f 100644
+index c611f95b..38cba87f 100644
 --- a/pkg/ui/slab/slab.blood
 +++ b/pkg/ui/slab/slab.blood
-@@ -1407,6 +1407,9 @@ pub struct Shown {
-     clip_slot_radii: Vec<[f32; 4]> = []
-     live: Vec<ui.engine.StrokeInst>
-     lives: Vec<ui.canvas.Rec>
+@@ -819,6 +819,9 @@ pub struct Shown {
+     pub clip_slot_radii: Vec<[f32; 4]> = []
+     pub live: Vec<ui.engine.StrokeInst>
+     pub lives: Vec<ui.canvas.Rec>
 +    /// How soon the strokes in `live` that drift want their next picture (`Drift.every_ns`); 0 where none that is to be
 +    /// seen does.
-+    drift_ns: u64 = 0u64
-     surfaces: Vec<ui.engine.SurfacePlacement> = []
++    pub drift_ns: u64 = 0u64
+     pub surfaces: Vec<ui.engine.SurfacePlacement> = []
      /// Resolved triangles in each owning node's local coordinates (base-before-overlay), shifted by
      /// `shown.presented[node]` during `encode_gpu`.
-@@ -1517,6 +1520,7 @@ pub fn Shown.clear(mut s: ui.engine.Shown) {
+@@ -1042,6 +1045,7 @@ pub fn Shown.clear(mut s: ui.engine.Shown) {
      s.clip_slot_radii.clear()
      s.live.clear()
      s.lives.clear()
@@ -150,10 +150,10 @@ index 5f71a05..055d64f 100644
      s.tris.clear()
      s.tri_nodes.clear()
 diff --git a/pkg/ui/step.blood b/pkg/ui/step.blood
-index 0c5835e..91aae44 100644
+index e1cdfe9c..cf5084b4 100644
 --- a/pkg/ui/step.blood
 +++ b/pkg/ui/step.blood
-@@ -165,6 +165,8 @@ pub struct Scene<Msg> {
+@@ -202,6 +202,8 @@ pub struct Scene<Msg> {
      priv cmd_pending: Vec<ui.Effect<Msg>>
      now_ns: u64
      shown_ns: u64
@@ -162,7 +162,7 @@ index 0c5835e..91aae44 100644
      frames: u64
      quit: bool
      /// True iff the latest `Input.Key` ran a binding, was taken by an `on_input` handler or did
-@@ -360,7 +362,7 @@ pub fn Scene.set_motion_scale<Msg>(mut w: ui.Scene<Msg>, scale_milli: u32) { w.c
+@@ -458,7 +460,7 @@ pub fn Scene.set_motion_scale<Msg>(mut w: ui.Scene<Msg>, scale_milli: u32) { w.c
  pub fn Scene.step_motion<Msg>(mut w: ui.Scene<Msg>, dt_ns: u64) -> u64 { w.clock.step(dt_ns) }
  
  /// Whether the shell must request the very next display refresh immediately: a frame is pending,
@@ -171,7 +171,7 @@ index 0c5835e..91aae44 100644
  /// is queued. Unlike `wants_frame`, this stays
  /// false when only a future `Cmds.after` timer is queued, so hosts can wait until `next_deadline_ns`.
  @budget(max_heap_allocs: 0)
-@@ -369,9 +371,32 @@ pub fn Scene.wants_frame_now<Msg>(w: ui.Scene<Msg>) -> bool {
+@@ -467,9 +469,32 @@ pub fn Scene.wants_frame_now<Msg>(w: ui.Scene<Msg>) -> bool {
          || (!w.quit && w.eph.input_grip is .None && w.eph.drag is .None && w.input_pending_leave is .Some(_))
  }
  
@@ -205,7 +205,7 @@ index 0c5835e..91aae44 100644
      let n = w.later.len()
      if n == 0u64 { return .None }
      let best = w.later[0u64].due_ns
-@@ -383,10 +408,10 @@ pub fn Scene.next_deadline_ns<Msg>(w: ui.Scene<Msg>) -> Option<u64> {
+@@ -481,10 +506,10 @@ pub fn Scene.next_deadline_ns<Msg>(w: ui.Scene<Msg>) -> Option<u64> {
  }
  
  /// Whether the shell should keep its display link running: a frame is asked for, something
@@ -218,12 +218,12 @@ index 0c5835e..91aae44 100644
  }
  
  /// Marks app state dirty after an external mutation outside `App.on` (such as draining async I/O),
-@@ -622,9 +647,12 @@ priv fn hover_cause<Msg>(w: ui.Scene<Msg>) -> ui.engine.Cause {
+@@ -846,9 +871,12 @@ priv fn pixel_scale_dirty<Msg>(w: ui.Scene<Msg>) -> bool {
  
  @budget(max_heap_allocs: 0)
  priv fn moving<Msg>(w: ui.Scene<Msg>) -> bool {
--    springing(w) || w.motion.busy(w.shown_ns) || w.eph.scroll_busy(w.shown_ns) || w.eph.scroll_clock != w.last_commit_scroll_clock || w.slab.v.decl.drifting()
-+    springing(w) || w.motion.busy(w.shown_ns) || w.eph.scroll_busy(w.shown_ns) || w.eph.scroll_clock != w.last_commit_scroll_clock || drift_is_due(w)
+-    springing(w) || w.motion.busy(w.shown_ns) || w.eph.scroll_busy(w.shown_ns) || w.eph.scroll_clock != w.last_commit_scroll_clock || pixel_scale_dirty(w) || w.slab.v.decl.drifting()
++    springing(w) || w.motion.busy(w.shown_ns) || w.eph.scroll_busy(w.shown_ns) || w.eph.scroll_clock != w.last_commit_scroll_clock || pixel_scale_dirty(w) || drift_is_due(w)
  }
  
 +@budget(max_heap_allocs: 0)

@@ -302,7 +302,7 @@ fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, thread: str) {
             v.row("bar", ui.Box { style: v.style(ui.Style { bg: .Some(p.hover.on(on)), radius: 4.0, clip_children: true }), w: .Fixed { pt: BAR }, h: .Fill }) { mut v =>
                 for (c, w) in segments(r, BAR) {
                     // A new reading slides each part to its width.
-                    let at = v.spring("w-${category(c)}", w, ui.motion.GLIDE)
+                    let at = v.spring("w-${category(c)}", w, motion.GLIDE)
                     v.rect("s-${category(c)}", ui.Box { style: v.style(ui.Style { bg: .Some(hue(c)) }), w: .Fixed { pt: at }, h: .Fill })
                 }
             }

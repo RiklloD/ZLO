@@ -1,27 +1,25 @@
-ui: colour emoji on Linux
+ui: the emoji of a font drawn in layers, on Linux
 
-An emoji drew nothing, or one in a single colour. It is now what the system's emoji font shows: the letters that make
-one (flags, keycaps, skins, people joined to a trade) are shaped together by HarfBuzz in that font, and Cairo, which
-knows every kind of colour font and is on every desktop, paints the glyph once. The atlas keeps it as four planes side
-by side (red, green, blue, coverage), so it is drawn with the other glyphs, in their order, under the same clips and
-fades, and the shader reads the planes where the ink's red is below zero. What measures text asks the same function.
+Blood draws colour emoji since 0.0.29, from fonts that hold pictures. Fedora's (Noto-COLRv1.ttf) describes each emoji in
+layers of shapes and gradients instead, which FreeType leaves to somebody else: every emoji was an empty space there.
+Cairo knows such fonts and is on every desktop, so it paints the glyph once, into the same atlas.
 
-Cost: Cairo and the font are opened when the first emoji is met; a 20 pixel emoji takes 80 by 20 texels of the atlas.
-Limit: an emoji has no shadow, and inside words that run right to left a joined one falls apart.
+A sign below U+1F000 that is a letter unless U+FE0F follows (a heart, a telephone, a warning sign) stays one, in the ink
+of its text: Blood took the emoji for each that the text's own font has not.
+
+Cost: Cairo is opened when the first such emoji is met.
 Test: `linux/emoji_linux_test.c`.
 
 diff --git a/pkg/ui/linux/emoji_linux.h b/pkg/ui/linux/emoji_linux.h
 new file mode 100644
-index 00000000..05ecfa2f
+index 00000000..ecc90da9
 --- /dev/null
 +++ b/pkg/ui/linux/emoji_linux.h
-@@ -0,0 +1,223 @@
-+// Colour emoji for text_linux.c, which includes this: which letters are one, their glyphs from the system's emoji
-+// font through HarfBuzz, and a picture of each painted by Cairo, which knows every kind of colour font (outlines
-+// with gradients, bitmaps). Cairo is on every desktop; it is loaded when the first emoji is met, and without it an
-+// emoji is drawn as before, by a font that has it in one colour.
+@@ -0,0 +1,90 @@
++// Emoji drawn as outlines with gradients (COLRv1, what Fedora and others ship) for text_linux.c, which includes this.
++// FreeType paints bitmaps and flat layers alone, so these would leave a gap. Cairo knows every kind, and is on every
++// desktop; it is loaded when the first such emoji is met, and without it the gap stays.
 +#include <dlfcn.h>
-+#include <hb-ot.h>
 +
 +typedef struct { double x_bearing, y_bearing, width, height, x_advance, y_advance; } CairoExtents;
 +typedef struct { unsigned long index; double x, y; } CairoGlyph;
@@ -29,8 +27,6 @@ index 00000000..05ecfa2f
 +static struct {
 +    pthread_mutex_t mu;
 +    bool            tried, ready;
-+    hb_font_t      *hb;
-+    hb_buffer_t    *buf;
 +    FT_Library      ft;
 +    FT_Face         face;
 +    void           *cairo_face;
@@ -48,7 +44,8 @@ index 00000000..05ecfa2f
 +    void  (*drop)(void *);
 +} g_emoji = { .mu = PTHREAD_MUTEX_INITIALIZER };
 +
-+static bool emoji_ready_locked(void) {
++// Cairo sizes the face it is given, so it has one of its own.
++static bool emoji_ready_locked(const char *path, int index) {
 +    if (g_emoji.tried) return g_emoji.ready;
 +    g_emoji.tried = true;
 +    void *so = dlopen("libcairo.so.2", RTLD_NOW | RTLD_LOCAL);
@@ -67,142 +64,18 @@ index 00000000..05ecfa2f
 +        *want[i].to = dlsym(so, want[i].name);
 +        if (!*want[i].to) return false;
 +    }
-+    char path[PATH_CAP] = "";
-+    int index = 0;
-+#ifdef FC_COLOR
-+    FcPattern *pat = FcPatternCreate(), *m = NULL;
-+    FcCharSet *has = FcCharSetCreate();
-+    if (pat && has && FcCharSetAddChar(has, 0x1F600u)) {
-+        FcPatternAddString(pat, FC_FAMILY, (const FcChar8 *)"emoji");
-+        FcPatternAddCharSet(pat, FC_CHARSET, has);
-+        FcPatternAddBool(pat, FC_COLOR, FcTrue);
-+        FcConfigSubstitute(NULL, pat, FcMatchPattern);
-+        FcDefaultSubstitute(pat);
-+        FcResult res = FcResultNoMatch;
-+        FcBool colour = FcFalse;
-+        FcChar8 *file = NULL;
-+        m = FcFontMatch(NULL, pat, &res);
-+        if (m && FcPatternGetBool(m, FC_COLOR, 0, &colour) == FcResultMatch && colour
-+            && FcPatternGetString(m, FC_FILE, 0, &file) == FcResultMatch && file && strlen((const char *)file) < sizeof(path)) {
-+            snprintf(path, sizeof(path), "%s", (const char *)file);
-+            if (FcPatternGetInteger(m, FC_INDEX, 0, &index) != FcResultMatch) index = 0;
-+        }
-+    }
-+    if (m) FcPatternDestroy(m);
-+    if (has) FcCharSetDestroy(has);
-+    if (pat) FcPatternDestroy(pat);
-+#endif
-+    if (!path[0] || FT_Init_FreeType(&g_emoji.ft) != 0 || FT_New_Face(g_emoji.ft, path, index, &g_emoji.face) != 0) return false;
-+    hb_blob_t *blob = hb_blob_create_from_file_or_fail(path);
-+    if (!blob) return false;
-+    hb_face_t *hf = hb_face_create(blob, (unsigned)index & 0xFFFFu);
-+    hb_blob_destroy(blob);
-+    g_emoji.hb = hb_font_create(hf);
-+    hb_face_destroy(hf);
-+    g_emoji.buf = hb_buffer_create();
++    if (FT_Init_FreeType(&g_emoji.ft) != 0 || FT_New_Face(g_emoji.ft, path, index, &g_emoji.face) != 0) return false;
 +    g_emoji.cairo_face = face_for(g_emoji.face, FT_LOAD_COLOR);
-+    g_emoji.ready = g_emoji.hb && hb_buffer_allocation_successful(g_emoji.buf) && g_emoji.cairo_face;
++    g_emoji.ready = g_emoji.cairo_face != NULL;
 +    return g_emoji.ready;
 +}
 +
-+// Letters that are emoji by themselves (Unicode's Emoji_Presentation, version 17), first and last of each stretch.
-+static const uint32_t EMOJI[][2] = {
-+    { 0x231A, 0x231B }, { 0x23E9, 0x23EC }, { 0x23F0, 0x23F0 }, { 0x23F3, 0x23F3 }, { 0x25FD, 0x25FE }, { 0x2614, 0x2615 },
-+    { 0x2648, 0x2653 }, { 0x267F, 0x267F }, { 0x2693, 0x2693 }, { 0x26A1, 0x26A1 }, { 0x26AA, 0x26AB }, { 0x26BD, 0x26BE },
-+    { 0x26C4, 0x26C5 }, { 0x26CE, 0x26CE }, { 0x26D4, 0x26D4 }, { 0x26EA, 0x26EA }, { 0x26F2, 0x26F3 }, { 0x26F5, 0x26F5 },
-+    { 0x26FA, 0x26FA }, { 0x26FD, 0x26FD }, { 0x2705, 0x2705 }, { 0x270A, 0x270B }, { 0x2728, 0x2728 }, { 0x274C, 0x274C },
-+    { 0x274E, 0x274E }, { 0x2753, 0x2755 }, { 0x2757, 0x2757 }, { 0x2795, 0x2797 }, { 0x27B0, 0x27B0 }, { 0x27BF, 0x27BF },
-+    { 0x2B1B, 0x2B1C }, { 0x2B50, 0x2B50 }, { 0x2B55, 0x2B55 }, { 0x1F004, 0x1F004 }, { 0x1F0CF, 0x1F0CF }, { 0x1F18E, 0x1F18E },
-+    { 0x1F191, 0x1F19A }, { 0x1F1E6, 0x1F1FF }, { 0x1F201, 0x1F201 }, { 0x1F21A, 0x1F21A }, { 0x1F22F, 0x1F22F },
-+    { 0x1F232, 0x1F236 }, { 0x1F238, 0x1F23A }, { 0x1F250, 0x1F251 }, { 0x1F300, 0x1F64F }, { 0x1F680, 0x1F6FF },
-+    { 0x1F7E0, 0x1F7EB }, { 0x1F7F0, 0x1F7F0 }, { 0x1F900, 0x1F9FF }, { 0x1FA70, 0x1FAFF },
-+};
-+
-+static bool is_emoji(uint32_t c) {
-+    if (c < 0x231Au) return false;
-+    for (size_t i = 0; i < sizeof(EMOJI) / sizeof(EMOJI[0]); i++) if (c >= EMOJI[i][0] && c <= EMOJI[i][1]) return true;
-+    return false;
-+}
-+
-+static uint32_t utf8_len(uint8_t lead) { return lead < 0x80u ? 1u : lead < 0xE0u ? 2u : lead < 0xF0u ? 3u : 4u; }
-+
-+// How many bytes the emoji that begins at 'at' takes: a flag, a keycap, a person with a skin and a trade are one.
-+// 0 where a letter begins, one that is only sometimes an emoji and was not asked to be one here among them.
-+static uint32_t emoji_span(const uint8_t *s, uint32_t len, uint32_t at) {
-+    if (at >= len) return 0u;
-+    uint8_t b = s[at];
-+    if (b < 0x80u) {
-+        bool key = (b >= '0' && b <= '9') || b == '#' || b == '*';
-+        return key && at + 7u <= len && memcmp(s + at + 1u, "\xEF\xB8\x8F\xE2\x83\xA3", 6u) == 0 ? 7u : 0u;
-+    }
-+    if (b < 0xE2u && b != 0xC2u) return 0u;
-+    uint32_t i = at;
-+    for (uint32_t part = 0; part < 12u; part++) {
-+        uint32_t c = ui_utf8_scalar_at(s, len, i), n = i + utf8_len(s[i]);
-+        if (n > len) break;
-+        bool asked = n + 3u <= len && memcmp(s + n, "\xEF\xB8\x8F", 3u) == 0;                 // U+FE0F: in colour
-+        if (n + 3u <= len && memcmp(s + n, "\xEF\xB8\x8E", 3u) == 0) break;                   // U+FE0E: as a letter
-+        if (!asked && !is_emoji(c)) break;
-+        i = asked ? n + 3u : n;
-+        if (c >= 0x1F1E6u && c <= 0x1F1FFu) {
-+            uint32_t d = i < len ? ui_utf8_scalar_at(s, len, i) : 0u;
-+            return d >= 0x1F1E6u && d <= 0x1F1FFu ? i + 4u - at : i - at;
-+        }
-+        uint32_t d = i < len ? ui_utf8_scalar_at(s, len, i) : 0u;
-+        if (d >= 0x1F3FBu && d <= 0x1F3FFu) i += 4u;                                          // a skin
-+        while (i + 4u <= len && (d = ui_utf8_scalar_at(s, len, i)) >= 0xE0020u && d <= 0xE007Fu) i += 4u; // a region's flag
-+        if (i + 3u > len || memcmp(s + i, "\xE2\x80\x8D", 3u) != 0 || i + 3u >= len) return i - at;
-+        // Joined to what follows, when that is one too.
-+        uint32_t next = i + 3u, e = ui_utf8_scalar_at(s, len, next), m = next + utf8_len(s[next]);
-+        if (!is_emoji(e) && !(m + 3u <= len && memcmp(s + m, "\xEF\xB8\x8F", 3u) == 0)) return i - at;
-+        i = next;
-+    }
-+    return i - at;
-+}
-+
-+#define EMOJI_GLYPHS 8u
-+
-+// The glyphs of an emoji of 'n' bytes at 'px' pixels, one as a rule, and how wide each is. 0 when there is no font.
-+static uint32_t emoji_shape(const uint8_t *s, uint32_t n, float px, uint32_t gid[EMOJI_GLYPHS], float adv[EMOJI_GLYPHS]) {
-+    uint32_t k = 0u;
-+    pthread_mutex_lock(&g_emoji.mu);
-+    if (emoji_ready_locked()) {
-+        int sc = (int)lroundf(px * 64.0f);
-+        hb_font_set_scale(g_emoji.hb, sc, sc);
-+        hb_buffer_clear_contents(g_emoji.buf);
-+        hb_buffer_add_utf8(g_emoji.buf, (const char *)s, (int)n, 0, (int)n);
-+        hb_buffer_guess_segment_properties(g_emoji.buf);
-+        hb_shape(g_emoji.hb, g_emoji.buf, NULL, 0);
-+        unsigned int count = 0;
-+        const hb_glyph_info_t *info = hb_buffer_get_glyph_infos(g_emoji.buf, &count);
-+        const hb_glyph_position_t *pos = hb_buffer_get_glyph_positions(g_emoji.buf, &count);
-+        for (unsigned int i = 0; i < count && k < EMOJI_GLYPHS; i++) {
-+            // A mark that asks for colour and has no picture of its own.
-+            if (pos[i].x_advance <= 0) continue;
-+            if (info[i].codepoint == 0u) { k = 0u; break; }
-+            gid[k] = info[i].codepoint;
-+            adv[k++] = (float)pos[i].x_advance / 64.0f;
-+        }
-+    }
-+    pthread_mutex_unlock(&g_emoji.mu);
-+    return k;
-+}
-+
-+uint32_t ui_emoji_at(const uint8_t *s, uint32_t len, uint32_t at, float px, float *width) {
-+    uint32_t span = emoji_span(s, len, at), gid[EMOJI_GLYPHS];
-+    float adv[EMOJI_GLYPHS], w = 0.0f;
-+    uint32_t k = span ? emoji_shape(s + at, span, px, gid, adv) : 0u;
-+    for (uint32_t i = 0; i < k; i++) w += adv[i];
-+    if (width) *width = w;
-+    return k ? span : 0u;
-+}
-+
-+// Paints glyph 'gid' at 'px' pixels into 'to', whose planes lie side by side in rows of 'row' bytes: red, green and
-+// blue, encoded and multiplied by the coverage, and the coverage. With no 'to' it only says how large it is.
-+static bool emoji_paint(uint32_t gid, float px, uint32_t *w, uint32_t *h, int32_t *bx, int32_t *by, uint8_t *to, size_t row) {
++// Paints glyph 'gid' at 'px' pixels into 'to', rows of 'row' bytes: blue, green and red, encoded and multiplied by the
++// coverage, and the coverage. With no 'to' it only says how large it is and where it lies.
++static bool emoji_paint(const FaceFile *ff, uint32_t gid, float px, uint32_t *w, uint32_t *h, int32_t *bx, int32_t *by, uint8_t *to, size_t row) {
 +    bool ok = false;
 +    pthread_mutex_lock(&g_emoji.mu);
-+    if (g_emoji.ready) {
++    if (emoji_ready_locked(ff->path, ff->index)) {
 +        CairoGlyph g = { gid, 0.0, 0.0 };
 +        void *surf = g_emoji.surface(0, to ? (int)*w : 1, to ? (int)*h : 1), *cr = g_emoji.begin(surf); // 0: ARGB32
 +        g_emoji.set_face(cr, g_emoji.cairo_face);
@@ -224,14 +97,8 @@ index 00000000..05ecfa2f
 +            const uint8_t *from = g_emoji.data(surf);
 +            int stride = g_emoji.stride(surf);
 +            ok = g_emoji.status(cr) == 0 && from != NULL;
-+            for (uint32_t y = 0; ok && y < *h; y++) {
-+                for (uint32_t x = 0; x < *w; x++) {
-+                    uint32_t c;
-+                    memcpy(&c, from + (size_t)y * (size_t)stride + 4u * x, 4u);
-+                    uint8_t *p = to + (size_t)y * row + x;
-+                    p[0] = (uint8_t)(c >> 16); p[*w] = (uint8_t)(c >> 8); p[2u * *w] = (uint8_t)c; p[3u * *w] = (uint8_t)(c >> 24);
-+                }
-+            }
++            // ARGB32 is a number, the atlas bytes: the same on every machine this runs on (little endian).
++            for (uint32_t y = 0; ok && y < *h; y++) memcpy(to + (size_t)y * row, from + (size_t)y * (size_t)stride, (size_t)*w * 4u);
 +        }
 +        g_emoji.end(cr);
 +        g_emoji.drop(surf);
@@ -241,372 +108,128 @@ index 00000000..05ecfa2f
 +}
 diff --git a/pkg/ui/linux/emoji_linux_test.c b/pkg/ui/linux/emoji_linux_test.c
 new file mode 100644
-index 00000000..89f2d12d
+index 00000000..404e713a
 --- /dev/null
 +++ b/pkg/ui/linux/emoji_linux_test.c
-@@ -0,0 +1,49 @@
-+// What counts as one emoji, and that it is drawn in its colours (emoji_linux.h), without a display.
+@@ -0,0 +1,35 @@
++// An emoji is one glyph in its own colours, also from a font of outlines (emoji_linux.h), without a display.
 +#include "text_linux.c"
 +#include <assert.h>
 +
-+static uint32_t span(const char *s) { return emoji_span((const uint8_t *)s, (uint32_t)strlen(s), 0u); }
-+
 +int main(void) {
-+    assert(span("a") == 0u && span("7") == 0u && span("\xC3\xA9") == 0u && span("\xE2\x80\x99s") == 0u);
-+    assert(span("\xE2\x9C\x85 done") == 3u);                                    // a tick
-+    assert(span("\xE2\x9A\xA0 x") == 0u && span("\xE2\x9A\xA0\xEF\xB8\x8F x") == 6u); // a warning, in colour when asked
-+    assert(span("\xF0\x9F\x98\x80\xEF\xB8\x8E") == 0u);                          // a face, asked for as a letter
-+    assert(span("7\xEF\xB8\x8F\xE2\x83\xA3") == 7u);                             // a key
-+    assert(span("\xF0\x9F\x87\xA8\xF0\x9F\x87\xAD\xF0\x9F\x87\xA8") == 8u);        // one flag of two and a half
-+    assert(span("\xF0\x9F\x91\x8D\xF0\x9F\x8F\xBD!") == 8u);                      // a thumb with a skin
-+    assert(span("\xF0\x9F\x91\xA9\xE2\x80\x8D\xF0\x9F\x9A\x80 x") == 11u);         // an astronaut
-+    assert(span("\xF0\x9F\x91\xA9\xE2\x80\x8Dx") == 4u && span("\xF0\x9F\x91\xA9\xE2\x80\x8D") == 4u);
-+    assert(span("\xF0\x9F\x98") == 0u || span("\xF0\x9F\x98") <= 3u);             // cut off
-+
 +    static UiText *t;
 +    t = ui_text_create(1.0f);
 +    assert(t);
-+    SizedFont *f = get_font(t, 0u, 16u * 16u), *fb = get_font(t, FALLBACK_SLOT, 16u * 16u);
-+    float wide = 0.0f, one = 0.0f;
-+    if (ui_emoji_at((const uint8_t *)"\xF0\x9F\x9A\x80", 4u, 0u, 16.0f, &one) == 0u) { puts("ok (no emoji font)"); return 0; }
++    SizedFont *f = get_font(t, 0u, 32u * 64u), *fb = get_font(t, FALLBACK_SLOT, 32u * 64u);
++    if (!t->emoji.set) { puts("ok (no emoji font)"); return 0; }
++    // An astronaut between two letters: a person joined to a trade is one picture.
 +    const char *said = "a\xF0\x9F\x91\xA9\xE2\x80\x8D\xF0\x9F\x9A\x80" "b";
 +    const Shaped *shaped = NULL;
-+    uint32_t n = shape(t, f, fb, (const uint8_t *)said, (uint32_t)strlen(said), &wide, &shaped);
-+    uint32_t drawn = 0u;
-+    float sum = 0.0f;
-+    for (uint32_t i = 0; i < n; i++) { drawn += shaped[i].slot == EMOJI_SLOT; sum += shaped[i].adv; }
-+    assert(drawn == 1u && shaped[0].slot == 0u && shaped[n - 1u].slot == 0u && fabsf(sum - wide) < 0.01f);
-+    assert(one > 14.0f && one < 28.0f);
++    float wide = 0.0f, sum = 0.0f;
++    uint32_t n = shape(t, f, fb, (const uint8_t *)said, (uint32_t)strlen(said), &wide, &shaped), drawn = 0u;
++    for (uint32_t i = 0; i < n; i++) { drawn += shaped[i].emoji; sum += shaped[i].adv; }
++    assert(drawn == 1u && !shaped[0].emoji && !shaped[n - 1u].emoji && fabsf(sum - wide) < 0.01f);
 +    // A tick is green, whatever the ink.
-+    uint32_t gid[EMOJI_GLYPHS];
-+    float adv[EMOJI_GLYPHS];
-+    assert(emoji_shape((const uint8_t *)"\xE2\x9C\x85", 3u, 32.0f, gid, adv) == 1u);
-+    const GlyphEntry *e = raster_emoji(t, gid[0], 32.0f);
-+    assert(e && e->w > 24u && e->h > 24u);
++    n = shape(t, f, fb, (const uint8_t *)"\xE2\x9C\x85", 3u, &wide, &shaped);
++    assert(n == 1u && shaped[0].emoji);
++    uint32_t gid = shaped[0].gid;
++    SizedFont *ef = get_emoji_font(t, f, fb);
++    const GlyphEntry *e = raster(t, ef, gid, 0u, 0u);
++    assert(e && e->color && e->w > 24u && e->h > 24u);
 +    uint64_t r = 0u, g = 0u, a = 0u;
 +    for (uint32_t y = 0; y < e->h; y++) for (uint32_t x = 0; x < e->w; x++) {
-+        const uint8_t *p = t->atlas + (size_t)(e->y + y) * UI_ATLAS_DIM + e->x + x;
-+        r += p[0]; g += p[e->w]; a += p[3u * e->w];
++        const uint8_t *p = t->color_atlas + ((size_t)(e->y + y) * UI_COLOR_ATLAS_DIM + e->x + x) * 4u;
++        g += p[1]; r += p[2]; a += p[3];
 +    }
 +    assert(a > 32u * 32u * 100u && g > r + r / 5u);
-+    assert(raster_emoji(t, gid[0], 32.0f) == e);
++    assert(raster(t, ef, gid, 0u, 0u) == e);
 +    ui_text_destroy(t);
 +    puts("ok");
 +    return 0;
 +}
-diff --git a/pkg/ui/linux/shaders.wgsl.inc b/pkg/ui/linux/shaders.wgsl.inc
-index ab8e7380..77ad9251 100644
---- a/pkg/ui/linux/shaders.wgsl.inc
-+++ b/pkg/ui/linux/shaders.wgsl.inc
-@@ -536,6 +536,27 @@ fn scaled_coverage(in: GlyphVOut) -> f32 {
-     return mix(mix(c[0], c[1], f.x), mix(c[2], c[3], f.x), f.y);
+diff --git a/pkg/ui/linux/hb_linux.h b/pkg/ui/linux/hb_linux.h
+index 77c9877a..146f6f2f 100644
+--- a/pkg/ui/linux/hb_linux.h
++++ b/pkg/ui/linux/hb_linux.h
+@@ -65,6 +65,21 @@ static inline bool ui_is_emoji_bmp(uint32_t cp) {
+            cp == 0x3030u || cp == 0x303Du || cp == 0x3297u || cp == 0x3299u;
  }
  
-+// An emoji: four planes side by side in the atlas, red, green and blue as they are encoded and multiplied by
-+// the coverage, and the coverage. Read between the texels, which at rest are the pixels.
-+fn emoji_colour(in: GlyphVOut) -> vec4<f32> {
-+    let scaled = in.frac.x < 0.0;
-+    let at = in.cell - max(in.frac, vec2<f32>(0.0)) - vec2<f32>(0.5);
-+    let base = floor(at + vec2<f32>(0.001));
-+    let f = clamp(at - base, vec2<f32>(0.0), vec2<f32>(1.0));
-+    let corner = in.uv * vec2<f32>(textureDimensions(atlas));
-+    let org = round(select(corner - in.cell, corner, scaled));
-+    var sum = vec4<f32>(0.0);
-+    for (var i = 0; i < 4; i++) {
-+        let t = base + vec2<f32>(f32(i & 1), f32(i >> 1));
-+        let much = mix(1.0 - f.x, f.x, f32(i & 1)) * mix(1.0 - f.y, f.y, f32(i >> 1));
-+        if (much <= 0.0 || any(t < vec2<f32>(0.0)) || any(t >= in.size)) { continue; }
-+        for (var k = 0; k < 4; k++) { sum[k] += much * textureLoad(atlas, vec2<i32>(org + t + vec2<f32>(f32(k) * in.size.x, 0.0)), 0).r; }
-+    }
-+    let a = max(sum.a, 1e-4);
-+    let c = clamp(sum.rgb / a, vec3<f32>(0.0), vec3<f32>(1.0));
-+    return vec4<f32>(vec3<f32>(txb_srgb_decode(c.r), txb_srgb_decode(c.g), txb_srgb_decode(c.b)) * sum.a, sum.a);
++// The signs below U+1F000 that are pictures by themselves (Emoji_Presentation). The others, such as a heart or a
++// warning sign, are letters in the text's own ink until U+FE0F asks for the picture.
++static inline bool ui_is_emoji_by_itself(uint32_t cp) {
++    static const uint16_t r[][2] = {
++        { 0x231A, 0x231B }, { 0x23E9, 0x23EC }, { 0x23F0, 0x23F0 }, { 0x23F3, 0x23F3 }, { 0x25FD, 0x25FE }, { 0x2614, 0x2615 },
++        { 0x2648, 0x2653 }, { 0x267F, 0x267F }, { 0x2693, 0x2693 }, { 0x26A1, 0x26A1 }, { 0x26AA, 0x26AB }, { 0x26BD, 0x26BE },
++        { 0x26C4, 0x26C5 }, { 0x26CE, 0x26CE }, { 0x26D4, 0x26D4 }, { 0x26EA, 0x26EA }, { 0x26F2, 0x26F3 }, { 0x26F5, 0x26F5 },
++        { 0x26FA, 0x26FA }, { 0x26FD, 0x26FD }, { 0x2705, 0x2705 }, { 0x270A, 0x270B }, { 0x2728, 0x2728 }, { 0x274C, 0x274C },
++        { 0x274E, 0x274E }, { 0x2753, 0x2755 }, { 0x2757, 0x2757 }, { 0x2795, 0x2797 }, { 0x27B0, 0x27B0 }, { 0x27BF, 0x27BF },
++        { 0x2B1B, 0x2B1C }, { 0x2B50, 0x2B50 }, { 0x2B55, 0x2B55 },
++    };
++    for (size_t i = 0; i < sizeof(r) / sizeof(*r); i++) if (cp >= r[i][0] && cp <= r[i][1]) return true;
++    return false;
 +}
 +
- @fragment
- fn glyph_fs(in: GlyphVOut) -> @location(0) vec4<f32> {
-     var coverage_scale = 1.0;
-@@ -553,6 +574,11 @@ fn glyph_fs(in: GlyphVOut) -> @location(0) vec4<f32> {
-             coverage_scale = coverage_scale * clamp(edge * (64.0 / f32(feather)), 0.0, 1.0);
-         }
-     }
-+    if (in.color.r < 0.0) {
-+        let whole = emoji_colour(in) * in.color.a * coverage_scale;
-+        if (whole.a <= 0.002) { discard; }
-+        return whole;
-+    }
-     var cov = 0.0;
-     if (in.frac.x < 0.0) {
-         cov = scaled_coverage(in);
+ // Upper bound on one emoji candidate span: 32 scalars / 128 UTF-8 bytes covers all RGI ZWJ and
+ // subdivision flag tag sequences with headroom while keeping per-span shaping bounded.
+ #define UI_EMOJI_SPAN_MAX_SCALARS 32u
+@@ -102,7 +117,7 @@ static inline uint32_t ui_emoji_span_end(
+     bool is_ri = cp >= 0x1F1E6u && cp <= 0x1F1FFu;
+     bool is_smp_emoji = (cp >= 0x1F300u && cp <= 0x1FAFFu) || is_ri;
+     bool want = has_vs16 || has_keycap || is_smp_emoji ||
+-                (primary_missing && ui_is_emoji_base(cp));
++                (primary_missing && (cp >= 0x1F000u || ui_is_emoji_by_itself(cp)));
+     if (!want) return 0u;
+     bool prev_ri = is_ri;
+     uint32_t scalars = 1u;
 diff --git a/pkg/ui/linux/text_linux.c b/pkg/ui/linux/text_linux.c
-index 489b7586..4127f29c 100644
+index 8b14832e..1f927bb6 100644
 --- a/pkg/ui/linux/text_linux.c
 +++ b/pkg/ui/linux/text_linux.c
-@@ -48,6 +48,11 @@ _Static_assert(SHAPE_CACHE_MAX_GLYPHS <= SHAPE_INIT_CAP, "SHAPE_CACHE_MAX_GLYPHS
- // And after it those for letters that neither has: one for each script or so that is met.
- #define MORE_FACES   12u
- #define LOST_CAP     256u
-+// A glyph of the emoji font, and a letter that an emoji before it has taken up.
-+#define EMOJI_SLOT   (FALLBACK_SLOT + MORE_FACES + 1u)
-+#define TAKEN_SLOT   (EMOJI_SLOT + 1u)
-+// Emoji are painted no larger than this and drawn larger from there.
-+#define EMOJI_MAX_PX 128.0f
- 
- // Where a face slot's glyphs come from: a font file and the face inside it.
- typedef struct {
-@@ -244,6 +249,8 @@ uint32_t ui_text_other_face(uint32_t c, const char **path, int *index) {
-     return i;
+@@ -576,6 +576,38 @@ static void blur_glyph(uint8_t *at, size_t stride, uint32_t w, uint32_t h, float
+     }
  }
  
 +#include "emoji_linux.h"
 +
- static void forget_glyphs(UiText *t) {
-     memset(t->glyphs, 0, sizeof(t->glyphs));
-     memset(t->atlas, 0, (size_t)UI_ATLAS_DIM * UI_ATLAS_DIM);
-@@ -464,20 +471,68 @@ static void blur_glyph(uint8_t *at, size_t stride, uint32_t w, uint32_t h, float
-     }
- }
- 
--// 'soft' is the blur of a shadow's glyph, its standard deviation in quarter pixels; 0 for text.
--static const GlyphEntry *raster(UiText *t, SizedFont *f, uint32_t gid, uint32_t subbin, uint32_t soft) {
--    // blur 8 bits | slot and size 25 | glyph 24 | subpixel bin 2.
--    uint64_t key = ((uint64_t)(soft & 0xFFu) << 52) | ((uint64_t)f->key << 26) | ((uint64_t)(gid & 0xFFFFFFu) << 2) | (uint64_t)(subbin & 3u);
-+// The atlas entry for 'key', made empty when it is new (*fresh); none when the map or the atlas starts over.
-+static GlyphEntry *glyph_slot(UiText *t, uint64_t key, bool *fresh) {
-     uint32_t home = (uint32_t)((key * 0x9E3779B97F4A7C15uLL) >> (64u - GLYPH_BITS));
--    uint32_t ix = GLYPH_CAP;
-+    *fresh = false;
-     for (uint32_t probe = 0; probe < 64u; probe++) {
-         uint32_t i = (home + probe) & (GLYPH_CAP - 1u);
--        if (!t->glyphs[i].used) { ix = i; break; }
-+        if (!t->glyphs[i].used) { *fresh = true; return &t->glyphs[i]; }
-         if (t->glyphs[i].key == key) return &t->glyphs[i];
-     }
--    // 64 occupied probes is a saturated map, not a missing glyph: start over.
--    if (ix == GLYPH_CAP) { t->atlas_full = true; return NULL; }
--    GlyphEntry *e = &t->glyphs[ix];
-+    // 64 occupied probes is a saturated map, not a missing glyph: start over on the next frame.
-+    t->atlas_full = true;
-+    return NULL;
-+}
++// Emoji in outlines are painted no larger than this and drawn larger from there.
++#define EMOJI_MAX_PX 128.0f
 +
-+// Room for 'gw' by 'gh' texels in the atlas; false when it is full, and starts over on the next frame.
-+static bool atlas_room(UiText *t, uint32_t gw, uint32_t gh, uint32_t *ax, uint32_t *ay) {
-+    uint32_t x = t->shelf_x, y = t->shelf_y, sh = t->shelf_h;
-+    if (x + gw + 1u >= UI_ATLAS_DIM) {
-+        x = 1u;
-+        y += sh + 1u;
-+        sh = 0u;
-+    }
-+    // Never wipe here: glyphs this frame already placed name these texels.
-+    if (y + gh + 1u >= UI_ATLAS_DIM) { t->atlas_full = true; return false; }
-+    *ax = x;
-+    *ay = y;
-+    t->shelf_x = x + gw + 1u;
-+    t->shelf_y = y;
-+    t->shelf_h = gh > sh ? gh : sh;
-+    if (*ay < t->dirty_y0) t->dirty_y0 = *ay;
-+    if (*ay + gh > t->dirty_y1) t->dirty_y1 = *ay + gh;
-+    return true;
-+}
-+
-+// An emoji in the atlas: four planes side by side, each 'w' wide.
-+static const GlyphEntry *raster_emoji(UiText *t, uint32_t gid, float px) {
-+    uint64_t key = ((uint64_t)EMOJI_SLOT << 42) | ((uint64_t)(uint32_t)lroundf(px * 4.0f) << 26) | ((uint64_t)(gid & 0xFFFFFFu) << 2);
-+    bool fresh = false;
-+    GlyphEntry *e = glyph_slot(t, key, &fresh);
-+    if (!e || !fresh) return e;
-+    uint32_t w = 0u, h = 0u, ax = 0u, ay = 0u;
++// An emoji in outlines, into 'e', which 'key' names. NULL when the atlas is full, which starts over on the next frame.
++static const GlyphEntry *raster_emoji(UiText *t, GlyphEntry *e, uint64_t key, uint32_t gid, float px) {
++    uint32_t shrink = 0u, w = 0u, h = 0u;
++    while (px > EMOJI_MAX_PX && shrink < 6u) { px *= 0.5f; shrink++; }
 +    int32_t bx = 0, by = 0;
-+    if (!emoji_paint(gid, px, &w, &h, &bx, &by, NULL, 0u) || 4u * w > GLYPH_MAX_PX || h > GLYPH_MAX_PX) {
++    if (!t->color_atlas) t->color_atlas = calloc((size_t)UI_COLOR_ATLAS_DIM * UI_COLOR_ATLAS_DIM, 4u);
++    if (!t->color_atlas || !emoji_paint(&t->emoji, gid, px, &w, &h, &bx, &by, NULL, 0u) || w > COLOR_GLYPH_MAX_PX || h > COLOR_GLYPH_MAX_PX) {
 +        *e = (GlyphEntry){ .key = key, .used = true };
 +        return e;
 +    }
-+    if (!atlas_room(t, 4u * w, h, &ax, &ay)) return NULL;
-+    bool ok = emoji_paint(gid, px, &w, &h, &bx, &by, t->atlas + (size_t)ay * UI_ATLAS_DIM + ax, UI_ATLAS_DIM);
++    uint32_t ax = t->color_shelf_x, ay = t->color_shelf_y, sh = t->color_shelf_h;
++    if (ax + w + 1u >= UI_COLOR_ATLAS_DIM) { ax = 1u; ay += sh + 1u; sh = 0u; }
++    if (ay + h + 1u >= UI_COLOR_ATLAS_DIM) { t->atlas_full = true; return NULL; }
++    bool ok = emoji_paint(&t->emoji, gid, px, &w, &h, &bx, &by, t->color_atlas + ((size_t)ay * UI_COLOR_ATLAS_DIM + ax) * 4u, (size_t)UI_COLOR_ATLAS_DIM * 4u);
++    t->color_shelf_x = ax + w + 1u;
++    t->color_shelf_y = ay;
++    t->color_shelf_h = h > sh ? h : sh;
++    if (ay < t->color_dirty_y0) t->color_dirty_y0 = ay;
++    if (ay + h > t->color_dirty_y1) t->color_dirty_y1 = ay + h;
 +    *e = (GlyphEntry){
 +        .key = key, .x = (uint16_t)ax, .y = (uint16_t)ay, .w = ok ? (uint16_t)w : 0u, .h = (uint16_t)h,
-+        .bx = (int16_t)bx, .by = (int16_t)by, .used = true,
++        .bx = (int16_t)(bx * (1 << shrink)), .by = (int16_t)(by * (1 << shrink)),
++        .color = true, .shrink = (uint8_t)shrink, .used = true,
 +    };
 +    return e;
 +}
 +
-+// 'soft' is the blur of a shadow's glyph, its standard deviation in quarter pixels; 0 for text.
-+static const GlyphEntry *raster(UiText *t, SizedFont *f, uint32_t gid, uint32_t subbin, uint32_t soft) {
-+    // blur 8 bits | slot and size 25 | glyph 24 | subpixel bin 2.
-+    uint64_t key = ((uint64_t)(soft & 0xFFu) << 52) | ((uint64_t)f->key << 26) | ((uint64_t)(gid & 0xFFFFFFu) << 2) | (uint64_t)(subbin & 3u);
-+    bool fresh = false;
-+    GlyphEntry *e = glyph_slot(t, key, &fresh);
-+    if (!e || !fresh) return e;
+ // 'soft' is the blur of a shadow's glyph, its standard deviation in quarter pixels; 0 for text.
+ static const GlyphEntry *raster(UiText *t, SizedFont *f, uint32_t gid, uint32_t subbin, uint32_t soft) {
+     // blur 8 bits | slot and size 25 | glyph 24 | subpixel bin 2.
+@@ -590,6 +622,7 @@ static const GlyphEntry *raster(UiText *t, SizedFont *f, uint32_t gid, uint32_t
+     // 64 occupied probes is a saturated map, not a missing glyph: start over.
+     if (ix == GLYPH_CAP) { t->atlas_full = true; return NULL; }
+     GlyphEntry *e = &t->glyphs[ix];
++    if (f->is_color && FT_IS_SCALABLE(f->ft) && !FT_HAS_FIXED_SIZES(f->ft)) return raster_emoji(t, e, key, gid, (float)(f->key & 0xFFFFu) / 4.0f);
  
      FT_Vector delta = { (FT_Pos)(subbin * 16u), 0 };
-     FT_Set_Transform(f->ft, NULL, &delta);
-@@ -505,17 +560,8 @@ static const GlyphEntry *raster(UiText *t, SizedFont *f, uint32_t gid, uint32_t
-         *e = (GlyphEntry){ .key = key, .used = true };
-         return e;
-     }
--    uint32_t ax = t->shelf_x, ay = t->shelf_y, sh = t->shelf_h;
--    if (ax + gw + 1u >= UI_ATLAS_DIM) {
--        ax = 1u;
--        ay += sh + 1u;
--        sh = 0u;
--    }
--    if (ay + gh + 1u >= UI_ATLAS_DIM) {
--        // Never wipe here: glyphs this frame already placed name these texels.
--        t->atlas_full = true;
--        return NULL;
--    }
-+    uint32_t ax = 0u, ay = 0u;
-+    if (!atlas_room(t, gw, gh, &ax, &ay)) return NULL;
-     for (uint32_t r = 0; r < bh; r++) {
-         // A negative pitch is FreeType's bottom-up flow: the buffer holds the last row first, so
-         // top row r sits (bh - 1 - r) rows of |pitch| bytes past the buffer, never before it.
-@@ -526,11 +572,6 @@ static const GlyphEntry *raster(UiText *t, SizedFont *f, uint32_t gid, uint32_t
-         for (uint32_t c = 0; c < bw; c++) to[c >> shrink] = (uint8_t)(to[c >> shrink] + (bm->buffer[row + c] >> (2u * shrink)));
-     }
-     if (soft) blur_glyph(t->atlas + (size_t)ay * UI_ATLAS_DIM + ax, UI_ATLAS_DIM, gw, gh, sigma);
--    t->shelf_x = ax + gw + 1u;
--    t->shelf_y = ay;
--    t->shelf_h = gh > sh ? gh : sh;
--    if (ay < t->dirty_y0) t->dirty_y0 = ay;
--    if (ay + gh > t->dirty_y1) t->dirty_y1 = ay + gh;
-     *e = (GlyphEntry){
-         .key = key,
-         .x = (uint16_t)ax, .y = (uint16_t)ay, .w = (uint16_t)gw, .h = (uint16_t)gh,
-@@ -619,7 +660,27 @@ static uint32_t shape(UiText *t, SizedFont *f, SizedFont *fb, const uint8_t *s,
-     const hb_glyph_position_t *pos = hb_buffer_get_glyph_positions(t->buf, &count);
-     uint32_t n = ensure_shaped(t, (uint32_t)count);
-     float w = 0.0f;
-+    uint32_t taken_from = 0u, taken_to = 0u, more = 0u, parts = 0u, eg[EMOJI_GLYPHS];
-+    float ea[EMOJI_GLYPHS];
-     for (uint32_t i = 0; i < n; i++) {
-+        uint32_t cluster = info[i].cluster;
-+        // What an emoji is written with beyond its first letter: the rest of its glyphs, if it has any, then nothing.
-+        if (cluster >= taken_from && cluster < taken_to) {
-+            bool part = more < parts;
-+            t->shaped[i] = (Shaped){ .gid = part ? eg[more] : 0u, .cluster = cluster, .adv = part ? ea[more] : 0.0f, .slot = part ? EMOJI_SLOT : TAKEN_SLOT };
-+            w += t->shaped[i].adv;
-+            more += part ? 1u : 0u;
-+            continue;
-+        }
-+        uint32_t span = emoji_span(s, len, cluster);
-+        if (span && (parts = emoji_shape(s + cluster, span, (float)(f->key & 0xFFFFu) / 4.0f, eg, ea)) != 0u) {
-+            t->shaped[i] = (Shaped){ .gid = eg[0], .cluster = cluster, .adv = ea[0], .slot = EMOJI_SLOT };
-+            w += ea[0];
-+            more = 1u;
-+            taken_from = cluster;
-+            taken_to = cluster + span;
-+            continue;
-+        }
-         Shaped g = {
-             .gid = info[i].codepoint, .cluster = info[i].cluster,
-             .adv = (float)pos[i].x_advance / 64.0f,
-@@ -680,6 +741,18 @@ typedef struct {
-     uint32_t    soft;
- } Emit;
- 
-+// Moves a glyph to where a scaled run draws it: its subtree's scale first (ui_run_scale), then its own.
-+static void place_drawn(const Emit *em, GlyphInst *g) {
-+    if (em->zoom != 1.0f || em->zoom_y != 1.0f) {
-+        g->pos = (blood_f32x2){ g->pos[0] * em->zoom, g->pos[1] * em->zoom_y };
-+    }
-+    if (em->k != 1.0f) {
-+        // The same raster drawn smaller or larger, from where the run rests (glyph_vs stretches it).
-+        float at_x = em->from_x + em->shift_x * em->zoom, at_y = em->from_y + em->shift_y * em->zoom_y;
-+        g->pos = (blood_f32x2){ at_x + em->k * (g->pos[0] - at_x), at_y + em->k * (g->pos[1] - at_y) };
-+    }
-+}
-+
- static void emit_glyph(UiText *t, Emit *em, SizedFont *f, uint32_t gid, float gx, float base_px, float dy) {
-     if (em->n >= em->cap || !isfinite(gx) || !isfinite(base_px) || !isfinite(dy)) return;
-     bool single_bin = (f->key & 0xFFFFu) > GLYPH_SINGLE_BIN_PX * 4u;
-@@ -701,14 +774,7 @@ static void emit_glyph(UiText *t, Emit *em, SizedFont *f, uint32_t gid, float gx
-             g->pos[1] + em->shift_y + em->loose * (base_px - dy - snap_y),
-         };
-     }
--    if (em->zoom != 1.0f || em->zoom_y != 1.0f) {
--        g->pos = (blood_f32x2){ g->pos[0] * em->zoom, g->pos[1] * em->zoom_y };
--    }
--    if (em->k != 1.0f) {
--        // The same raster drawn smaller or larger, from where the run rests (glyph_vs stretches it).
--        float at_x = em->from_x + em->shift_x * em->zoom, at_y = em->from_y + em->shift_y * em->zoom_y;
--        g->pos = (blood_f32x2){ at_x + em->k * (g->pos[0] - at_x), at_y + em->k * (g->pos[1] - at_y) };
--    }
-+    place_drawn(em, g);
-     g->color = em->color;
-     float drawn = em->k * (float)(1u << e->shrink);
-     g->size = (blood_f16x2){ (_Float16)((float)e->w * em->zoom * drawn), (_Float16)((float)e->h * em->zoom_y * drawn) };
-@@ -717,11 +783,36 @@ static void emit_glyph(UiText *t, Emit *em, SizedFont *f, uint32_t gid, float gx
-     g->clip_ix = em->clip_ix;
- }
- 
-+// An emoji of 'px' pixels: its own colours, which a red below zero says (glyph_fs). Its shadow is left out.
-+static void emit_emoji(UiText *t, Emit *em, uint32_t gid, float px, float gx, float base_px) {
-+    if (em->n >= em->cap || em->soft || !isfinite(gx) || !isfinite(base_px)) return;
-+    float kept = fminf(px, EMOJI_MAX_PX), by = px / kept;
-+    const GlyphEntry *e = raster_emoji(t, gid, kept);
-+    if (!e || e->w == 0 || e->h == 0) return;
-+    float inv = 1.0f / (float)UI_ATLAS_DIM, x = roundf(gx), y = roundf(base_px);
-+    GlyphInst *g = &em->out[em->n++];
-+    g->pos = (blood_f32x2){
-+        x + by * (float)e->bx + em->shift_x + em->loose * (gx - x),
-+        y - by * (float)e->by + em->shift_y + em->loose * (base_px - y),
-+    };
-+    place_drawn(em, g);
-+    g->color = (blood_f16x4){ (_Float16)-1.0f, (_Float16)0.0f, (_Float16)0.0f, em->color[3] };
-+    g->size = (blood_f16x2){ (_Float16)((float)e->w * em->zoom * em->k * by), (_Float16)((float)e->h * em->zoom_y * em->k * by) };
-+    g->uv_pos = (blood_f16x2){ (_Float16)((float)e->x * inv), (_Float16)((float)e->y * inv) };
-+    g->uv_size = (blood_f16x2){ (_Float16)((float)e->w * inv), (_Float16)((float)e->h * inv) };
-+    g->clip_ix = em->clip_ix;
-+}
-+
- // Shaped glyphs [i0, i1) from pen x_px on the baseline base_px.
- static void emit_range(UiText *t, Emit *em, SizedFont *f, SizedFont *fb, const Shaped *shaped, uint32_t i0, uint32_t i1, float x_px, float base_px) {
-     float pen = x_px;
-     for (uint32_t i = i0; i < i1; i++) {
-         const Shaped *g = &shaped[i];
-+        if (g->slot >= EMOJI_SLOT) {
-+            if (g->slot == EMOJI_SLOT) emit_emoji(t, em, g->gid, (float)(f->key & 0xFFFFu) / 4.0f, pen, base_px);
-+            pen += g->adv;
-+            continue;
-+        }
-         SizedFont *from = g->slot == 0u ? f : (g->slot == FALLBACK_SLOT ? fb : get_sized(t, g->slot, f->key & 0xFFFFu));
-         if (from) emit_glyph(t, em, from, g->gid, pen + g->dx, base_px, g->dy);
-         pen += g->adv;
-diff --git a/pkg/ui/linux/ui_linux.h b/pkg/ui/linux/ui_linux.h
-index a5996690..18d6ca8f 100644
---- a/pkg/ui/linux/ui_linux.h
-+++ b/pkg/ui/linux/ui_linux.h
-@@ -183,6 +183,9 @@ float          ui_text_measure(UiText *t, float scale, const uint8_t *text, uint
- // out[0..4] = ascent, descent (positive), leading, cap height in points.
- bool           ui_text_font_metrics(UiText *t, float size_pt, uint32_t face, float out[4]);
- uint32_t ui_text_other_face(uint32_t c, const char **path, int *index);
-+// The bytes of the colour emoji that begins at 'at' and its width at 'px' pixels; 0 where a letter begins, or nothing
-+// can draw one (emoji_linux.h).
-+uint32_t ui_emoji_at(const uint8_t *s, uint32_t len, uint32_t at, float px, float *width);
- 
- // The surface the renderer presents to: none (headless, an offscreen target), a Wayland
- // wl_surface, or an X11 window.
-diff --git a/pkg/ui/linux/wgpu_linux.c b/pkg/ui/linux/wgpu_linux.c
-index 046eea96..8360e08c 100644
---- a/pkg/ui/linux/wgpu_linux.c
-+++ b/pkg/ui/linux/wgpu_linux.c
-@@ -3032,7 +3032,18 @@ float ui_text_measure(
-     const hb_glyph_info_t *info = hb_buffer_get_glyph_infos(g_measure.buf, &count);
-     const hb_glyph_position_t *pos = hb_buffer_get_glyph_positions(g_measure.buf, &count);
-     double w_px = 0.0;
-+    uint32_t taken_from = 0u, taken_to = 0u;
-     for (unsigned int i = 0; i < count; i++) {
-+        // An emoji counts once, however many letters it is written with.
-+        if (info[i].cluster >= taken_from && info[i].cluster < taken_to) continue;
-+        float across = 0.0f;
-+        uint32_t span = ui_emoji_at(text, (uint32_t)text_len, info[i].cluster, (float)px_q4 / 4.0f, &across);
-+        if (span) {
-+            w_px += (double)across;
-+            taken_from = info[i].cluster;
-+            taken_to = taken_from + span;
-+            continue;
-+        }
-         if (info[i].codepoint == 0u && fb && fb->used) {
-             FT_UInt fg = FT_Get_Char_Index(fb->ft, ui_utf8_scalar_at(text, (uint32_t)text_len, info[i].cluster));
-             if (fg != 0u && FT_Load_Glyph(fb->ft, fg, FT_LOAD_DEFAULT | FT_LOAD_TARGET_LIGHT) == 0) {
+     if (!f->is_color) FT_Set_Transform(f->ft, NULL, &delta);

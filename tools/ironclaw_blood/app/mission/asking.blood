@@ -222,8 +222,8 @@ priv fn question(s: zlo.State, x: Up, width: f32) -> Told {
 }
 
 priv fn why(s: zlo.State, x: Up, width: f32) -> Option<Told> {
-    let words = match x.signal {
-        .Start(c) => c.message ?? "A new project, at its profile's own access."
+    let words: str = match x.signal {
+        .Start(c) => if c.message is .Some(m) { m.clone() } else { "A new project, at its profile's own access." }
         .Decision(stack) => {
             if stack.is_empty() { return .None }
             if unseen(s, stack) is .Some(each) { return .Some(commands(s.l, each, width)) }

@@ -167,7 +167,7 @@ fn from_file(mut s: zlo.State) needs { std.sys.Env, std.sys.Fs, std.sys.Clock } 
 }
 
 pub fn main() -> u8 {
-    provide { ui.WindowHost, std.sys.Host, std.tasks.PoolTasks, zlo.client.keychain.Login, zlo.client.file_index.Names, zlo.host.Pipe, zlo.host.Window, zlo.host.Mac, zlo.host.Shader, zlo.host.Pictures, zlo.host.Win, zlo.speech.Native, http.DnsLookup, zlo.tls.Native, zlo.tls.System } {
+    provide { ui.WindowHost, std.sys.Host, std.tasks.PoolTasks, zlo.client.keychain.Login, zlo.client.file_index.Names, zlo.host.Pipe, zlo.host.Window, zlo.host.Mac, zlo.host.Shader, zlo.host.Pictures, zlo.host.Win, zlo.speech.Native, http.DnsLookup, std.os.Libc, zlo.tls.Native, zlo.tls.System } {
         start() ?? 3
     }
 }

@@ -10,10 +10,10 @@ stands where it did.
 Cost: two numbers more for each cached font, nothing while drawing.
 
 diff --git a/pkg/ui/mac/metal_mac.m b/pkg/ui/mac/metal_mac.m
-index 500fde6a..57fc6d70 100644
+index a4e6ad10..f2582b2b 100644
 --- a/pkg/ui/mac/metal_mac.m
 +++ b/pkg/ui/mac/metal_mac.m
-@@ -207,6 +207,8 @@ typedef struct {
+@@ -222,6 +222,8 @@ typedef struct {
      CTFontRef font;
      // The cache's own tick when this face was last asked for, so a full cache evicts the coldest.
      uint64_t last_use;
@@ -22,7 +22,7 @@ index 500fde6a..57fc6d70 100644
  } CachedFont;
  
  // Retained CTFontRef -> monotonic 32-bit generation ID table. Retaining the font while resident
-@@ -954,6 +956,23 @@ static CTFontRef with_optical_size(CTFontRef base, CGFloat pt) {
+@@ -1047,6 +1049,23 @@ static CTFontRef with_optical_size(CTFontRef base, CGFloat pt) {
      return base;
  }
  
@@ -46,7 +46,7 @@ index 500fde6a..57fc6d70 100644
  // Caller holds font_mu.
  static CTFontRef get_font_locked(UiMetal *m, uint16_t size_milli, uint8_t face) {
      // A zero size is the invalid/non-positive sentinel: draw nothing, never clamp up to 6 pt.
-@@ -1023,19 +1042,30 @@ static CTFontRef get_font_locked(UiMetal *m, uint16_t size_milli, uint8_t face)
+@@ -1116,7 +1135,9 @@ static CTFontRef get_font_locked(UiMetal *m, uint16_t size_milli, uint8_t face)
          }
          if (m->fonts[slot].font) CFRelease(m->fonts[slot].font);
      }
@@ -57,14 +57,17 @@ index 500fde6a..57fc6d70 100644
      return base;
  }
  
- // Returns a +1 retained CTFontRef so concurrent LRU eviction or face rebinding never frees a
+@@ -1124,7 +1145,8 @@ static CTFontRef get_font_locked(UiMetal *m, uint16_t size_milli, uint8_t face)
  // borrowed font while a caller is measuring, querying metrics, or shaping a run.
--static CTFontRef copy_font_with_meta(UiMetal *m, uint16_t size_milli, uint8_t face, bool *out_system_mono, bool *out_has_features) {
-+static CTFontRef copy_font_with_meta(UiMetal *m, uint16_t size_milli, uint8_t face, bool *out_system_mono, bool *out_has_features, float out_own[2]) {
+ static CTFontRef copy_font_with_meta(UiMetal *m, uint16_t size_milli, uint8_t face,
+                                      bool *out_system_mono, bool *out_has_features,
+-                                     bool *out_disable_kern) {
++                                     bool *out_disable_kern, float out_own[2]) {
 +    if (out_own) out_own[0] = out_own[1] = 0.0f;
      if (out_system_mono) *out_system_mono = false;
      if (out_has_features) *out_has_features = false;
-     if (!m || size_milli == 0u) return NULL;
+     if (out_disable_kern) *out_disable_kern = false;
+@@ -1132,6 +1154,14 @@ static CTFontRef copy_font_with_meta(UiMetal *m, uint16_t size_milli, uint8_t fa
      os_unfair_lock_lock(&m->font_mu);
      CTFontRef font = get_font_locked(m, size_milli, face);
      if (font) CFRetain(font);
@@ -78,17 +81,8 @@ index 500fde6a..57fc6d70 100644
 +    }
      if (out_system_mono) *out_system_mono = (face == FACE_MONO && m->faces[FACE_MONO].desc == NULL);
      if (out_has_features) *out_has_features = (m->faces[face].features != NULL);
-     os_unfair_lock_unlock(&m->font_mu);
-@@ -1043,7 +1073,7 @@ static CTFontRef copy_font_with_meta(UiMetal *m, uint16_t size_milli, uint8_t fa
- }
- 
- static CTFontRef copy_font(UiMetal *m, uint16_t size_milli, uint8_t face) {
--    return copy_font_with_meta(m, size_milli, face, NULL, NULL);
-+    return copy_font_with_meta(m, size_milli, face, NULL, NULL, NULL);
- }
- 
- // Releases every cached multiline frame and drops its text copies.
-@@ -3353,16 +3383,24 @@ static bool cp_glyph_lookup(
+     if (out_disable_kern) *out_disable_kern = m->faces[face].disable_kern;
+@@ -3976,16 +4006,24 @@ static bool cp_glyph_lookup(
      return true;
  }
  
@@ -115,7 +109,7 @@ index 500fde6a..57fc6d70 100644
      *out_ox = ox;
      *out_by = by;
  }
-@@ -3380,8 +3418,7 @@ static bool try_emit_fast_single_line(
+@@ -4003,8 +4041,7 @@ static bool try_emit_fast_single_line(
      bool system_mono,
      bool is_mono_traits,
      bool has_color,
@@ -125,16 +119,16 @@ index 500fde6a..57fc6d70 100644
      float cap,
      const float shift_px[2],
      float loose,
-@@ -3409,7 +3446,7 @@ static bool try_emit_fast_single_line(
+@@ -4031,7 +4068,7 @@ static bool try_emit_fast_single_line(
          double tw = (double)entry.advance;
          if (!self_clipped_scroll && tw > (double)tr->rect[2] + 1.0 && tr->rect[2] > 20.0f) return false;
          float ox = 0.0f, by = 0.0f;
 -        single_line_origin(tr, trim_cap, al, tw, asc, desc, cap, &ox, &by);
 +        single_line_origin(tr, trim_cap, al, tw, own, sc, cap, &ox, &by);
          *out_ok = emit_glyph_inst(m, rf, entry.res_font_id, entry.single_bin != 0u, false, entry.glyph,
-                                   ox * sc, by * sc, shift_px, loose, col, 0u, inv_atlas,
+                                   ox * sc, by * sc, shift_px, loose, col, 0u,
                                    out_glyphs, out_glyph_count);
-@@ -3438,7 +3475,7 @@ static bool try_emit_fast_single_line(
+@@ -4060,7 +4097,7 @@ static bool try_emit_fast_single_line(
          }
          if (!self_clipped_scroll && pen > (double)tr->rect[2] + 1.0 && tr->rect[2] > 20.0f) return false;
          float ox = 0.0f, by = 0.0f;
@@ -143,59 +137,40 @@ index 500fde6a..57fc6d70 100644
          float gy_px = by * sc;
          for (uint32_t i = 0; i < run_len; i++) {
              if (!emit_glyph_inst(m, font, font_id, single_bin, false, gs[i], (ox + xs[i]) * sc, gy_px,
-@@ -3753,7 +3790,7 @@ static bool shape_runs_to_glyphs(
-     bool cur_has_features = false;
+@@ -4376,6 +4413,7 @@ static bool shape_runs_to_glyphs(
+     bool cur_disable_kern = false;
      bool cur_is_mono = false;
      bool cur_has_color = false;
--    float cur_asc = 0.0f, cur_desc = 0.0f, cur_cap = 0.0f;
-+    float cur_own[2] = { 0.0f, 0.0f }, cur_cap = 0.0f;
++    float cur_own[2] = { 0.0f, 0.0f };
+     float cur_asc = 0.0f, cur_desc = 0.0f, cur_lead = 0.0f, cur_cap = 0.0f;
      for (uint32_t i = 0; i < run_count; i++) {
          const TextRun *tr = &runs[i];
-         bool is_ov = (tr->align & 0x80u) != 0;
-@@ -3849,7 +3886,7 @@ static bool shape_runs_to_glyphs(
- 
+@@ -4483,7 +4521,7 @@ static bool shape_runs_to_glyphs(
          if (!cur_font || tr->size_milli != cur_size || tr->face != cur_face) {
              if (cur_font) CFRelease(cur_font);
--            cur_font = copy_font_with_meta(m, tr->size_milli, tr->face, &cur_system_mono, &cur_has_features);
-+            cur_font = copy_font_with_meta(m, tr->size_milli, tr->face, &cur_system_mono, &cur_has_features, cur_own);
-             if (!cur_font) { cur_size = 0u; cur_font_id = 0u; cur_has_features = false; continue; }
-             cur_size = tr->size_milli;
-             cur_face = tr->face;
-@@ -3857,8 +3894,6 @@ static bool shape_runs_to_glyphs(
-             CTFontSymbolicTraits traits = CTFontGetSymbolicTraits(cur_font);
-             cur_is_mono = (traits & kCTFontMonoSpaceTrait) != 0u;
-             cur_has_color = (traits & kCTFontColorGlyphsTrait) != 0u;
--            cur_asc = (float)CTFontGetAscent(cur_font);
--            cur_desc = (float)CTFontGetDescent(cur_font);
-             cur_cap = (float)CTFontGetCapHeight(cur_font);
-         } else if (m->font_id_count == FONT_ID_CAP && m->last_font_id != cur_font_id) {
-             cur_font_id = font_id_for_ctfont(m, cur_font);
-@@ -3956,7 +3991,9 @@ static bool shape_runs_to_glyphs(
-                         if (al == 1u || al == 2u) {
-                             bx += (float)CTLineGetPenOffsetForFlush(ln, al == 1u ? 0.5 : 1.0, (double)tr->rect[2]);
+             cur_font = copy_font_with_meta(m, tr->size_milli, tr->face, &cur_system_mono,
+-                                           &cur_has_features, &cur_disable_kern);
++                                           &cur_has_features, &cur_disable_kern, cur_own);
+             if (!cur_font) {
+                 cur_size = 0u; cur_font_id = 0u; cur_has_features = cur_disable_kern = false;
+                 continue;
+@@ -4709,7 +4747,9 @@ static bool shape_runs_to_glyphs(
+                             float line_y = tr->rect[1] + inset + (float)idx * pitch;
+                             by = line_y + first_base;
+                         } else {
+-                            by = tr->rect[1] + (float)(frame_h - origins[li].y);
++                            // CoreText broke the lines; they stand exactly line_h apart, the first where a
++                            // line of its own would.
++                            by = tr->rect[1] + line_base((float)line_h, cur_own, m->scale) + (float)((double)idx * (double)line_h);
                          }
--                        float by = tr->rect[1] + (float)(tall - origins[li].y);
-+                        // CoreText broke the lines; they stand exactly line_h apart, the first where a
-+                        // line of its own would.
-+                        float by = tr->rect[1] + line_base((float)line_h, cur_own, m->scale) + (float)((double)(first + li) * (double)line_h);
-                         ok = emit_ct_line_glyphs(m, ln, tr->size_milli, tr->face, bx, by, shift_px, loose, col, clip_ix, out_glyphs, out_glyph_count);
-                         if (!ok) break;
-                     }
-@@ -3966,7 +4003,7 @@ static bool shape_runs_to_glyphs(
-         } else if (cur_has_features || !try_emit_fast_single_line(m, tr, text_bytes + tr->byte_off, tr->byte_len,
-                                               trim_cap, self_clipped_scroll, font, cur_font_id,
-                                               cur_system_mono, cur_is_mono, cur_has_color,
--                                              cur_asc, cur_desc, cur_cap, shift_px, loose, col,
-+                                              cur_own, cur_cap, shift_px, loose, col,
-                                               out_glyphs, out_glyph_count, &ok)) {
-             double tw = 0;
-             Label *slot = NULL;
-@@ -3980,7 +4017,7 @@ static bool shape_runs_to_glyphs(
-                 }
-                 uint8_t al = tr->align & 0x03u;
-                 float ox = 0.0f, by = 0.0f;
--                single_line_origin(tr, trim_cap, al, tw, cur_asc, cur_desc, cur_cap, &ox, &by);
-+                single_line_origin(tr, trim_cap, al, tw, cur_own, m->scale, cur_cap, &ox, &by);
-                 if (al == 1u && tw < tr->rect[2] && trim_cap && draw_line == line && tr->byte_len <= 16u) {
-                     CGRect gb = CTLineGetBoundsWithOptions(draw_line, kCTLineBoundsUseGlyphPathBounds);
-                     if (gb.size.width > 0.0 && gb.size.width < tr->rect[2]) {
+                         CTLineRef ln = (CTLineRef)CFArrayGetValueAtIndex(lines, idx);
+                         // Natural-aligned CTFrame already offsets RTL origins[li].x to the right
+@@ -4734,7 +4774,7 @@ static bool shape_runs_to_glyphs(
+             if (cur_has_features || !try_emit_fast_single_line(m, sl, text_bytes + sl->byte_off, sl->byte_len,
+                                                   trim_cap, self_clipped_scroll, font, cur_font_id,
+                                                   cur_system_mono, cur_is_mono, cur_has_color,
+-                                                  cur_asc, cur_desc, cur_cap, shift_px, loose, col,
++                                                  cur_own, cur_cap, shift_px, loose, col,
+                                                   out_glyphs, out_glyph_count, &ok)) {
+                 double tw = 0;
+                 Label *slot = NULL;

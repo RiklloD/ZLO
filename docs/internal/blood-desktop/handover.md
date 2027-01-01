@@ -12,7 +12,7 @@ changed hands, and the way back.
 |---|---|
 | The Rune app and engine this was measured against, and the last commit at which it was the official app | `7c5f9287b` |
 | The Blood app | `main` since the commit "the Blood app is ZLO's desktop app; the Rune app is archived" |
-| Blood | 0.0.23, `f3fc22cb0beab5bef698feaf274a7d472deb61af`, with `tools/ironclaw_blood/patches/` over its `ui` |
+| Blood | 0.0.29, `e81cbcb1b714fe58b5f7105029795fb684385674`, with `tools/ironclaw_blood/patches/` over its `ui` |
 
 ## What it is
 

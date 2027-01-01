@@ -24,10 +24,10 @@ that in place, for as a patch the bytes would be there twice.
 Still not on Windows: shadows under text, frosted glass on the base layer, text drawn on a scale.
 
 diff --git a/pkg/ui/package.blood b/pkg/ui/package.blood
-index 69244ce..535e2dc 100644
+index 55da0770..da7a453c 100644
 --- a/pkg/ui/package.blood
 +++ b/pkg/ui/package.blood
-@@ -49,7 +49,7 @@ Package {
+@@ -53,7 +53,7 @@ Package {
              c_sources: ["linux/wayland_stubs.c", "win/d3d12_win.c", "win/text_win.c", "win/shell_win.c", "win/uia_win.c", "ui_shader_none.c"]
              include_dirs: ["win", "mac"]
              c_flags: ["-std=c23", "-DWIN32_LEAN_AND_MEAN", "-DNOMINMAX", "-DUNICODE", "-D_UNICODE", "-DCOBJMACROS"]
@@ -35,12 +35,12 @@ index 69244ce..535e2dc 100644
 +            libs: ["d3d12", "dxgi", "dwrite", "dcomp", "dwmapi", "imm32", "ole32", "oleaut32", "dxguid", "user32", "gdi32", "shell32"]
          }
      } }
-     batches: [
+ }
 diff --git a/pkg/ui/slab/slab.blood b/pkg/ui/slab/slab.blood
-index 935f152..5f71a05 100644
+index dac7c4cd..c611f95b 100644
 --- a/pkg/ui/slab/slab.blood
 +++ b/pkg/ui/slab/slab.blood
-@@ -867,7 +867,7 @@ pub fn Decl.intern_style(mut d: Decl, node: u32, s: ui.Style) -> u32 {
+@@ -184,7 +184,7 @@ pub fn Decl.intern_style(mut d: Decl, node: u32, s: ui.Style) -> u32 {
      d.styles.push(s)
      if s.overlay { d.has_overlay = true }
      if s.scales() { d.has_scale = true }
@@ -50,10 +50,10 @@ index 935f152..5f71a05 100644
      d.palette.buckets[b] = StyleBucket { gen: d.palette.gen, slot }
      d.palette.tail_node = node
 diff --git a/pkg/ui/win/shaders.hlsl b/pkg/ui/win/shaders.hlsl
-index 50ce6ff..a93ea75 100644
+index af9e1f1b..e1b345c3 100644
 --- a/pkg/ui/win/shaders.hlsl
 +++ b/pkg/ui/win/shaders.hlsl
-@@ -122,7 +122,7 @@ bool clipped(float4 c, float2 pt) {
+@@ -123,7 +123,7 @@ bool clipped(float4 c, float2 pt) {
  // All-zero rect is unclipped (1.0); max(radii) <= 0.01 keeps the exact AABB fast path (0 or 1).
  // Inherited radii are never shrunk to the sub-rect, avoiding bleed on short lines/nested clips
  // and eliminating midline discontinuities when r_i > min(w, h) * 0.5.
@@ -62,7 +62,7 @@ index 50ce6ff..a93ea75 100644
      float4 c = cr.rect;
      if (all(c == float4(0.0, 0.0, 0.0, 0.0))) { return 1.0; }
      float x0 = c.x, y0 = c.y, x1 = c.x + c.z, y1 = c.y + c.w;
-@@ -145,6 +145,30 @@ float clip_coverage(ClipRect cr, float2 pt, float aa) {
+@@ -146,6 +146,30 @@ float clip_coverage(ClipRect cr, float2 pt, float aa) {
      return saturate(0.5 - d / (2.0 * aa));
  }
  
@@ -93,7 +93,7 @@ index 50ce6ff..a93ea75 100644
  // Abramowitz & Stegun 7.1.26 polynomial erf (max error < 1.5e-7) for Wallace analytical box shadows.
  float poly_erf(float x) {
      float s = sign(x);
-@@ -373,6 +397,13 @@ float4 quad_fs(QuadVOut inp) : SV_Target0 {
+@@ -375,6 +399,13 @@ float4 quad_fs(QuadVOut inp) : SV_Target0 {
          float ty = saturate((inp.pt.y - q.rect.y) / max(q.rect.w, 1.0));
          float t = (gsh.x > 0.5) ? ty : tx;
          float4 grad = lerp(fill, unpack_f16x4(q.second_ink), t);
@@ -108,7 +108,7 @@ index 50ce6ff..a93ea75 100644
          if (gb.x > 0.01 && gsh.y > 0.001) {
              float ring = saturate(fill_cov - saturate(0.5 - (d + gb.x) / (2.0 * aa)));
 diff --git a/pkg/ui/win/shell_win.c b/pkg/ui/win/shell_win.c
-index f3dea31..515bbcf 100644
+index ff27b1bc..5141270b 100644
 --- a/pkg/ui/win/shell_win.c
 +++ b/pkg/ui/win/shell_win.c
 @@ -27,6 +27,7 @@
@@ -119,35 +119,23 @@ index f3dea31..515bbcf 100644
  #include <math.h>
  #include <stdbool.h>
  #include <stddef.h>
-@@ -95,6 +96,12 @@ _Static_assert(EV_QUIT == UI_INBOX_EV_QUIT, "EV_QUIT must match UI_INBOX_EV_QUIT
+@@ -147,6 +148,12 @@ _Static_assert((UI_BUTTON_MASK & (UI_MOD_CMD | UI_MOD_SHIFT | UI_MOD_OPT | UI_MO
  #ifndef UNICODE_NOCHAR
  #define UNICODE_NOCHAR                0xFFFFu
  #endif
 +
-+// The app's own icon, where its build put one into the program.
-+#define UI_WIN_APP_ICON               1
 +#define UI_WIN_GLIDE_TIMER            1u
 +#define UI_WIN_DROP_TIMER             2u
 +#define UI_WIN_NOTCH_PT               120.0
++#define UI_WIN_DROP_QUEUED            64u // told at once; the rest follows
++#define UI_WIN_DROP_PATH_MAX          1024u
  #ifndef IS_HIGH_SURROGATE
  #define IS_HIGH_SURROGATE(wch)        (((wch) >= 0xD800u) && ((wch) <= 0xDBFFu))
  #endif
-@@ -234,6 +241,10 @@ static bool win_wndclass_acquire(void) {
-     wc.lpfnWndProc = blood_win_wndproc;
-     wc.hInstance = hinst;
-     wc.hCursor = NULL; // Managed per-window in WM_SETCURSOR
-+    wc.hIcon = (HICON)LoadImageW(GetModuleHandleW(NULL), MAKEINTRESOURCEW(UI_WIN_APP_ICON), IMAGE_ICON,
-+                                 GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), LR_SHARED);
-+    wc.hIconSm = (HICON)LoadImageW(GetModuleHandleW(NULL), MAKEINTRESOURCEW(UI_WIN_APP_ICON), IMAGE_ICON,
-+                                   GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_SHARED);
-     wc.hbrBackground = NULL; // Avoid white GDI flash before first D3D12 frame
-     wc.lpszClassName = g_wndclass_name;
-     bool ok = false;
-@@ -421,6 +432,17 @@ typedef struct WinShell {
-     size_t            icon_text_cap;
-     ClipRect         *icon_clips;
-     size_t            icon_clips_cap;
-+
+@@ -679,6 +686,16 @@ typedef struct WinShell {
+ 
+     // Reusable scratch / replay buffers for host-injected unified titlebar caption buttons.
+     WinCaptionFrame   cap_frame;
 +    // A wheel's notch that is still under way: points left to go, of `glide_whole`.
 +    double            glide_x, glide_y;
 +    double            glide_owe_x, glide_owe_y;
@@ -161,7 +149,7 @@ index f3dea31..515bbcf 100644
  } WinShell;
  
  static UiHostTable g_shells = UI_HOST_TABLE_INIT;
-@@ -1178,6 +1200,113 @@ static inline LRESULT def_window_proc_unborrowed(
+@@ -1948,6 +1965,112 @@ static inline LRESULT def_window_proc_unborrowed(
      return DefWindowProcW(hwnd, msg, wp, lp);
  }
  
@@ -190,8 +178,7 @@ index f3dea31..515bbcf 100644
 +// 120 points with a short ease, as on Linux (linux/glide_linux.c); a touchpad sends small parts of one that
 +// follow the fingers, and coasts by itself.
 +static void win_wheel(WinShell *s, HWND hwnd, double nx, double ny, uint32_t mods) {
-+    UINT lines = 3u;
-+    (void)SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0u, &lines, 0u);
++    uint32_t lines = win_query_wheel_units(SPI_GETWHEELSCROLLLINES, 3u);
 +    double pt = UI_WIN_NOTCH_PT * (lines == 0u || lines > 100u ? 1.0 : (double)lines / 3.0);
 +    bool fine = fabs(nx) + fabs(ny) < 0.99;
 +    if (fine || win_wants_stillness()) {
@@ -227,20 +214,20 @@ index f3dea31..515bbcf 100644
 +}
 +
 +// Files dragged onto the window from another program. Each one is a UI_EV_FILES, its path in the queue IME
-+// commits use; that holds a few, so the rest wait for the next turn of the timer.
++// commits use; a handful go at once, so the rest wait for the next turn of the timer.
 +static void win_files_feed(WinShell *s, HWND hwnd) {
 +    while (s->drop && s->drop_at < s->drop_n) {
-+        wchar_t wide[UI_IME_BUF_CAP];
-+        char path[UI_IME_BUF_CAP];
++        wchar_t wide[UI_WIN_DROP_PATH_MAX];
++        char path[UI_WIN_DROP_PATH_MAX];
 +        UINT n = DragQueryFileW(s->drop, s->drop_at, NULL, 0u);
 +        int len = 0;
-+        if (n > 0u && n < UI_IME_BUF_CAP && DragQueryFileW(s->drop, s->drop_at, wide, UI_IME_BUF_CAP) == n) {
++        if (n > 0u && n < UI_WIN_DROP_PATH_MAX && DragQueryFileW(s->drop, s->drop_at, wide, UI_WIN_DROP_PATH_MAX) == n) {
 +            len = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, wide, (int)n, path, (int)sizeof(path) - 1, NULL, NULL);
 +        }
 +        if (len <= 0) { s->drop_at++; continue; }
 +        AcquireSRWLockExclusive(&s->mu);
 +        bool taken = false;
-+        if (s->ime_commits.count + 4u < UI_IME_COMMIT_MAX && ui_ime_commit_queue_push(&s->ime_commits, (const uint8_t *)path, (size_t)len) == (uint32_t)len) {
++        if (s->ime_commits.count < UI_WIN_DROP_QUEUED && ui_ime_commit_queue_push(&s->ime_commits, (const uint8_t *)path, (size_t)len) == (uint32_t)len) {
 +            taken = push_locked(s, (HostEvent){ .kind = UI_EV_FILES, .mods = 2u, .a = s->drop_x, .b = s->drop_y, .t_ns = mono_ns() });
 +            if (!taken) ui_ime_commit_queue_unpush(&s->ime_commits);
 +        }
@@ -275,36 +262,48 @@ index f3dea31..515bbcf 100644
  static LRESULT CALLBACK blood_win_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
      UiHostBorrow wb __attribute__((cleanup(ui_host_borrow_end))) = { &g_shells, 0uLL, NULL };
      if (msg == WM_NCCREATE) {
-@@ -1457,15 +1586,7 @@ static LRESULT CALLBACK blood_win_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
+@@ -2492,22 +2615,7 @@ static LRESULT CALLBACK blood_win_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
              uint32_t mods = win_current_mods();
              uint64_t ts = mono_ns();
              push_wheel_pointer(s, hwnd, lp, mods, ts);
 -            short delta = (short)HIWORD(wp);
--            double dy = ((double)delta / (double)WHEEL_DELTA) * 24.0;
--            (void)push_event_shell(s, (HostEvent){
--                .kind = EV_SCROLL,
--                .mods = mods,
--                .a = 0,
--                .b = clamp_fp16(dy),
--                .t_ns = ts,
--            });
+-            uint32_t lines = win_query_wheel_units(SPI_GETWHEELSCROLLLINES, 3u);
+-            int32_t dy_fp = clamp_fp16(ui_win_wheel_delta_pt((int32_t)delta, lines, s->h_pt));
+-            // Keep Shift+Wheel on the vertical axis with UI_MOD_SHIFT intact (matching Linux and
+-            // pkg/ui/terminal's Shift+Wheel scrollback bypass).
+-            if (dy_fp != 0) {
+-                uint32_t wheel_mods = mods | (((int32_t)delta % WHEEL_DELTA) == 0 ? UI_WHEEL_NOTCH : UI_WHEEL_PRECISE);
+-                if (lines == (uint32_t)WHEEL_PAGESCROLL) wheel_mods |= UI_WHEEL_PAGE;
+-                (void)push_event_shell(s, (HostEvent){
+-                    .kind = EV_SCROLL,
+-                    .mods = wheel_mods,
+-                    .a = 0,
+-                    .b = dy_fp,
+-                    .t_ns = ts,
+-                });
+-            }
 +            win_wheel(s, hwnd, 0.0, (double)(short)HIWORD(wp) / (double)WHEEL_DELTA, mods);
              return 0;
          }
  
-@@ -1473,18 +1594,19 @@ static LRESULT CALLBACK blood_win_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
+@@ -2515,23 +2623,19 @@ static LRESULT CALLBACK blood_win_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
              uint32_t mods = win_current_mods();
              uint64_t ts = mono_ns();
              push_wheel_pointer(s, hwnd, lp, mods, ts);
 -            short delta = (short)HIWORD(wp);
--            double dx = -((double)delta / (double)WHEEL_DELTA) * 24.0;
--            (void)push_event_shell(s, (HostEvent){
--                .kind = EV_SCROLL,
--                .mods = mods,
--                .a = clamp_fp16(dx),
--                .b = 0,
--                .t_ns = ts,
--            });
+-            uint32_t chars = win_query_wheel_units(SPI_GETWHEELSCROLLCHARS, 1u);
+-            int32_t dx_fp = clamp_fp16(-ui_win_wheel_delta_pt((int32_t)delta, chars, s->w_pt));
+-            if (dx_fp != 0) {
+-                uint32_t wheel_mods = mods | (((int32_t)delta % WHEEL_DELTA) == 0 ? UI_WHEEL_NOTCH : UI_WHEEL_PRECISE);
+-                if (chars == (uint32_t)WHEEL_PAGESCROLL) wheel_mods |= UI_WHEEL_PAGE;
+-                (void)push_event_shell(s, (HostEvent){
+-                    .kind = EV_SCROLL,
+-                    .mods = wheel_mods,
+-                    .a = dx_fp,
+-                    .b = 0,
+-                    .t_ns = ts,
+-                });
+-            }
 +            win_wheel(s, hwnd, -(double)(short)HIWORD(wp) / (double)WHEEL_DELTA, 0.0, mods);
              return 0;
          }
@@ -321,23 +320,25 @@ index f3dea31..515bbcf 100644
          case WM_KEYDOWN:
          case WM_SYSKEYDOWN: {
              uint64_t ts = mono_ns();
-@@ -1970,6 +2092,7 @@ static bool init_windowed_surface(WinShell *s) {
+@@ -3212,6 +3316,9 @@ static bool init_windowed_surface(WinShell *s) {
+             }
          }
  
-         apply_dwm_attributes(s);
++        apply_dwm_attributes(s);
 +        if (!s->is_panel && !s->ignores_mouse) DragAcceptFiles(hwnd, TRUE);
- 
++
          if (use_dcomp) {
              BloodDCompTarget *target = NULL;
-@@ -2061,6 +2184,7 @@ static void destroy_shell(WinShell *s, bool save_png) {
+             BloodDCompVisual *visual = NULL;
+@@ -3308,6 +3415,7 @@ static void destroy_shell(WinShell *s, bool save_png) {
          }
      }
  
 +    if (s->drop) DragFinish(s->drop);
      if (s->hwnd) {
-         for (uint32_t i = 0u; i < MAX_HOTKEYS; i++) {
+         for (size_t i = 0u; i < s->hotkeys_cap; i++) {
              if (s->hotkeys[i].used) {
-@@ -3858,22 +3982,138 @@ uint64_t blood_ui_ime_commit(uint64_t host, uint8_t *out, uint64_t out_cap) {
+@@ -6119,22 +6227,138 @@ uint64_t blood_ui_ime_commit(uint64_t host, uint8_t *out, uint64_t out_cap) {
      return n;
  }
  

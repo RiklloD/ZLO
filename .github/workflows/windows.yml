@@ -103,14 +103,14 @@ jobs:
         shell: pwsh
         working-directory: tools/ironclaw_blood
         run: |
-          & "$env:USERPROFILE\.local\blood-0.0.23\bin\blood.exe" build zlo.probe.main -o build/zlo-probe.exe
+          & "$env:USERPROFILE\.local\blood-0.0.29\bin\blood.exe" build zlo.probe.main -o build/zlo-probe.exe
           if ($LASTEXITCODE -ne 0) { exit 1 }
           python dev/tls-check
       - name: Test its paths and links
         shell: pwsh
         working-directory: tools/ironclaw_blood
         run: >-
-          & "$env:USERPROFILE\.local\blood-0.0.23\bin\blood.exe" test
+          & "$env:USERPROFILE\.local\blood-0.0.29\bin\blood.exe" test
           client/paths_tests.blood
           client/mention_tests.blood
           app/chat/links_tests.blood

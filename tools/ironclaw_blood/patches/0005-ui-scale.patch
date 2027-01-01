@@ -26,20 +26,20 @@ rect's corner in pixels, multiply its size and the run's clip size by k, and rea
 texels where the size on screen is not the raster's own.
 
 diff --git a/pkg/ui/gpu/abi.blood b/pkg/ui/gpu/abi.blood
-index 543fd958..600809c8 100644
+index 73584f1e..69df0efc 100644
 --- a/pkg/ui/gpu/abi.blood
 +++ b/pkg/ui/gpu/abi.blood
-@@ -601,6 +601,8 @@ pub struct TextRun {
-     shift: simd<f32, 2>
+@@ -260,6 +260,8 @@ pub struct TextRun {
+     pub shift: simd<f32, 2>
      /// How much of the rest's pixel rounding a shifted run has let go of, 0..1: 0 keeps it, so
      /// the run lands on its rest without a step; 1 draws the run exactly at `rect` plus `shift`.
 +    /// Above 1 the run is drawn scaled (`TextRun.scaled`): `loose - 1` times as large as it rests,
 +    /// from `rect`'s corner. A host that does not know it draws the run in its place unscaled.
-     loose: f32
+     pub loose: f32
      /// Soft edge on the vertical clip in points (1/64 pt, 0..255.98). Zero preserves a sharp, stationary run.
-     fade_y: f32
-@@ -1134,6 +1136,17 @@ pub fn TextRun.shifted(r: ui.engine.TextRun, dx: f32, dy: f32, loose: f32) -> ui
-     ui.engine.TextRun { shift: std.simd.f32x2.from_array([dx, dy]), loose: ui.clamp01(loose), ..r }
+     pub fade_y: f32
+@@ -783,6 +785,17 @@ pub fn TextRun.size_pt(r: ui.engine.TextRun) -> f32 {
+     r.size_milli.to_f32() / RUN_SIZE_UNITS_PER_PT
  }
  
 +/// The run drawn at `p * k + (ox, oy)`: the glyphs it rests with, shrunk or grown as a picture, so
@@ -57,10 +57,10 @@ index 543fd958..600809c8 100644
  @budget(max_heap_allocs: 0)
  pub fn icon_run(rect: ui.Rect, clip: ui.Rect, byte_off: u32, byte_len: u32, size_pt: f32, kind: u8, weight: u8, r: u8, g: u8, b: u8, a: u8) -> ui.engine.IconRun {
 diff --git a/pkg/ui/gpu/encode.blood b/pkg/ui/gpu/encode.blood
-index 2755afc3..190c5ecb 100644
+index 03d5537b..7df53917 100644
 --- a/pkg/ui/gpu/encode.blood
 +++ b/pkg/ui/gpu/encode.blood
-@@ -784,14 +784,18 @@ priv fn emit_tris_before(shown: ui.engine.Shown, limit_node: u64, mut bands: Dra
+@@ -849,14 +849,18 @@ priv fn emit_tris_before(shown: ui.engine.Shown, limit_node: u64, mut bands: Dra
          if node >= limit_node { break }
          let t = shown.tris[bands.tri_cur]
          bands.tri_cur += 1u64
@@ -79,17 +79,17 @@ index 2755afc3..190c5ecb 100644
      }
  }
  
-@@ -818,7 +822,9 @@ priv fn emit_images_before(decl: ui.engine.Decl, shown: ui.engine.Shown, limit_n
-                 let flags: u32 = (if overlay { ui.engine.QUAD_OVERLAY } else { 0u32 })
-                     | (band << ui.engine.IMAGE_DRAW_BAND_SHIFT)
-                 let inst = ui.engine.image_inst(at, clip, im.image, flags, alpha)
-+                let was = drawn(fb)
-                 fb.images.push(apply_image_clip(inst, clip, shown.clip_radii_at(node), mut fb))
+@@ -893,7 +897,9 @@ priv fn emit_images_before(decl: ui.engine.Decl, shown: ui.engine.Shown, limit_n
+         if node >= limit_node { break }
+         bands.img_cur += 1u64
+         if node < n && !im.image.is_none() {
++            let was = drawn(fb)
+             if emit_image(shown, node, im.image, mut bands, mut fb) is .Some(band) {
 +                if shown.drawn.len() > 0u64 { rescale(shown, node, was, mut fb) }
+                 if ui.trace_active(trace) { ui.trace_img(mut trace, idx, band) }
              }
          }
-     }
-@@ -831,13 +837,17 @@ priv fn emit_strokes_before(shown: ui.engine.Shown, limit_node: u64, mut bands:
+@@ -907,13 +913,17 @@ priv fn emit_strokes_before(shown: ui.engine.Shown, limit_node: u64, mut bands:
          let rec = shown.lives[bands.stroke_cur]
          if rec.node.to_u64() >= limit_node { break }
          bands.stroke_cur += 1u64
@@ -107,29 +107,44 @@ index 2755afc3..190c5ecb 100644
      }
  }
  
-@@ -1079,8 +1089,10 @@ priv fn emit_icons_before(decl: ui.engine.Decl, shown: ui.engine.Shown, theme: u
-         if node >= limit_node { break }
+@@ -1180,8 +1190,10 @@ priv fn emit_icons_before(decl: ui.engine.Decl, shown: ui.engine.Shown, theme: u
          bands.icon_cur += 1u64
          if node < pn && node < n && decl.text_len[node] > 0u32 {
+             let ic0 = fb.icons.len()
 +            let was = drawn(fb)
              emit_icon(ic.spec, shown.presented[node], safe_clip(shown.clip[node]), shown.clip_radii_at(node),
                  shown.style[node], paint_state(shown.state[node], shown.focus_visible), shown.alpha[node], decl.text_at[node], decl.text_len[node], theme, mut bands, mut fb)
 +            if shown.drawn.len() > 0u64 { rescale(shown, node, was, mut fb) }
+             if ui.trace_active(trace) {
+                 let cur_b = band_current(bands, ic.spec.overlay || shown.style[node].overlay)
+                 ui.trace_icon_from(mut trace, idx, fb.icons, ic0, cur_b)
+@@ -1216,11 +1228,13 @@ priv fn emit_icons_before(decl: ui.engine.Decl, shown: ui.engine.Shown, theme: u
+                     continue
+                 }
+                 let before = fb.images.len()
++                let was = drawn(fb)
+                 if emit_image(shown, node, im.image, mut bands, mut fb) is .Some(_) {
+                     if fb.ghost_images_from == fb.ghost_images_end {
+                         fb.ghost_images_from = before
+                     }
+                     fb.ghost_images_end = fb.images.len()
++                    if shown.drawn.len() > 0u64 { rescale(shown, node, was, mut fb) }
+                 }
+             } else if k is .Icon && has_ghost_icon {
+                 if p.to_u64() < gi_from || p.to_u64() >= shown.fade_icons.len() { continue }
+@@ -1228,9 +1242,11 @@ priv fn emit_icons_before(decl: ui.engine.Decl, shown: ui.engine.Shown, theme: u
+                 if ic.node.to_u64() != node || ic.spec.kind is .Prewarm { continue }
+                 if !ghost_byte_span_ok(gctx, ic.byte_off, ic.byte_len) { continue }
+                 let off = gctx.base + (ic.byte_off - gctx.bytes_from)
++                let was = drawn(fb)
+                 emit_icon(ic.spec, shown.presented[node], safe_clip(shown.clip[node]),
+                     shown.clip_radii_at(node), shown.style[node], 0, shown.alpha[node],
+                     off, ic.byte_len, theme, mut bands, mut fb)
++                if shown.drawn.len() > 0u64 { rescale(shown, node, was, mut fb) }
+             }
          }
-     }
-     let gi_from = shown.ghost_icons_from.to_u64()
-@@ -1101,8 +1113,10 @@ priv fn emit_icons_before(decl: ui.engine.Decl, shown: ui.engine.Shown, theme: u
-             if ic.node.to_u64() != node || ic.spec.kind is ui.IconKind.Prewarm { continue }
-             if !ghost_byte_span_ok(gctx, ic.byte_off, ic.byte_len) { continue }
-             let off = gctx.base + (ic.byte_off - gctx.bytes_from)
-+            let was = drawn(fb)
-             emit_icon(ic.spec, shown.presented[node], safe_clip(shown.clip[node]), shown.clip_radii_at(node),
-                 shown.style[node], 0u8, shown.alpha[node], off, ic.byte_len, theme, mut bands, mut fb)
-+            if shown.drawn.len() > 0u64 { rescale(shown, node, was, mut fb) }
-         }
-     } else {
-         while bands.ghost_icon_cur < shown.fade_icons.len() {
-@@ -1117,8 +1131,10 @@ priv fn emit_icons_before(decl: ui.engine.Decl, shown: ui.engine.Shown, theme: u
+     } else if has_ghost_icon {
+@@ -1246,8 +1262,10 @@ priv fn emit_icons_before(decl: ui.engine.Decl, shown: ui.engine.Shown, theme: u
              if ic.spec.kind is ui.IconKind.Prewarm || node < n || node >= pn { continue }
              if !ghost_byte_span_ok(gctx, ic.byte_off, ic.byte_len) { continue }
              let off = gctx.base + (ic.byte_off - gctx.bytes_from)
@@ -140,52 +155,58 @@ index 2755afc3..190c5ecb 100644
          }
      }
  }
-@@ -1260,8 +1276,10 @@ priv fn encode_rows(decl: ui.engine.Decl, shown: ui.engine.Shown, theme: ui.toke
+@@ -1617,6 +1635,7 @@ priv fn encode_rows(decl: ui.engine.Decl, shown: ui.engine.Shown, theme: ui.toke
          let clip = safe_clip(shown.clip[i])
          let clip_r = shown.clip_radii_at(i)
          let alpha = shown.alpha[i]
 +        let was = drawn(fb)
          if has_surface {
+             let q0 = fb.quads.len()
              let _ = emit_surface(shown, theme, i, is_btn, false, at, clip, clip_r, alpha, mut bands, mut fb, state)
+@@ -1631,6 +1650,7 @@ priv fn encode_rows(decl: ui.engine.Decl, shown: ui.engine.Shown, theme: ui.toke
+             field_paint = emit_field_paints_at(
+                 decl, shown, theme, i, field_paint, mut bands, mut fb,
+             )
 +            if shown.drawn.len() > 0u64 { rescale(shown, i, was, mut fb); was = drawn(fb) }
          }
          if is_run {
              let f = if live { decl.font[i] } else { ghost_ft.font }
-@@ -1384,6 +1402,7 @@ priv fn encode_rows(decl: ui.engine.Decl, shown: ui.engine.Shown, theme: ui.toke
-                 band_current(bands, overlay)
+@@ -1868,6 +1888,7 @@ priv fn encode_rows(decl: ui.engine.Decl, shown: ui.engine.Shown, theme: ui.toke
+                 }
+                 fb.runs.push(apply_run_clip_and_band(run, run_clip, run_r, run_band, mut fb, zoom, f.run_style(), zoom_y))
              }
-             fb.runs.push(apply_run_clip_and_band(run, run_clip, run_r, run_band, mut fb, zoom, f.run_style(), zoom_y))
 +            if shown.drawn.len() > 0u64 { rescale(shown, i, was, mut fb) }
          }
      }
  }
-@@ -1531,6 +1550,7 @@ pub fn encode_gpu(decl: ui.engine.Decl, shown: ui.engine.Shown, theme: ui.tokens
+@@ -2088,6 +2109,7 @@ priv fn encode_gpu_traced(decl: ui.engine.Decl, shown: ui.engine.Shown, theme: u
+                 mut cur, mut bands, mut fb, mut trace)
          }
-         if cur.row <= target { encode_through(decl, shown, theme, gctx, target + 1, mut cur, mut bands, mut fb) }
-         emit_sidecars_before(decl, shown, theme, gctx, target, mut bands, mut fb)
+         emit_sidecars_before(decl, shown, theme, gctx, target, mut bands, mut fb, mut trace)
 +        let was = drawn(fb)
          while pi < decl.paints.len() && decl.paints[pi].node.to_u64() == target {
+             let q0 = fb.quads.len()
              emit_paint_rect(decl.paints[pi].mark, target, shown, false, mut bands, mut fb)
-             pi += 1
-@@ -1553,6 +1573,7 @@ pub fn encode_gpu(decl: ui.engine.Decl, shown: ui.engine.Shown, theme: ui.tokens
+@@ -2100,6 +2122,7 @@ priv fn encode_gpu_traced(decl: ui.engine.Decl, shown: ui.engine.Shown, theme: u
          if ti < decl.paint_texts.len() && decl.paint_texts[ti].node.to_u64() == target {
              ti = emit_paint_texts_at(decl, shown, theme, target, ti, mut bands, mut fb)
          }
 +        if shown.drawn.len() > 0u64 { rescale(shown, target, was, mut fb) }
      }
-     encode_through(decl, shown, theme, gctx, shown.id.len(), mut cur, mut bands, mut fb)
-     emit_sidecars_before(decl, shown, theme, gctx, std.u64.MAX, mut bands, mut fb)
+     encode_through(decl, shown, theme, gctx, shown.id.len(), mut cur, mut bands, mut fb, mut trace)
+     emit_sidecars_before(decl, shown, theme, gctx, std.u64.MAX, mut bands, mut fb, mut trace)
 diff --git a/pkg/ui/linux/shaders.wgsl.inc b/pkg/ui/linux/shaders.wgsl.inc
-index 7957acda..4d57f410 100644
+index 09a95e2a..f66e6cf7 100644
 --- a/pkg/ui/linux/shaders.wgsl.inc
 +++ b/pkg/ui/linux/shaders.wgsl.inc
-@@ -446,6 +446,22 @@ fn glyph_vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32)
+@@ -466,6 +466,23 @@ fn glyph_vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32)
      let sz = unpack2x16float(g.size);
      let uvs = unpack2x16float(g.uv_size);
      var out: GlyphVOut;
 +    // A scaled run (TextRun.scaled) draws its raster larger or smaller than it is: the quad reaches
 +    // a pixel past it, and glyph_fs reads the raster between its texels (frac.x below zero says so).
-+    let dim = vec2<f32>(textureDimensions(atlas));
++    // A colour glyph lies in an atlas of its own size (UI_COLOR_ATLAS_DIM).
++    let dim = select(vec2<f32>(textureDimensions(atlas)), vec2<f32>(1024.0), f16x4(g.color).w < 0.0);
 +    let own = round(uvs * dim);
 +    if (any(abs(own - sz) > vec2<f32>(0.01))) {
 +        let at = g.pos - vec2<f32>(1.0) + o * (sz + vec2<f32>(2.0));
@@ -202,57 +223,45 @@ index 7957acda..4d57f410 100644
      out.cell = o * sz + o * grow;
      out.pt = (px0 + out.cell) / max(u.scale, 1e-4);
      out.pos = to_ndc(out.pt);
-@@ -485,6 +501,21 @@ fn txb_text_coverage(cov: f32, luminance: f32, pol: u32) -> f32 {
-     return mix(txb_srgb_cov(a, ink_lin, ink_srgb, 0.94), txb_srgb_cov(a, ink_lin, ink_srgb, 0.06), t);
+@@ -534,7 +551,23 @@ fn glyph_fs(in: GlyphVOut) -> @location(0) vec4<f32> {
+     return lin * boosted;
  }
  
 +// The raster of a scaled glyph between its texels; nothing outside its own bitmap counts, for the
 +// atlas holds other glyphs there.
-+fn scaled_coverage(in: GlyphVOut) -> f32 {
++fn scaled_glyph_tex(tex: texture_2d<f32>, in: GlyphVOut) -> vec4<f32> {
 +    let at = in.cell - vec2<f32>(0.5);
 +    let base = floor(at);
 +    let f = at - base;
-+    let org = round(in.uv * vec2<f32>(textureDimensions(atlas)));
-+    var c = array<f32, 4>(0.0, 0.0, 0.0, 0.0);
++    let org = round(in.uv * vec2<f32>(textureDimensions(tex)));
++    var c = array<vec4<f32>, 4>(vec4<f32>(0.0), vec4<f32>(0.0), vec4<f32>(0.0), vec4<f32>(0.0));
 +    for (var i = 0; i < 4; i++) {
 +        let t = base + vec2<f32>(f32(i & 1), f32(i >> 1));
-+        if (all(t >= vec2<f32>(0.0)) && all(t < in.size)) { c[i] = textureLoad(atlas, vec2<i32>(org + t), 0).r; }
++        if (all(t >= vec2<f32>(0.0)) && all(t < in.size)) { c[i] = textureLoad(tex, vec2<i32>(org + t), 0); }
 +    }
 +    return mix(mix(c[0], c[1], f.x), mix(c[2], c[3], f.x), f.y);
 +}
 +
- @fragment
- fn glyph_fs(in: GlyphVOut) -> @location(0) vec4<f32> {
-     var coverage_scale = 1.0;
-@@ -502,7 +533,12 @@ fn glyph_fs(in: GlyphVOut) -> @location(0) vec4<f32> {
-             coverage_scale = coverage_scale * clamp(edge * (64.0 / f32(feather)), 0.0, 1.0);
-         }
-     }
--    var cov = textureSampleLevel(atlas, atlas_samp, in.uv, 0.0).r;
-+    var cov = 0.0;
-+    if (in.frac.x < 0.0) {
-+        cov = scaled_coverage(in);
-+    } else {
-+        cov = textureSampleLevel(atlas, atlas_samp, in.uv, 0.0).r;
-+    }
+ fn sample_glyph_tex(tex: texture_2d<f32>, samp: sampler, in: GlyphVOut) -> vec4<f32> {
++    if (in.frac.x < 0.0) { return scaled_glyph_tex(tex, in); }
+     var c = textureSampleLevel(tex, samp, in.uv, 0.0);
      if (in.frac.x > 0.0 || in.frac.y > 0.0) {
          // The glyph is frac of a pixel right of and below this pixel grid, so each pixel takes its
-         // own texel and the ones to the left and above, weighted by frac: the bitmap moved by a
 diff --git a/pkg/ui/linux/text_linux.c b/pkg/ui/linux/text_linux.c
-index 11bdc18a..46d4077a 100644
+index 0044fe7f..454e81d3 100644
 --- a/pkg/ui/linux/text_linux.c
 +++ b/pkg/ui/linux/text_linux.c
-@@ -535,6 +535,9 @@ typedef struct {
-     uint32_t    cap;
-     // The run's TextRun.shift in pixels and its TextRun.loose: zero for a run at rest.
+@@ -771,6 +771,9 @@ typedef struct {
      float       shift_x, shift_y, loose, zoom, zoom_y;
+     // Per-run baseline-snap range (snap_min_px <= 0 <= snap_max_px) and emitted quad Y bounds (px).
+     float       snap_min_px, snap_max_px, glyph_y0_px, glyph_y1_px;
 +    // How large the run is drawn (TextRun.scaled), and the corner of its rect it is scaled from,
 +    // in pixels; 1 for almost every run.
 +    float       k, from_x, from_y;
  } Emit;
  
  static void emit_glyph(UiText *t, Emit *em, SizedFont *f, uint32_t gid, float gx, float base_px, float dy) {
-@@ -560,8 +563,13 @@ static void emit_glyph(UiText *t, Emit *em, SizedFont *f, uint32_t gid, float gx
+@@ -797,12 +800,17 @@ static void emit_glyph(UiText *t, Emit *em, SizedFont *f, uint32_t gid, float gx
      if (em->zoom != 1.0f || em->zoom_y != 1.0f) {
          g->pos = (blood_f32x2){ g->pos[0] * em->zoom, g->pos[1] * em->zoom_y };
      }
@@ -261,13 +270,17 @@ index 11bdc18a..46d4077a 100644
 +        float at_x = em->from_x + em->shift_x * em->zoom, at_y = em->from_y + em->shift_y * em->zoom_y;
 +        g->pos = (blood_f32x2){ at_x + em->k * (g->pos[0] - at_x), at_y + em->k * (g->pos[1] - at_y) };
 +    }
-     g->color = em->color;
+     // Negative color.a marks a BGRA8 color-atlas glyph carrying opacity -color.a (matching
+     // color_glyph_fs in shaders.wgsl.inc); tr->rgba[3] == 0 runs are already skipped.
+     g->color = e->color
+         ? (blood_f16x4){ (_Float16)0.0f, (_Float16)0.0f, (_Float16)0.0f, (_Float16)(-(float)em->color[3]) }
+         : em->color;
 -    g->size = (blood_f16x2){ (_Float16)(e->w * em->zoom), (_Float16)(e->h * em->zoom_y) };
 +    g->size = (blood_f16x2){ (_Float16)((float)e->w * em->zoom * em->k), (_Float16)((float)e->h * em->zoom_y * em->k) };
-     g->uv_pos = (blood_f16x2){ (_Float16)((float)e->x * inv), (_Float16)((float)e->y * inv) };
-     g->uv_size = (blood_f16x2){ (_Float16)((float)e->w * inv), (_Float16)((float)e->h * inv) };
-     g->clip_ix = em->clip_ix;
-@@ -681,7 +689,7 @@ uint32_t ui_text_shape_band(
+     if (em->loose < 1.0f && isfinite(raw_y) && isfinite(g->pos[1])) {
+         float snap_off = (1.0f - em->loose) * (snap_y - raw_y) * em->zoom_y;
+         if (snap_off < em->snap_min_px) em->snap_min_px = snap_off;
+@@ -972,7 +980,7 @@ uint32_t ui_text_shape_band(
      int32_t want_band
  ) {
      if (!t || !runs || !text_bytes || !out || want_band > (int32_t)UI_MAX_DRAW_BAND) return 0;
@@ -276,7 +289,7 @@ index 11bdc18a..46d4077a 100644
      for (uint32_t i = 0; i < run_count; i++) {
          const TextRun *tr = &runs[i];
          if (((tr->align & UI_RUN_OVERLAY) != 0) != overlay) continue;
-@@ -697,14 +705,18 @@ uint32_t ui_text_shape_band(
+@@ -988,7 +996,11 @@ uint32_t ui_text_shape_band(
          float shift_y = isfinite(tr->shift[1]) ? tr->shift[1] : 0.0f;
          em.shift_x = shift_x * t->scale;
          em.shift_y = shift_y * t->scale;
@@ -289,19 +302,22 @@ index 11bdc18a..46d4077a 100644
  
          bool clip_indexed = (tr->align & UI_RUN_CLIP_INDEX) != 0u;
          bool banded = (tr->align & (UI_RUN_BANDED | UI_RUN_CLIP_INDEX)) == (UI_RUN_BANDED | UI_RUN_CLIP_INDEX);
-         ClipRect ref_clip = { { 0.0f, 0.0f, 0.0f, 0.0f }, { 0.0f, 0.0f, 0.0f, 0.0f } };
-         bool has_ref = false;
+@@ -1003,8 +1015,8 @@ uint32_t ui_text_shape_band(
+         // UI_RUN_TRIM_CAP), so defer vertical culling until font metrics are loaded.
+         bool defer_vclip = untrimmed && pitch_pt > 0.0f;
          // Glyphs are clipped to the run's rect, where it is drawn, cut by its clip when it has one.
--        float cx = tr->rect[0] + shift_x, cy = tr->rect[1] + shift_y, cw = tr->rect[2], ch = tr->rect[3];
-+        float cx = tr->rect[0] + shift_x, cy = tr->rect[1] + shift_y, cw = tr->rect[2] * em.k, ch = tr->rect[3] * em.k;
+-        float box_y = tr->rect[1] + shift_y, box_h = tr->rect[3];
+-        float cx = tr->rect[0] + shift_x, cy = box_y, cw = tr->rect[2], ch = box_h;
++        float box_y = tr->rect[1] + shift_y, box_h = tr->rect[3] * em.k;
++        float cx = tr->rect[0] + shift_x, cy = box_y, cw = tr->rect[2] * em.k, ch = box_h;
          if (clip_indexed) {
              uint32_t ref_ix = 0u;
              memcpy(&ref_ix, &tr->clip, sizeof(ref_ix));
 diff --git a/pkg/ui/linux/wgpu_linux.c b/pkg/ui/linux/wgpu_linux.c
-index 3c2198c3..40beb232 100644
+index b6680889..d575858d 100644
 --- a/pkg/ui/linux/wgpu_linux.c
 +++ b/pkg/ui/linux/wgpu_linux.c
-@@ -521,7 +521,7 @@ static bool make_pipelines(UiGpu *g) {
+@@ -538,7 +538,7 @@ static bool make_pipelines(UiGpu *g) {
          fe[b].visibility = WGPUShaderStage_Vertex | WGPUShaderStage_Fragment;
          fe[b].buffer.type = b == 0 ? WGPUBufferBindingType_Uniform : WGPUBufferBindingType_ReadOnlyStorage;
      }
@@ -310,21 +326,26 @@ index 3c2198c3..40beb232 100644
      fe[6].texture.sampleType = WGPUTextureSampleType_Float; fe[6].texture.viewDimension = WGPUTextureViewDimension_2D;
      fe[7].binding = 7; fe[7].visibility = WGPUShaderStage_Fragment; fe[7].sampler.type = WGPUSamplerBindingType_Filtering;
      WGPUBindGroupLayoutDescriptor fd = WGPU_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
-diff --git a/pkg/ui/motion/morph.blood b/pkg/ui/motion/morph.blood
-index 70aa192b..aac3f883 100644
---- a/pkg/ui/motion/morph.blood
-+++ b/pkg/ui/motion/morph.blood
-@@ -134,6 +134,7 @@ pub fn Tracks.clear(mut t: Tracks) {
-     t.sizing = false
-     t.styling = false
-     t.stretching = false
-+    t.drawing = false
-     t.morph.pending = false
-     t.morph.samples.clear()
-     t.morph.rows.clear()
+diff --git a/pkg/ui/motion.blood b/pkg/ui/motion.blood
+index a1c5f534..dee8d2ed 100644
+--- a/pkg/ui/motion.blood
++++ b/pkg/ui/motion.blood
+@@ -33,9 +33,11 @@ pub enum Prop {
+     OffsetH
+     Scale
+     Rotation
++    /// How large the node is drawn (`press_scale`, `enter_scale`), not how large it is.
++    Drawn
+ }
+ 
+ /// Where `p` rests with no track: on the layout target, opaque, any handoff done.
+ pub fn Prop.rest(p: ui.Prop) -> f32 {
+-    if p == ui.Prop.Scale || p == ui.Prop.Alpha || p == ui.Prop.Shared { 1.0 } else { 0.0 }
++    if p is .Alpha | .Shared | .Scale | .Drawn { 1.0 } else { 0.0 }
+ }
 diff --git a/pkg/ui/motion/scale.blood b/pkg/ui/motion/scale.blood
 new file mode 100644
-index 00000000..a308f44f
+index 00000000..dfd52a96
 --- /dev/null
 +++ b/pkg/ui/motion/scale.blood
 @@ -0,0 +1,321 @@
@@ -422,7 +443,7 @@ index 00000000..a308f44f
 +            let down = held < n && held >= i && held < end.to_u64()
 +            if down || t.drawing {
 +                // As a finger on a key: down at once, up with a little spring.
-+                let curve = if down { ui.motion.INSTANT.enter } else { ui.motion.POP.enter }
++                let curve = if down { motion.INSTANT.enter } else { motion.POP.enter }
 +                t.toward(id, .Drawn, 1.0, 0.0, if down { press } else { 1.0 }, t_ns, .Curve(curve))
 +            }
 +        }
@@ -650,10 +671,10 @@ index 00000000..a308f44f
 +    }
 +}
 diff --git a/pkg/ui/motion/style.blood b/pkg/ui/motion/style.blood
-index fce87f1d..c70b4aba 100644
+index 28d76564..b9cda413 100644
 --- a/pkg/ui/motion/style.blood
 +++ b/pkg/ui/motion/style.blood
-@@ -7,8 +7,8 @@ const FILL_LANES: [ui.Prop; 4] = [ui.Prop.Red, ui.Prop.Green, ui.Prop.Blue, ui.P
+@@ -7,8 +7,8 @@ pub const FILL_LANES: [ui.Prop; 4] = [ui.Prop.Red, ui.Prop.Green, ui.Prop.Blue,
  
  /// Every track lane `start_tracks` (`X`, `Y` FLIP) and `Tracks.style_change` can insert for one
  /// opted live node in a single message rebuild.
@@ -663,13 +684,13 @@ index fce87f1d..c70b4aba 100644
 +    .X, .Y, .Scale, .Rotation, .Alpha, .Radius, .Border, .Red, .Green, .Blue, .FillAlpha, .Drawn
  ]
  
- /// Converts a presented `radius` or `border_w` back to local points at composed `scale`, returning
+ /// Converts a presented `radius` or `border_w` back to local points at composed `scale`. Returns
 diff --git a/pkg/ui/routing/projection.blood b/pkg/ui/routing/projection.blood
-index cf031294..daf51070 100644
+index f52d0b0c..ff4aacb6 100644
 --- a/pkg/ui/routing/projection.blood
 +++ b/pkg/ui/routing/projection.blood
-@@ -570,6 +570,7 @@ pub fn commit(decl: ui.engine.Decl, laid: ui.engine.Laid, eph: ui.engine.Ephemer
-     shown.has_hover_effects = any_hover_fx
+@@ -1012,6 +1012,7 @@ pub fn commit(decl: ui.engine.Decl, laid: ui.engine.Laid, eph: ui.engine.Ephemer
+     shown.has_state_opacity = any_state_opacity
      for s in decl.shares { shown.tags.push(s) }
      ui.engine.hand_off(decl, motion, t_ns, mut shown)
 +    ui.engine.pose_scales(decl, eph, mut motion, t_ns, mut shown)
@@ -678,7 +699,7 @@ index cf031294..daf51070 100644
      paint_live(decl, t_ns, mut shown)
 diff --git a/pkg/ui/scale_tests.blood b/pkg/ui/scale_tests.blood
 new file mode 100644
-index 00000000..bd3391e6
+index 00000000..2768391b
 --- /dev/null
 +++ b/pkg/ui/scale_tests.blood
 @@ -0,0 +1,207 @@
@@ -701,18 +722,18 @@ index 00000000..bd3391e6
 +            v.button_box("hit", "Go", .Fill, .Fill, v.style(ui.Style { bg: .Some(ui.Color.srgb(200u8, 30u8, 30u8, 1.0)), radius: 10.0 }), .Pressed)
 +        }
 +        if s.told {
-+            let line = v.style(ui.Style { bg: .Some(ui.Color.srgb(90u8, 90u8, 20u8, 1.0)), fade_enter: true, fade_exit: true, enter_wipe: true, enter_delay: 0.1, transition: .Curve(ui.motion.Spring { duration: 0.2, bounce: 0.0 }) })
++            let line = v.style(ui.Style { bg: .Some(ui.Color.srgb(90u8, 90u8, 20u8, 1.0)), fade_enter: true, fade_exit: true, enter_wipe: true, enter_delay: 0.1, transition: .Curve(motion.Spring { duration: 0.2, bounce: 0.0 }) })
 +            v.col("line", ui.Box { style: line, w: .Fixed(300.0), h: .Fixed(40.0) }) { mut v => v.text("words", "Told", ui.StyleId.none()) }
 +        }
 +        if s.lifted {
-+            let pane = v.style(ui.Style { bg: .Some(ui.Color.srgb(90u8, 90u8, 20u8, 1.0)), fade_exit: true, enter_dx: 200.0, exit_dx: 200.0, exit_dy: 24.0, exit_solid: true, transition: .Curve(ui.motion.Spring { duration: 0.2, bounce: 0.0 }) })
++            let pane = v.style(ui.Style { bg: .Some(ui.Color.srgb(90u8, 90u8, 20u8, 1.0)), fade_exit: true, enter_dx: 200.0, exit_dx: 200.0, exit_dy: 24.0, exit_solid: true, transition: .Curve(motion.Spring { duration: 0.2, bounce: 0.0 }) })
 +            v.col("pane", ui.Box { style: pane, w: .Fixed(300.0), h: .Fixed(40.0) }) { mut v => v.text("words", "Up", ui.StyleId.none()) }
 +        }
 +        if s.open {
 +            v.col("layer", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 300.0, top: 100.0 } }) { mut v =>
 +                let sheet = v.style(ui.Style {
 +                    bg: .Some(ui.Color.srgb(20u8, 20u8, 20u8, 1.0)), clip_children: true, fade_enter: true, fade_exit: true, enter_always: true, enter_scale: 0.8, scale_x: 0.0, scale_y: 1.0, enter_dy: -10.0
-+                    transition: .Curve(ui.motion.Spring { duration: 0.2, bounce: 0.0 }), exit: .Curve(ui.motion.Spring { duration: 0.1, bounce: 0.0 })
++                    transition: .Curve(motion.Spring { duration: 0.2, bounce: 0.0 }), exit: .Curve(motion.Spring { duration: 0.1, bounce: 0.0 })
 +                })
 +                v.col("sheet", ui.Box { style: sheet, w: .Fixed(100.0), h: .Fixed(100.0) }) { mut v =>
 +                    v.text("words", "Hello", ui.StyleId.none())
@@ -890,42 +911,28 @@ index 00000000..bd3391e6
 +    assert (moved - gone[1u64]).abs() < 0.01
 +}
 diff --git a/pkg/ui/slab/motion.blood b/pkg/ui/slab/motion.blood
-index 3aec2b6f..f4c74e4b 100644
+index b04cabac..ea73e2cb 100644
 --- a/pkg/ui/slab/motion.blood
 +++ b/pkg/ui/slab/motion.blood
-@@ -38,32 +38,35 @@ pub enum Prop {
-     OffsetH
-     Scale
-     Rotation
-+    /// How large the node is drawn (`press_scale`, `enter_scale`), not how large it is.
-+    Drawn
- }
- 
- /// Where `p` rests with no track: on the layout target, opaque, any handoff done.
- pub fn Prop.rest(p: ui.Prop) -> f32 {
--    if p == ui.Prop.Scale || p == ui.Prop.Alpha || p == ui.Prop.Shared { 1.0 } else { 0.0 }
-+    if p is .Alpha | .Shared | .Scale | .Drawn { 1.0 } else { 0.0 }
- }
- 
- namespace ui.engine
- 
- /// How near its target a settled `p` is: 1/100 pt, or 1/1000 of full opacity or progress.
- fn eps_of(p: ui.Prop) -> f32 {
--    if p is .Scale | .Alpha | .Shared | .Red | .Green | .Blue | .FillAlpha { 0.001 } else { 0.01 }
-+    if p is .Drawn { 0.0001 }
-+    else if p is .Scale | .Alpha | .Shared | .Red | .Green | .Blue | .FillAlpha { 0.001 } else { 0.01 }
- }
- 
+@@ -17,6 +17,7 @@ pub fn eps_of(p: ui.Prop) -> f32 {
+     match p {
+         .X | .Y | .Width | .Height | .OffsetW | .OffsetH => 0.25
+         .Radius => 0.1
++        .Drawn => 0.0001
+         .Alpha => 0.01
+         .Scale | .Shared | .Red | .Green | .Blue | .FillAlpha => 0.001
+         .Scroll | .Border | .Rotation => 0.01
+@@ -44,15 +45,15 @@ priv fn sprung_for_prop(spring: Option<motion.Spring>, from: motion.Pose, to: f3
  pub const NS_PER_S: f32 = 1000000000.0
  priv const MAX_TABLE_CAP: u64 = 1u64 << 61
  priv const MAX_TABLE_SIZE: u64 = 1u64 << 62
--const TRACKS_PER_NODE: u64 = 17u64
-+const TRACKS_PER_NODE: u64 = 18u64
+-pub const TRACKS_PER_NODE: u64 = 17u64
++pub const TRACKS_PER_NODE: u64 = 18u64
  /// Initial reserved track slot count, decoupled from node capacity.
  pub const INITIAL_TRACK_CAP: u64 = 64u64
  /// Props cleared by an explicit `Transition.Snap` (all but `Scroll`, which belongs to `Ephemera`).
--const SNAP_PROPS: [ui.Prop; 16] = [
-+const SNAP_PROPS: [ui.Prop; 17] = [
+-pub const SNAP_PROPS: [ui.Prop; 16] = [
++pub const SNAP_PROPS: [ui.Prop; 17] = [
      ui.Prop.X, ui.Prop.Y, ui.Prop.Alpha, ui.Prop.Shared,
      ui.Prop.Width, ui.Prop.Height, ui.Prop.Radius, ui.Prop.Border,
      ui.Prop.Red, ui.Prop.Green, ui.Prop.Blue, ui.Prop.FillAlpha,
@@ -934,15 +941,22 @@ index 3aec2b6f..f4c74e4b 100644
  ]
  
  /// One sprung value: `seg` left at `start_ns` and sits exactly on its target from `end_ns`.
-@@ -198,6 +201,7 @@ pub struct Tracks {
-     sizing: bool = false
-     styling: bool = false
-     stretching: bool = false
+@@ -198,11 +199,13 @@ pub struct Tracks {
+     pub sizing: bool = false
+     pub styling: bool = false
+     pub stretching: bool = false
+-    /// Exact counts of `items` per non-`Plain` `Tracks.Kind`, kept in lockstep with the three flags
 +    drawing: bool = false
-     morph: Morph
- }
- 
-@@ -223,7 +227,7 @@ priv fn prop_channel(prop: ui.Prop) -> ui.motion.Channel {
++    /// Exact counts of `items` per non-`Plain` `Tracks.Kind`, kept in lockstep with the four flags
+     /// above so `Tracks.drop` updates them in O(1) without rescanning `items`.
+     priv sizing_count: u64 = 0u64
+     priv styling_count: u64 = 0u64
+     priv stretching_count: u64 = 0u64
++    priv drawing_count: u64 = 0u64
+     /// Whether `start_tracks` already indexed the current frame's `decl.id` into `now`.
+     priv now_indexed: bool = false
+     pub morph: Morph
+@@ -230,7 +233,7 @@ priv fn prop_channel(prop: ui.Prop) -> ui.motion.Channel {
      match prop {
          .Alpha | .Red | .Green | .Blue | .FillAlpha => .Fade
          .Scroll => .Scroll
@@ -951,7 +965,7 @@ index 3aec2b6f..f4c74e4b 100644
      }
  }
  
-@@ -262,7 +266,8 @@ priv fn prop_bits(p: ui.Prop) -> u64 {
+@@ -269,7 +272,8 @@ priv fn prop_bits(p: ui.Prop) -> u64 {
          .OffsetW => 13,
          .OffsetH => 14,
          .Scale => 15,
@@ -961,15 +975,7 @@ index 3aec2b6f..f4c74e4b 100644
      }
  }
  
-@@ -465,6 +470,7 @@ pub fn Tracks.drop(mut t: ui.engine.Tracks, id: ui.Id, prop: ui.Prop) {
-                 .Sizing => { t.sizing = t.has_kind(.Sizing) }
-                 .Styling => { t.styling = t.has_kind(.Styling) }
-                 .Stretching => { t.stretching = t.has_kind(.Stretching) }
-+                .Drawing => { t.drawing = t.has_kind(.Drawing) }
-                 .Plain => ()
-             }
-         }
-@@ -472,7 +478,7 @@ pub fn Tracks.drop(mut t: ui.engine.Tracks, id: ui.Id, prop: ui.Prop) {
+@@ -475,7 +479,7 @@ pub fn Tracks.drop(mut t: ui.engine.Tracks, id: ui.Id, prop: ui.Prop) {
  }
  
  @derive(Copy, Eq)
@@ -978,7 +984,7 @@ index 3aec2b6f..f4c74e4b 100644
  
  @inline
  priv fn track_kind(p: ui.Prop) -> Tracks.Kind {
-@@ -480,6 +486,7 @@ priv fn track_kind(p: ui.Prop) -> Tracks.Kind {
+@@ -483,6 +487,7 @@ priv fn track_kind(p: ui.Prop) -> Tracks.Kind {
          .Width | .Height => .Sizing
          .Radius | .Border | .Red | .Green | .Blue | .FillAlpha => .Styling
          .OffsetW | .OffsetH => .Stretching
@@ -986,23 +992,41 @@ index 3aec2b6f..f4c74e4b 100644
          .X | .Y | .Alpha | .Shared | .Scroll | .Scale | .Rotation => .Plain
      }
  }
-@@ -489,6 +496,7 @@ priv fn Tracks.clear_flags(mut t: Tracks) {
+@@ -492,9 +497,11 @@ priv fn clear_track_flags(mut t: Tracks) {
      t.sizing = false
      t.styling = false
      t.stretching = false
 +    t.drawing = false
+     t.sizing_count = 0u64
+     t.styling_count = 0u64
+     t.stretching_count = 0u64
++    t.drawing_count = 0u64
  }
  
- priv fn Tracks.has_kind(t: Tracks, want: Tracks.Kind) -> bool {
-@@ -500,6 +508,7 @@ fn Tracks.note(mut t: Tracks, p: ui.Prop) {
-         .Sizing => { t.sizing = true }
-         .Styling => { t.styling = true }
-         .Stretching => { t.stretching = true }
-+        .Drawing => { t.drawing = true }
+ @inline
+@@ -512,6 +519,10 @@ priv fn Tracks.unnote(mut t: Tracks, p: ui.Prop) {
+             t.stretching_count -= 1u64
+             t.stretching = t.stretching_count > 0u64
+         }
++        .Drawing => {
++            t.drawing_count -= 1u64
++            t.drawing = t.drawing_count > 0u64
++        }
          .Plain => ()
      }
  }
-@@ -557,6 +566,12 @@ priv fn has_pinned_alpha(t: ui.engine.Tracks, id: ui.Id) -> bool {
+@@ -530,6 +541,10 @@ priv fn Tracks.note(mut t: Tracks, p: ui.Prop) {
+             t.stretching_count += 1u64
+             t.stretching = true
+         }
++        .Drawing => {
++            t.drawing_count += 1u64
++            t.drawing = true
++        }
+         .Plain => ()
+     }
+ }
+@@ -587,6 +602,12 @@ priv fn has_pinned_alpha(t: ui.engine.Tracks, id: ui.Id) -> bool {
      ix < t.items.len() && t.items[ix].pin is .Pinned { .. }
  }
  
@@ -1015,7 +1039,7 @@ index 3aec2b6f..f4c74e4b 100644
  /// Drops every automatic track settled by `t_ns` (retaining settled `Pinned` tracks at rest so
  /// later rebuilds/paints preserve explicit `Effect.Animate` targets while their nodes stay live,
  /// symmetrically retaining settled unpinned `FillAlpha` / `.AutoPremul` RGB lanes while a sibling
-@@ -577,6 +592,7 @@ pub fn Tracks.sweep(mut t: ui.engine.Tracks, t_ns: u64) {
+@@ -607,6 +628,7 @@ pub fn Tracks.sweep(mut t: ui.engine.Tracks, t_ns: u64) {
                  (it.prop is .FillAlpha && !(it.pin is .Pinned { .. }) && has_busy_premul_rgb(t, it.id, t_ns))
                  || (it.pin is .AutoPremul && has_busy_unpinned_alpha(t, it.id, t_ns))
                  || (it.pin is .AutoHold { .. } && has_pinned_alpha(t, it.id))
@@ -1023,7 +1047,7 @@ index 3aec2b6f..f4c74e4b 100644
              )
              if busy || it.pin is .Pinned { .. } || keep_linked {
                  if !busy {
-@@ -605,7 +621,7 @@ pub fn Tracks.sweep(mut t: ui.engine.Tracks, t_ns: u64) {
+@@ -635,7 +657,7 @@ pub fn Tracks.sweep(mut t: ui.engine.Tracks, t_ns: u64) {
          for i in 0..n {
              let it = t.items[i]
              let busy = it.s.busy(t_ns)
@@ -1032,7 +1056,16 @@ index 3aec2b6f..f4c74e4b 100644
                  if !busy && it.pin is .Pinned { .. } {
                      it.pin = .Pinned { settled: true }
                  }
-@@ -742,7 +758,7 @@ pub fn start_tracks(decl: ui.engine.Decl, laid: ui.engine.Laid, prev: ui.engine.
+@@ -756,7 +778,7 @@ priv fn style_slot_has_motion(styles: [ui.Style], si: u64) -> bool {
+     let tr = styles[si].transition
+     !(tr is .Snap)
+         && (styles[si].animate || tr is .Curve || styles[si].fade_enter
+-            || styles[si].enter_dy != 0.0)
++            || styles[si].enter_dy != 0.0 || styles[si].enter_dx != 0.0 || styles[si].scales())
+ }
+ 
+ /// Whether any style in `styles` can start an automatic track in `start_tracks`.
+@@ -878,7 +900,7 @@ pub fn start_tracks(decl: ui.engine.Decl, laid: ui.engine.Laid, prev: ui.engine.
                  } else {
                      if !opted && t.items.len() > 0 {
                          let prev_opted = prev.style[value].animate || prev.style[value].transition is .Curve(_)
@@ -1041,21 +1074,21 @@ index 3aec2b6f..f4c74e4b 100644
                          if !t.is_pinned(id, ui.Prop.Y) && (prev_opted || style.enter_dy == 0.0 || dy_rel != 0.0) {
                              t.drop(id, ui.Prop.Y)
                          }
-@@ -797,6 +813,13 @@ pub fn start_tracks(decl: ui.engine.Decl, laid: ui.engine.Laid, prev: ui.engine.
-                         t.transition(id, ui.Prop.Alpha, ui.motion.Pose { x: seed_x, v: seed_v }, opacity, t_ns, style.transition)
+@@ -945,6 +967,13 @@ pub fn start_tracks(decl: ui.engine.Decl, laid: ui.engine.Laid, prev: ui.engine.
+                         t.transition(id, ui.Prop.Alpha, motion.Pose { x: seed_x, v: seed_v }, opacity, t_ns, style.transition)
                      }
                  }
 +                if returning && style.grows() {
 +                    if returning_pose(prev, id, t, t_ns) is .Some(p) {
-+                        t.transition(id, .Drawn, ui.motion.Pose { x: p.k, v: 0.0 }, 1.0, t_ns, style.transition)
-+                        if p.dx != 0.0 { t.transition(id, .X, ui.motion.Pose { x: p.dx, v: 0.0 }, 0.0, t_ns, style.transition) }
-+                        t.transition(id, .Y, ui.motion.Pose { x: p.dy, v: 0.0 }, 0.0, t_ns, style.transition)
++                        t.transition(id, .Drawn, motion.Pose { x: p.k, v: 0.0 }, 1.0, t_ns, style.transition)
++                        if p.dx != 0.0 { t.transition(id, .X, motion.Pose { x: p.dx, v: 0.0 }, 0.0, t_ns, style.transition) }
++                        t.transition(id, .Y, motion.Pose { x: p.dy, v: 0.0 }, 0.0, t_ns, style.transition)
 +                    }
 +                }
                  // Compare in local points so ancestor zoom cannot start a border or radius spring.
                  let old_scale = prev.scale_at(value)
                  if old_scale != 1.0 {
-@@ -810,10 +833,19 @@ pub fn start_tracks(decl: ui.engine.Decl, laid: ui.engine.Laid, prev: ui.engine.
+@@ -958,10 +987,19 @@ pub fn start_tracks(decl: ui.engine.Decl, laid: ui.engine.Laid, prev: ui.engine.
              }
              .None => {
                  let parent_new = p_node != ui.NO_NODE && prev_p is .None
@@ -1063,31 +1096,31 @@ index 3aec2b6f..f4c74e4b 100644
 +                let always = style.enter_always && prev.id.len() > 0u64
 +                if !hand_from(decl, i, l, style.transition, prev, mut t, t_ns) && (!parent_new || always) {
 +                    // A track holds where it starts until its time comes.
-+                    let t_ns = if style.enter_delay > 0.0 { ui.sat_add_u64(t_ns, (std.num.min<f32>(style.enter_delay, 60.0) * NS_PER_S).to_u64()) } else { t_ns }
++                    let t_ns = if style.enter_delay > 0.0 { std.u64.saturating_add(t_ns, (std.num.min<f32>(style.enter_delay, 60.0) * NS_PER_S).to_u64()) } else { t_ns }
 +                    if usable_scale(style.enter_scale) != 1.0 {
-+                        t.transition(id, .Drawn, ui.motion.Pose { x: style.enter_scale, v: 0.0 }, 1.0, t_ns, style.transition)
++                        t.transition(id, .Drawn, motion.Pose { x: style.enter_scale, v: 0.0 }, 1.0, t_ns, style.transition)
 +                    }
                      if style.fade_enter && !t.is_pinned(id, ui.Prop.Alpha) {
-                         t.transition(id, ui.Prop.Alpha, ui.motion.Pose { x: 0.0, v: 0.0 }, opacity, t_ns, style.transition)
+                         t.transition(id, ui.Prop.Alpha, motion.Pose { x: 0.0, v: 0.0 }, opacity, t_ns, style.transition)
                      }
 +                    if style.enter_dx != 0.0 && !t.is_pinned(id, ui.Prop.X) {
-+                        t.transition(id, ui.Prop.X, ui.motion.Pose { x: style.enter_dx, v: 0.0 }, 0.0, t_ns, style.transition)
++                        t.transition(id, ui.Prop.X, motion.Pose { x: style.enter_dx, v: 0.0 }, 0.0, t_ns, style.transition)
 +                    }
                      let enter_dy = style.enter_dy
                      if enter_dy != 0.0 && !t.is_pinned(id, ui.Prop.Y) {
-                         t.transition(id, ui.Prop.Y, ui.motion.Pose { x: enter_dy, v: 0.0 }, 0.0, t_ns, style.transition)
-@@ -1105,7 +1137,9 @@ pub fn keep_ghosts(decl: ui.engine.Decl, prev: ui.engine.Shown, mut t: ui.engine
+                         t.transition(id, ui.Prop.Y, motion.Pose { x: enter_dy, v: 0.0 }, 0.0, t_ns, style.transition)
+@@ -1337,7 +1375,9 @@ pub fn keep_ghosts(decl: ui.engine.Decl, prev: ui.engine.Shown, mut t: ui.engine
              // Skip empty text leaves (without active preedit) and empty/prewarm icon leaves.
              if (k is .Text && src_text == ui.NO_NODE && !use_preedit) || (k is .Icon && src_icon == ui.NO_NODE) { continue }
              if !has_tag(decl.shares, tag_of(prev.tags, j)) {
--                let exit_transition = prev.style[j].transition
+-                let exit_transition = if prev.style[j].transition is .Inherit {
 +                // What leaves as one fades as one.
 +                let whole = if leaving_with(prev, t, decl.id, j) is .Some(l) { l.exit } else { ui.Transition.Inherit }
-+                let exit_transition = if !(whole is .Inherit) { whole } else if !(prev.style[j].exit is .Inherit) { prev.style[j].exit } else { prev.style[j].transition }
-                 if exit_transition is .Snap { continue }
-                 let cur = t.at(id, ui.Prop.Alpha, t_ns)
-                 let (cur_a, cur_v) = prev.style[j].opacity_window.apply_pose(cur.x, cur.v)
-@@ -1123,6 +1157,7 @@ pub fn keep_ghosts(decl: ui.engine.Decl, prev: ui.engine.Shown, mut t: ui.engine
++                let exit_transition = if !(whole is .Inherit) { whole } else if !(prev.style[j].exit is .Inherit) { prev.style[j].exit } else if prev.style[j].transition is .Inherit {
+                     prev.exit_transition_at(j)
+                 } else {
+                     prev.style[j].transition
+@@ -1362,6 +1402,7 @@ pub fn keep_ghosts(decl: ui.engine.Decl, prev: ui.engine.Shown, mut t: ui.engine
              }
          }
      }
@@ -1096,48 +1129,10 @@ index 3aec2b6f..f4c74e4b 100644
  }
  
 diff --git a/pkg/ui/slab/slab.blood b/pkg/ui/slab/slab.blood
-index c8f03291..fd6585ed 100644
+index fffe0a83..db4e761f 100644
 --- a/pkg/ui/slab/slab.blood
 +++ b/pkg/ui/slab/slab.blood
-@@ -435,6 +435,37 @@ pub struct Style {
-     fade_exit: bool = false
-     /// Place direct children at their new positions on the same frame and skip child exit ghosts.
-     snap_children: bool = false
-+    /// How large the node and all that is in it is drawn while the pointer holds it down and is
-+    /// over it (`0.97` for a button); `1` leaves it. Down on `motion.INSTANT`, up
-+    /// on `motion.POP`. Drawing only: layout, hit testing and accessibility keep the resting size.
-+    /// Reduced motion turns it off.
-+    press_scale: f32 = 1.0
-+    /// How large the node is drawn as it comes in, growing to its size while it fades in
-+    /// (`fade_enter`) and travels (`enter_dy`), all on `transition`. With `fade_exit` it leaves the
-+    /// same way, its whole subtree as one, on `exit`.
-+    enter_scale: f32 = 1.0
-+    /// The point both scales keep in place, as shares of the width and the height: the middle, or the
-+    /// corner of a menu that hangs from its button.
-+    scale_x: f32 = 0.5
-+    scale_y: f32 = 0.5
-+    /// With `fade_enter`, it is wiped open from its top as it fades in, and with `fade_exit` shut again.
-+    enter_wipe: bool = false
-+    /// How far off to the side it comes from (`enter_dy` is the same from above or below).
-+    enter_dx: f32 = 0.0
-+    /// How far it travels as it fades out (`fade_exit`), its whole subtree with it. One that grows or is
-+    /// wiped open leaves by `enter_dy` without them.
-+    exit_dx: f32 = 0.0
-+    exit_dy: f32 = 0.0
-+    /// It only travels, as solid as it was: a pane that leaves over the window's edge.
-+    exit_solid: bool = false
-+    /// Seconds the entrance waits, for one after the other in a list.
-+    enter_delay: f32 = 0.0
-+    /// The entrance plays even when the parent comes in the same frame, as a popover's sheet does
-+    /// with the layer it lies in. Otherwise only the topmost new node plays one.
-+    enter_always: bool = false
-+    /// The curve a `fade_exit` runs on where it is not `transition`'s, for its whole subtree when it
-+    /// has an `enter_scale` or `enter_wipe`.
-+    exit: ui.Transition = ui.Transition.Inherit
-     /// Draw keyboard focus around this shape instead of the larger action box.
-     focus_for: ui.Id = ui.NO_KEY
-     enter_dy: f32 = 0.0
-@@ -794,6 +825,7 @@ pub fn Decl.intern_style(mut d: Decl, node: u32, s: ui.Style) -> u32 {
+@@ -183,6 +183,7 @@ pub fn Decl.intern_style(mut d: Decl, node: u32, s: ui.Style) -> u32 {
      let slot = d.styles.len().to_u32()
      d.styles.push(s)
      if s.overlay { d.has_overlay = true }
@@ -1145,27 +1140,27 @@ index c8f03291..fd6585ed 100644
      d.palette.buckets[b] = StyleBucket { gen: d.palette.gen, slot }
      d.palette.tail_node = node
      d.palette.tail_bucket = b
-@@ -993,6 +1025,8 @@ pub struct Decl {
-     /// Conservative latch: `true` once any `Style` with `overlay == true` is interned since `clear`.
-     /// Private-tail truncation never clears it; `Decl.clear` resets it to `false`.
-     has_overlay: bool = false
+@@ -268,6 +269,8 @@ pub struct Decl {
+     pub has_overlay: bool = false
+     /// Duration scale for the Android keyboard-focus state-layer fade (`<= 0` snaps).
+     pub focus_fade_scale: f32 = 1.0
 +    /// The same latch for `press_scale` and `enter_scale`.
 +    has_scale: bool = false
      /// Nodes whose fixed axes participate in placement springs, in declaration order.
-     sprung: Vec<u32>
-     /// Owner generation paired with this declaration; zero for unowned decoration.
-@@ -1173,6 +1207,7 @@ pub fn Decl.clear(mut d: ui.engine.Decl) {
-     d.keys.clear()
-     d.has_routes = false
+     pub sprung: Vec<u32>
+     /// Lazy node-indexed signed logical horizontal margins; empty (0 B) until the first non-zero
+@@ -542,6 +545,7 @@ pub fn Decl.clear(mut d: ui.engine.Decl) {
+     d.has_scene_editors = false
      d.has_overlay = false
+     d.focus_fade_scale = 1.0
 +    d.has_scale = false
      d.sprung.clear()
-     d.owner_gen.clear()
-     d.styles.push(ui.Style.plain())
-@@ -1305,6 +1340,10 @@ pub struct Shown {
-     /// Each row's sampled `Style`, the ghost's copy of the surface it fades.
-     style: Vec<ui.Style>
-     tags: Vec<ui.engine.Share>
+     d.margins.clear()
+     d.margin_count = 0u64
+@@ -789,6 +793,10 @@ pub struct Shown {
+     /// Kept separate from `style` so `prev.style[..].transition` stays the node's own opt-in.
+     priv exit_transition: Vec<ui.Transition> = []
+     pub tags: Vec<ui.engine.Share>
 +    /// What is drawn larger or smaller than laid out (`motion/scale.blood`), outer before inner.
 +    drawn: Vec<ui.engine.ScaledRows> = []
 +    /// What will shrink away when it goes, and what is doing so.
@@ -1173,18 +1168,18 @@ index c8f03291..fd6585ed 100644
      /// Deduplicated projection-time window-space active clip rectangles indexed by both
      /// `StrokeInst.meta[0]` and `TriInst.meta[0]`. Post-projection mutations to `shown.presented`
      /// or `shown.clip` do not automatically shift interned `shown.clips` slots, revive primitives
-@@ -1384,6 +1423,8 @@ pub fn Shown.new(cap: u64) -> ui.engine.Shown {
-         state: Vec.with_capacity<u8>(rows_cap)
+@@ -892,6 +900,8 @@ pub fn Shown.new(cap: u64) -> ui.engine.Shown {
          style: Vec.with_capacity<ui.Style>(rows_cap)
-         tags: Vec.with_capacity<ui.engine.Share>(sub_cap(cap, 16u64, cap))
+         exit_transition: Vec.with_capacity<ui.Transition>(rows_cap)
+         tags: Vec.with_capacity<ui.engine.Share>(base.tags)
 +        drawn: Vec.with_capacity<ui.engine.ScaledRows>(sub_cap(cap, 16u64, cap))
 +        leaves: Vec.with_capacity<ui.engine.Leaving>(sub_cap(cap, 16u64, cap))
-         clips: Vec.with_capacity<ui.Rect>(sub_cap(cap, 64u64, cap))
-         clip_slot_radii: Vec.with_capacity<[f32; 4]>(sub_cap(cap, 64u64, cap))
+         clips: Vec.with_capacity<ui.Rect>(base.clips)
+         clip_slot_radii: Vec.with_capacity<[f32; 4]>(base.clips)
          live: Vec.new<ui.engine.StrokeInst>()
-@@ -1415,6 +1456,8 @@ pub fn Shown.clear(mut s: ui.engine.Shown) {
-     s.state.clear()
+@@ -1012,6 +1022,8 @@ pub fn Shown.clear(mut s: ui.engine.Shown) {
      s.style.clear()
+     s.exit_transition.clear()
      s.tags.clear()
 +    s.drawn.clear()
 +    s.leaves.clear()
@@ -1192,10 +1187,10 @@ index c8f03291..fd6585ed 100644
      s.clip_slot_radii.clear()
      s.live.clear()
 diff --git a/pkg/ui/slab_motion_tests.blood b/pkg/ui/slab_motion_tests.blood
-index 81b636d1..c85ee5e1 100644
+index fbbc08d2..fa8931ad 100644
 --- a/pkg/ui/slab_motion_tests.blood
 +++ b/pkg/ui/slab_motion_tests.blood
-@@ -784,16 +784,16 @@ test "folded motion proofs: 1000 C1 retargets zero-alloc, jiggle detection, asse
+@@ -787,16 +787,16 @@ test "folded motion proofs: 1000 C1 retargets zero-alloc, jiggle detection, asse
      assert sc.pops == 1u64 && !sc.ok()
  }
  
@@ -1215,7 +1210,7 @@ index 81b636d1..c85ee5e1 100644
          .Shared | .Scroll | .Width | .Height | .OffsetW | .OffsetH => false
      }
  }
-@@ -817,6 +817,7 @@ priv fn prop_slot_index(p: ui.Prop) -> u64 {
+@@ -820,6 +820,7 @@ priv fn prop_slot_index(p: ui.Prop) -> u64 {
          .OffsetH => 14u64,
          .Scale => 15u64,
          .Rotation => 16u64,
@@ -1223,11 +1218,53 @@ index 81b636d1..c85ee5e1 100644
      }
  }
  
+diff --git a/pkg/ui/style.blood b/pkg/ui/style.blood
+index 7db95687..26231649 100644
+--- a/pkg/ui/style.blood
++++ b/pkg/ui/style.blood
+@@ -333,6 +333,37 @@ pub struct Style {
+     pub fade_exit: bool = false
+     /// Place direct children at their new positions on the same frame and skip child exit ghosts.
+     pub snap_children: bool = false
++    /// How large the node and all that is in it is drawn while the pointer holds it down and is
++    /// over it (`0.97` for a button); `1` leaves it. Down on `motion.INSTANT`, up
++    /// on `motion.POP`. Drawing only: layout, hit testing and accessibility keep the resting size.
++    /// Reduced motion turns it off.
++    pub press_scale: f32 = 1.0
++    /// How large the node is drawn as it comes in, growing to its size while it fades in
++    /// (`fade_enter`) and travels (`enter_dy`), all on `transition`. With `fade_exit` it leaves the
++    /// same way, its whole subtree as one, on `exit`.
++    pub enter_scale: f32 = 1.0
++    /// The point both scales keep in place, as shares of the width and the height: the middle, or the
++    /// corner of a menu that hangs from its button.
++    pub scale_x: f32 = 0.5
++    pub scale_y: f32 = 0.5
++    /// With `fade_enter`, it is wiped open from its top as it fades in, and with `fade_exit` shut again.
++    pub enter_wipe: bool = false
++    /// How far off to the side it comes from (`enter_dy` is the same from above or below).
++    pub enter_dx: f32 = 0.0
++    /// How far it travels as it fades out (`fade_exit`), its whole subtree with it. One that grows or is
++    /// wiped open leaves by `enter_dy` without them.
++    pub exit_dx: f32 = 0.0
++    pub exit_dy: f32 = 0.0
++    /// It only travels, as solid as it was: a pane that leaves over the window's edge.
++    pub exit_solid: bool = false
++    /// Seconds the entrance waits, for one after the other in a list.
++    pub enter_delay: f32 = 0.0
++    /// The entrance plays even when the parent comes in the same frame, as a popover's sheet does
++    /// with the layer it lies in. Otherwise only the topmost new node plays one.
++    pub enter_always: bool = false
++    /// The curve a `fade_exit` runs on where it is not `transition`'s, for its whole subtree when it
++    /// has an `enter_scale` or `enter_wipe`.
++    pub exit: ui.Transition = ui.Transition.Inherit
+     /// Draw keyboard focus around this shape instead of the larger action box.
+     pub focus_for: ui.Id = ui.NO_KEY
+     pub enter_dy: f32 = 0.0
 diff --git a/pkg/ui/window/live_box.blood b/pkg/ui/window/live_box.blood
-index 28c29a06..3f124b1c 100644
+index a6797f60..6d3baa75 100644
 --- a/pkg/ui/window/live_box.blood
 +++ b/pkg/ui/window/live_box.blood
-@@ -65,6 +65,8 @@ fn live_bindings_ok(d: ui.engine.Decl, s: ui.engine.Shown) -> bool {
+@@ -30,6 +30,8 @@ pub fn live_bindings_ok(d: ui.engine.Decl, s: ui.engine.Shown) -> bool {
          if i < next || i >= d.len() || i >= s.id.len() || item.node >= s.exiting_from { return false }
          if d.id[i] != s.id[i] || d.kind[i] != s.kind[i] || !ui.engine.live_group(s.kind[i]) { return false }
          let st = s.style[i]
@@ -1237,24 +1274,15 @@ index 28c29a06..3f124b1c 100644
              return false
          }
 diff --git a/pkg/ui/window/reserve.blood b/pkg/ui/window/reserve.blood
-index 9f3acf8f..7896f768 100644
+index 67d76aaf..76dfb2b8 100644
 --- a/pkg/ui/window/reserve.blood
 +++ b/pkg/ui/window/reserve.blood
-@@ -459,7 +459,7 @@ pub fn ensure_track_capacity(
-             let any_style_motion = false
-             for si in 0u64..d.styles.len() {
-                 let st = d.styles[si]
--                if !(st.transition is .Snap) && (st.animate || st.transition is .Curve(_) || st.fade_enter || st.enter_dy != 0.0) {
-+                if !(st.transition is .Snap) && (st.animate || st.transition is .Curve(_) || st.fade_enter || st.enter_dy != 0.0 || st.enter_dx != 0.0 || st.scales()) {
-                     any_style_motion = true
-                     break
-                 }
-@@ -473,6 +473,8 @@ pub fn ensure_track_capacity(
+@@ -450,6 +450,8 @@ pub fn ensure_track_capacity(
                          } else {
-                             if st.fade_enter { add = ui.sat_add_u64(add, 1u64) }
-                             if st.enter_dy != 0.0 { add = ui.sat_add_u64(add, 1u64) }
-+                            if st.enter_dx != 0.0 { add = ui.sat_add_u64(add, 1u64) }
-+                            if st.scales() { add = ui.sat_add_u64(add, 1u64) }
+                             if st.fade_enter { add = std.u64.saturating_add(add, 1u64) }
+                             if st.enter_dy != 0.0 { add = std.u64.saturating_add(add, 1u64) }
++                            if st.enter_dx != 0.0 { add = std.u64.saturating_add(add, 1u64) }
++                            if st.scales() { add = std.u64.saturating_add(add, 1u64) }
                          }
                      }
                  }

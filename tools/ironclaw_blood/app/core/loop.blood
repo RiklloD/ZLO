@@ -279,7 +279,7 @@ pub struct Shot { pub path: str, pub turns: u64 = 30, pub retina: bool = false, 
 /// A window that is not `shown`, a picture, counts as the one in front.
 fn declare(s: zlo.State, mut sh: ui.app.Shell<u8, zlo.Msg>, wake: zlo.host.Wake, doors: Doors, shown: bool) {
     sh.window_with(0, "ZLO", ui.app.WindowSpec {
-        kind: .Standard { initial_size: ui.app.Size.new(s.window.w, s.window.h), initial_origin: s.window.at, min: .Some(ui.app.Size.new(720.0, 480.0)) }
+        kind: .Standard { initial_size: ui.Size.new(s.window.w, s.window.h), initial_origin: s.window.at, min: .Some(ui.Size.new(720.0, 480.0)) }
         theme: if s.l.p.light { .Light } else { .Dark }
         motion: if s.l.reduced { .Reduced } else { .Full }
         state_fade: s.l.tune.hover
@@ -377,7 +377,7 @@ fn pointer(scene: ui.Scene<zlo.Msg>, id: ui.Id) -> u64 {
     let button = scene.slab.v.decl.kind[node.to_u64()] is .Button
     if zlo.mission.picking.under(scene, id) { return 2 }
     for m in scene.slab.v.decl.marks {
-        if m.node == node && (m.decorative || (m.input_handler && !button) || m.flags & ui.DISABLED != 0) { return if m.multiline_field { 2 } else { 0 } }
+        if m.node == node && (m.decorative || (m.input_mask != 0u16 && !button) || m.flags & ui.DISABLED != 0) { return if m.multiline_field { 2 } else { 0 } }
     }
     1
 }

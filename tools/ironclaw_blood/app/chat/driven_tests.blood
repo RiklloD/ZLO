@@ -424,7 +424,7 @@ test "a pasted token goes once and is kept nowhere, and one that was refused is 
         frame_of(mut s, "projection_update", "{'run_status':{'run_id':'$RUN','status':'blocked_auth'}},{'gate':{'run_id':'$RUN','gate_kind':'auth','gate_ref':'g1','headline':'Connect','auth_context':{'challenge_kind':'manual_token','provider':'github'}}}")
         s.jobs.clear()
         let gate = zlo.client.auth.TokenGate { thread_id: "t1", run_id: RUN, gate_ref: "g1", provider: "github" }
-        let paste = ui.FieldChange { operation: .Type, selection: ui.FieldSelection { anchor: 0, caret: 0 }, text: " ghp_x " }
+        let paste = ui.FieldChange { operation: .Type, selection: ui.doc.Selection { anchor: 0, caret: 0 }, text: " ghp_x " }
         // An empty field sends nothing.
         zlo.on(mut s, .Chat(.At { no, say: .Gate(.PasteSend { gate: gate.clone() }) }))
         assert tokens(s) == 0

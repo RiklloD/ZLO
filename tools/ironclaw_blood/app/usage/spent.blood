@@ -9,7 +9,7 @@ priv const CHART_H: f32 = 160.0
 priv const LEFT_W: f32 = 260.0
 priv const TILE_LEAST: f32 = 110.0
 /// Every part of the chart settles on this when the metric or the period changes.
-priv const MORPH: ui.motion.Token = ui.motion.REFLOW
+priv const MORPH: motion.Token = motion.REFLOW
 
 @derive(Copy)
 pub struct Sum {

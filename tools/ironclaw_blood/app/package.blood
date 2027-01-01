@@ -10,9 +10,12 @@ Package {
         Dep { name: "image", source: .Blood },
         Dep { name: "math.tex", source: .Blood },
         Dep { name: "mermaid", source: .Blood },
+        Dep { name: "motion", source: .Blood },
         Dep { name: "svg", source: .Blood },
         Dep { name: "ui", allow_ffi: true },
         Dep { name: "ui.app", allow_ffi: true },
+        Dep { name: "ui.authority" },
+        Dep { name: "ui.doc" },
         Dep { name: "ui.tokens" },
         Dep { name: "zlo.client", allow_ffi: true, caps: [.Fs, .Net, .Process, .Env, .Stdio, .Clock, .Random, .Scheduler] },
         Dep { name: "zlo.host", allow_ffi: true },
@@ -20,4 +23,6 @@ Package {
         Dep { name: "zlo.speech", allow_ffi: true },
         Dep { name: "zlo.tls", allow_ffi: true, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] },
     ]
+    // No C of its own: `zlo.main` hands `std.os.Libc` on to `zlo.tls`, which takes back a socket by its number on Windows.
+    ffi: Ffi { symbols: [] }
 }

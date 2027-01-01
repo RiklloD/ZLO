@@ -31,7 +31,7 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>) {
     let waits = s.mission.store.map.attention.any({ a => !zlo.mission.model.is_broken(a) })
     let at = zlo.mission.desk.PLACES.find_index({ x => picked is .Some(k) && k == x })
     let mark = v.spring("mark", (at ?? 0).to_f32(), s.l.pill())
-    let shown = v.spring("shown", if at is .Some(_) { 1.0 } else { 0.0 }, ui.motion.SNAP)
+    let shown = v.spring("shown", if at is .Some(_) { 1.0 } else { 0.0 }, motion.SNAP)
     v.stack("mc-desk-tabs", ui.Box { h: .Fixed { pt: H + 4.0 }, pad: ui.Insets { left: INSET, right: INSET, top: 4.0 } }) { mut v =>
         if shown > 0.01 {
             v.row("wash", ui.Box { h: .Fill, pad: ui.Insets { left: mark * w } }) { mut v =>

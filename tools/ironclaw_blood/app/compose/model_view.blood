@@ -95,7 +95,7 @@ priv fn rail(s: zlo.State, mut v: ui.View<zlo.Msg>, p: zlo.compose.model.Picker)
     let all = p.offered(s.prefs.provider_order)
     let tabs = p.tabs(s.prefs.provider_order)
     let at = tabs.find_index({ t => t == p.rail }) ?? 1
-    let y = v.spring("rail-at", at.to_f32() * RAIL_STEP, ui.motion.GLIDE)
+    let y = v.spring("rail-at", at.to_f32() * RAIL_STEP, motion.GLIDE)
     v.scroll("rail", ui.Box { style: zlo.kit.soft(mut v, 16.0), w: .Fixed { pt: RAIL_ITEM + 2.0 * RAIL_PAD }, h: .Fill, pad: ui.Insets.all(RAIL_PAD) }) { mut v =>
         v.stack("tabs", ui.Box { w: .Fill, h: .Fixed { pt: tabs.len().to_f32() * RAIL_STEP } }) { mut v =>
             v.col("plate", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { top: y } }) { mut v =>
@@ -205,7 +205,7 @@ priv fn thinking(s: zlo.State, mut v: ui.View<zlo.Msg>, p: zlo.compose.model.Pic
     let level = p.level()
     let at = all.find_index({ e => e == level }) ?? 0
     let to = p.drag ?? at.to_f32() / last
-    let part = v.spring("knob", to, if p.drag.is_some() { ui.motion.LEAD } else { ui.motion.GLIDE })
+    let part = v.spring("knob", to, if p.drag.is_some() { motion.LEAD } else { motion.GLIDE })
     let shown = if p.drag.is_some() { std.f32.round(to * last).to_u64() } else { at }
     let thread = p.thread
     zlo.kit.hairline(mut v, "over-thinking", c.border.on(c.card))

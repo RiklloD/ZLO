@@ -4,8 +4,11 @@ Package {
     caps: []
     deps: [
         Dep { name: "md", source: .Blood },
+        Dep { name: "motion", source: .Blood },
         Dep { name: "syntax", source: .Blood },
         Dep { name: "ui", allow_ffi: true },
+        Dep { name: "ui.authority" },
+        Dep { name: "ui.doc" },
         Dep { name: "ui.tokens" },
     ]
 }

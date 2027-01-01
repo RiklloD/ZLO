@@ -11,30 +11,27 @@ priv const PART: u64 = 32_768
 
 priv fn went(e: std.sys.IoError) -> Went { if e.kind is .WouldBlock { .Later } else { .Gone } }
 
-priv fn send(raw: i32, data: std.bytes.Bytes) -> Went needs { std.sys.Net } {
+priv fn send(raw: i32, data: std.bytes.Bytes) -> Went needs { std.os.Libc, std.sys.Net } {
     let fd = std.os.from_raw(raw)
     let how: Went = try { .Some(std.sys.Net.send_from(fd, data, 0)?) } catch { e => went(e) }
     let _ = std.os.into_raw(move fd)
     how
 }
 
-priv fn receive(raw: i32, mut into: std.bytes.Bytes) -> Went needs { std.sys.Net } {
+priv fn receive(raw: i32, mut into: std.bytes.Bytes) -> Went needs { std.os.Libc, std.sys.Net } {
     let fd = std.os.from_raw(raw)
     let how: Went = try { .Some(std.sys.Net.recv_upto(fd, mut into, PART)?) } catch { e => went(e) }
     let _ = std.os.into_raw(move fd)
     how
 }
 
-fn never_wait(raw: i32) -> bool needs { std.sys.Net } {
-    let fd = std.os.from_raw(raw)
-    let done = try { std.sys.Net.set_nonblocking(fd, true)?; true } catch { std.sys.IoError { .. } => false }
-    let _ = std.os.into_raw(move fd)
-    done
+fn never_wait(fd: std.os.Fd) -> bool needs { std.sys.Net } {
+    try { std.sys.Net.set_nonblocking(fd, true)?; true } catch { std.sys.IoError { .. } => false }
 }
 
 /// Sends what waits to go out, as much as the socket takes now: false when it takes nothing more yet, and none when
 /// the connection is gone.
-priv fn flush(conn: u64, raw: i32) -> Option<bool> needs { Native, std.sys.Net } {
+priv fn flush(conn: u64, raw: i32) -> Option<bool> needs { Native, std.os.Libc, std.sys.Net } {
     if std.os.target() != .Windows { return .None }
     let part: Vec<u8> = Vec.zeroed_u8(PART)
     loop {
@@ -52,7 +49,7 @@ priv fn flush(conn: u64, raw: i32) -> Option<bool> needs { Native, std.sys.Net }
 }
 
 /// Does what the answer `r` asks for, for `wait_ms` at most; false for an answer that asks for nothing.
-fn carry(conn: u64, r: i64, wait_ms: i64) -> bool needs { Native, std.sys.Net, std.sys.Poll } {
+fn carry(conn: u64, r: i64, wait_ms: i64) -> bool needs { Native, std.os.Libc, std.sys.Net, std.sys.Poll } {
     if std.os.target() != .Windows || r != NEEDS_IN && r != NEEDS_OUT { return false }
     let at = Native.socket(conn)
     if at < 0 { return false }
@@ -86,7 +83,7 @@ priv fn ready(raw: i32, what: std.sys.InterestFlag, ms: i64) needs { std.sys.Pol
 }
 
 /// Says goodbye as far as the socket takes it at once, and closes it.
-fn hang_up(conn: u64) needs { Native, std.sys.Net } {
+fn hang_up(conn: u64) needs { Native, std.os.Libc, std.sys.Net } {
     if std.os.target() != .Windows { return }
     let at = Native.socket(conn)
     if at >= 0 && Native.bye(conn) == 0 { let _ = flush(conn, at.to_i32()) }

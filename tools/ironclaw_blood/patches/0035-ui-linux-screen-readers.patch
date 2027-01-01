@@ -25,20 +25,10 @@ Tests: `a11y_tests.blood`, and `dev/reader-check` of ZLO, which asks the adapter
 checker. To hear a real window: `dev/xdrive --reader`.
 
 diff --git a/pkg/ui/a11y.blood b/pkg/ui/a11y.blood
-index 49f6484b..0c1c30e7 100644
+index da75d514..acc33f3a 100644
 --- a/pkg/ui/a11y.blood
 +++ b/pkg/ui/a11y.blood
-@@ -86,13 +86,18 @@ pub const READ_ONLY: u8 = 32u8
- /// Not for a screen reader: the Tab key passes the node by. A text whose words can be selected listens to the
- /// pointer and may hold the keyboard, and is still no stop on the way through a page.
- pub const PASSED: u8 = 64u8
-+/// A text that begins a part of the page: readers go from one to the next.
-+pub const HEADING: u8 = 128u8
-+/// With `View.describe_field`: it takes more than one line. No field is a heading.
-+pub const LINES: u8 = 128u8
- 
- namespace ui.engine
- 
+@@ -83,7 +83,8 @@ priv fn clamp_u32(v: u64) -> u32 {
  /// One node as a screen reader sees it. `parent` is its nearest emitted ancestor (`Id.none()` at
  /// the root); its label and value are bytes of its tree's `bytes`, each with its hash for the
  /// diff; `bounds` is its emitted visible rect relative to its emitted parent's origin (or window
@@ -48,37 +38,55 @@ index 49f6484b..0c1c30e7 100644
  /// count, realized or not; every other node is 0 of 0.
  @derive(Copy)
  pub struct Sem {
-@@ -893,6 +898,7 @@ priv fn build(decl: ui.engine.Decl, shown: ui.engine.Shown, voice: ui.Id, mut a:
-         let is_dialog = false
-         let is_draggable = false
+@@ -993,6 +994,7 @@ priv fn build(decl: ui.engine.Decl, shown: ui.engine.Shown, voice: ui.Id, mut a:
          let is_input_handler = false
+         let is_right_click = false
+         let explicit_label = Option<(u32, u32)>.None
 +        let own_field: Option<ui.engine.Mark> = .None
          let field_label = Option<(u32, u32)>.None
+         let alt_label = Option<(u32, u32)>.None
          let flags: u8 = 0u8
-         let vat: u32 = 0u32
-@@ -910,8 +916,10 @@ priv fn build(decl: ui.engine.Decl, shown: ui.engine.Shown, voice: ui.Id, mut a:
-                 is_draggable = is_draggable || mk.draggable
-                 is_input_handler = is_input_handler || mk.input_handler
+@@ -1022,13 +1024,15 @@ priv fn build(decl: ui.engine.Decl, shown: ui.engine.Shown, voice: ui.Id, mut a:
+                     explicit_label = .Some((mk.value_at, mk.value_len))
+                 }
                  if mk.field_label is .Some(_) { field_label = mk.field_label }
--                flags = flags | (mk.flags & 63u8)
--                if mk.value_len > 0u32 {
 +                if mk.text is .Some(_) { own_field = .Some(mk) }
 +                is_heading = is_heading || (mk.text is .None && (mk.flags & ui.HEADING) != 0u8)
+                 if mk.is_switch || mk.extra == MARK_RADIO {
+                     is_switch = mk.is_switch
+                     is_radio = !mk.is_switch
+                     flags = flags & (255u8 ^ ui.CHECKED)
+                 }
+-                flags = flags | (mk.flags & 63u8)
+-                if mk.extra == 0u8 && mk.value_len > 0u32 {
 +                flags = flags | (mk.flags & (if mk.text is .Some(_) { 63u8 | ui.LINES } else { 63u8 }))
-+                if mk.value_len > 0u32 && (mk.text is .Some(_) || (mk.flags & ui.PASSED) == 0u8) {
++                if mk.extra == 0u8 && mk.value_len > 0u32 && (mk.text is .Some(_) || (mk.flags & ui.PASSED) == 0u8) {
                      vat = mk.value_at
                      vlen = mk.value_len
                  }
-@@ -1033,12 +1041,14 @@ priv fn build(decl: ui.engine.Decl, shown: ui.engine.Shown, voice: ui.Id, mut a:
-                 a11y_emitted_ancestor_overflow(decl, shown, a.curr.ids, p, origins)
+@@ -1063,8 +1067,9 @@ priv fn build(decl: ui.engine.Decl, shown: ui.engine.Shown, voice: ui.Id, mut a:
+         let seat: Seat = if is_heading { .Header } else if a.seat.len() == 0 { .Plain } else { a.seat[i] }
+         let action_click = non_scroll_routes && decl.msg[i] is .Some
+         let raw_llen = if k is .Text || k is .Button { decl.text_len[i] } else { 0u32 }
++        let written: Option<(u32, u32)> = if own_field is .Some(mk) { mk.text } else { .None }
+         let (label_at, label_len) = explicit_label
+-            ?? (field_label ?? (alt_label ?? (decl.text_at[i], raw_llen)))
++            ?? (field_label ?? written ?? (alt_label ?? (decl.text_at[i], raw_llen)))
+         if decl.has_routes && (k is ui.engine.Kind.Text) && label_len > 0u32
+             && !is_interactive && a.vis_text.len() < ui.NO_NODE.to_u64() {
+             let te = a11y_edges_from_rect(area)
+@@ -1096,7 +1101,7 @@ priv fn build(decl: ui.engine.Decl, shown: ui.engine.Shown, voice: ui.Id, mut a:
              }
-             let raw_llen = if k is ui.engine.Kind.Text || k is ui.engine.Kind.Button { decl.text_len[i] } else { 0u32 }
--            let (label_at, label_len) = field_label ?? (decl.text_at[i], raw_llen)
-+            let written: Option<(u32, u32)> = if own_field is .Some(mk) { mk.text } else { Option.None }
-+            let (label_at, label_len) = field_label ?? written ?? (decl.text_at[i], raw_llen)
+         }
+         if origins.sp > 0u64 { origins.pop_to(i) }
+-        let role: Option<ui.engine.Role> = if field_label is .Some(_) {
++        let role: Option<ui.engine.Role> = if field_label is .Some(_) || written is .Some(_) {
+             .Some(.TextField)
+         } else if is_switch {
+             .Some(.Switch)
+@@ -1136,8 +1141,9 @@ priv fn build(decl: ui.engine.Decl, shown: ui.engine.Shown, voice: ui.Id, mut a:
+             }
              let (lat, llen) = if label_len != 0u32 { put_text(mut a.curr, decl.bytes, label_at, label_len) } else { (0u32, 0u32) }
--            let final_role = if field_label is .Some(_) { ui.engine.Role.TextField } else if is_switch { ui.engine.Role.Switch } else if is_dialog { ui.engine.Role.Dialog } else { value }
-+            let final_role = if field_label is .Some(_) || written is .Some(_) { ui.engine.Role.TextField } else if is_heading { ui.engine.Role.Heading } else if is_switch { ui.engine.Role.Switch } else if is_dialog { ui.engine.Role.Dialog } else { value }
              let (vstart, vcopied) = if vlen == 0u32 { (0u32, 0u32) } else { put_text(mut a.curr, decl.bytes, vat, vlen) }
 -            let pos: u64 = if seat is ui.engine.Seat.Row { pos, of: _ } { pos } else { 0 }
 -            let of: u64 = if seat is ui.engine.Seat.Row { pos: _, of } { of } else { 0 }
@@ -88,17 +96,18 @@ index 49f6484b..0c1c30e7 100644
              let id = decl.id[i]
              if id == voice { saw_voice = true }
              a.curr.ids.push(id)
-@@ -1208,7 +1218,8 @@ fn mark_signature(decl: Decl) -> u64 {
+@@ -1324,8 +1330,9 @@ pub fn mark_signature(decl: Decl) -> u64 {
              | (if mark.field_label is .Some(_) { 16u64 } else { 0u64 })
              | (if mark.draggable { 32u64 } else { 0u64 })
-             | (if mark.input_handler { 64u64 } else { 0u64 })
+             | (if mark.input_mask != 0u16 { 64u64 } else { 0u64 })
 -            | (if mark.is_heading { 128u64 } else { 0u64 })
 +            | (if mark.is_heading || (mark.text is .None && (mark.flags & ui.HEADING) != 0u8) { 128u64 } else { 0u64 })
+             | (if mark.right_click is .Some(_) { 256u64 } else { 0u64 })
 +            | (if mark.text is .Some(_) { 65536u64 | (mark.caret.to_u64() << 20u64) | (mark.anchor.to_u64() << 42u64) } else { 0u64 })
          h = (h ^ mark.node.to_u64()).wrapping_mul(std.hash.FNV_PRIME)
-         h = (h ^ ((mark.flags.to_u64() << 8u64) | bits)).wrapping_mul(std.hash.FNV_PRIME)
-         if mark.field_label is .Some((lat, llen)) {
-@@ -1403,7 +1414,7 @@ pub fn Access.speak(a: ui.engine.Access, id: ui.Id) -> str {
+         let packed = (mark.input_mask.to_u64() << 32u64)
+             | (extra.to_u64() << 24u64)
+@@ -1526,7 +1533,7 @@ pub fn Access.speak(a: ui.engine.Access, id: ui.Id) -> str {
          if (value.flags & ui.SELECTED) != 0u8 { out.push(", selected") }
          if (value.flags & ui.DISABLED) != 0u8 { out.push(", dimmed") }
          if (value.flags & ui.READ_ONLY) != 0u8 { out.push(", read-only") }
@@ -108,7 +117,7 @@ index 49f6484b..0c1c30e7 100644
              out.push_u64(value.pos_in_set)
              out.push(" of ")
 diff --git a/pkg/ui/linux/a11y_linux.c b/pkg/ui/linux/a11y_linux.c
-index 6985d9fc..39b59bf2 100644
+index 6985d9fc..8a57178e 100644
 --- a/pkg/ui/linux/a11y_linux.c
 +++ b/pkg/ui/linux/a11y_linux.c
 @@ -1,8 +1,13 @@
@@ -156,7 +165,7 @@ index 6985d9fc..39b59bf2 100644
 +#define NONE UINT32_MAX
 +
 +// AtspiRole and AtspiStateType, as far as they are used.
-+enum { ROLE_DIALOG = 16, ROLE_FRAME = 23, ROLE_LABEL = 29, ROLE_LIST = 31, ROLE_LIST_ITEM = 32, ROLE_PANEL = 39, ROLE_SCROLL_PANE = 49,
++enum { ROLE_DIALOG = 16, ROLE_FRAME = 23, ROLE_IMAGE = 27, ROLE_RADIO = 44, ROLE_LABEL = 29, ROLE_LIST = 31, ROLE_LIST_ITEM = 32, ROLE_PANEL = 39, ROLE_SCROLL_PANE = 49,
 +       ROLE_TABLE = 55, ROLE_TOGGLE = 62, ROLE_BUTTON = 43, ROLE_PARAGRAPH = 73, ROLE_APPLICATION = 75, ROLE_EMBEDDED = 78, ROLE_ENTRY = 79, ROLE_HEADING = 83 };
 +enum { ST_ACTIVE = 1, ST_CHECKED = 4, ST_DEFUNCT = 6, ST_EDITABLE = 7, ST_ENABLED = 8, ST_EXPANDABLE = 9, ST_EXPANDED = 10, ST_FOCUSABLE = 11, ST_FOCUSED = 12,
 +       ST_MODAL = 16, ST_MULTI_LINE = 17, ST_SELECTABLE = 22, ST_SELECTED = 23, ST_SENSITIVE = 24, ST_SHOWING = 25, ST_SINGLE_LINE = 26, ST_VISIBLE = 30,
@@ -299,7 +308,7 @@ index 6985d9fc..39b59bf2 100644
 +static bool is_passage(const Node *e) { return e->n.role == UI_A11Y_ROLE_GROUP && (e->n.flags & UI_A11Y_FLAG_READ_ONLY) != 0u && e->value; }
 +
 +static bool is_words(const Node *e) { return e->n.role == UI_A11Y_ROLE_LABEL || e->painted; }
-+static bool is_control(const Node *e) { return e->n.role == UI_A11Y_ROLE_BUTTON || e->n.role == UI_A11Y_ROLE_SWITCH || e->n.role == UI_A11Y_ROLE_TEXT_FIELD; }
++static bool is_control(const Node *e) { return e->n.role == UI_A11Y_ROLE_BUTTON || e->n.role == UI_A11Y_ROLE_SWITCH || e->n.role == UI_A11Y_ROLE_RADIO_BUTTON || e->n.role == UI_A11Y_ROLE_TEXT_FIELD; }
 +
 +// The words `of` with nothing about where they come from: apps begin a tooltip with a word joiner.
 +static const char *plain(const char *of) { return of && strncmp(of, "\xE2\x81\xA0", 3) == 0 ? of + 3 : of ? of : ""; }
@@ -498,7 +507,7 @@ index 6985d9fc..39b59bf2 100644
  bool ui_linux_a11y_update(
      UiLinuxA11y *a,
      const UiA11yNode *nodes, uint64_t node_count,
-@@ -129,116 +322,916 @@ bool ui_linux_a11y_update(
+@@ -129,116 +322,920 @@ bool ui_linux_a11y_update(
      const uint8_t *text_bytes, uint64_t text_len,
      uint64_t focus_id, bool focus_changed
  ) {
@@ -721,6 +730,8 @@ index 6985d9fc..39b59bf2 100644
 +        case UI_A11Y_ROLE_SWITCH:      return ROLE_TOGGLE;
 +        case UI_A11Y_ROLE_DIALOG:      return ROLE_DIALOG;
 +        case UI_A11Y_ROLE_EMBED:       return ROLE_EMBEDDED;
++        case UI_A11Y_ROLE_RADIO_BUTTON: return ROLE_RADIO;
++        case UI_A11Y_ROLE_IMAGE:       return ROLE_IMAGE;
 +        default:                       return is_passage(e) ? ROLE_PARAGRAPH : e->painted ? ROLE_LABEL : ROLE_PANEL;
 +    }
 +}
@@ -729,6 +740,8 @@ index 6985d9fc..39b59bf2 100644
 +    switch (role) {
 +        case ROLE_DIALOG: return "dialog";
 +        case ROLE_FRAME: return "frame";
++        case ROLE_IMAGE: return "image";
++        case ROLE_RADIO: return "radio button";
 +        case ROLE_LABEL: return "label";
 +        case ROLE_LIST: return "list";
 +        case ROLE_LIST_ITEM: return "list item";
@@ -772,7 +785,7 @@ index 6985d9fc..39b59bf2 100644
 +    if (!e->seen) s &= ~S(ST_SHOWING);
 +    if (is_control(e) && !(f & UI_A11Y_FLAG_DISABLED)) s |= S(ST_FOCUSABLE);
 +    if (e->n.id == a->focus) s |= S(ST_FOCUSABLE) | S(ST_FOCUSED);
-+    if (e->n.role == UI_A11Y_ROLE_SWITCH) s |= S(ST_CHECKABLE);
++    if (e->n.role == UI_A11Y_ROLE_SWITCH || e->n.role == UI_A11Y_ROLE_RADIO_BUTTON) s |= S(ST_CHECKABLE);
 +    if (f & UI_A11Y_FLAG_CHECKED) s |= S(ST_CHECKABLE) | S(ST_CHECKED);
 +    else if (e->n.role == UI_A11Y_ROLE_SWITCH && e->value && strcmp(e->value, "mixed") == 0) s |= S(ST_INDETERMINATE);
 +    if (f & UI_A11Y_FLAG_EXPANDED) s |= S(ST_EXPANDABLE) | S(ST_EXPANDED);
@@ -1501,7 +1514,7 @@ index 6985d9fc..39b59bf2 100644
      errno = ENOSYS;
      return NULL;
  }
-@@ -262,6 +1255,8 @@ bool ui_linux_a11y_announce(UiLinuxA11y *a, const uint8_t *text, uint64_t text_l
+@@ -262,6 +1259,8 @@ bool ui_linux_a11y_announce(UiLinuxA11y *a, const uint8_t *text, uint64_t text_l
      return false;
  }
  
@@ -1511,10 +1524,10 @@ index 6985d9fc..39b59bf2 100644
      (void)a;
  }
 diff --git a/pkg/ui/linux/shell_linux.c b/pkg/ui/linux/shell_linux.c
-index 127cb6da..00f50c6c 100644
+index aa4271d9..547da740 100644
 --- a/pkg/ui/linux/shell_linux.c
 +++ b/pkg/ui/linux/shell_linux.c
-@@ -379,6 +379,9 @@ UI_LINUX_INTERNAL void set_focus(LinuxShell *s, bool on) {
+@@ -403,6 +403,9 @@ UI_LINUX_INTERNAL void set_focus(LinuxShell *s, bool on) {
      if (s->focused == on) return;
      s->focused = on;
      if (s->kind == UI_SURFACE_XCB) ui_linux_ime_focus(s, on);
@@ -1524,7 +1537,7 @@ index 127cb6da..00f50c6c 100644
      push(s, (HostEvent){ .kind = on ? EV_FOCUS : EV_BLUR, .t_ns = mono_ns() });
  }
  
-@@ -1993,8 +1996,7 @@ uint64_t blood_ui_capabilities(void) {
+@@ -2385,8 +2388,7 @@ uint64_t blood_ui_capabilities(void) {
      const char *wl = getenv("WAYLAND_DISPLAY");
      const char *x = getenv("DISPLAY");
      if (x && *x && !(wl && *wl)) caps |= UI_CAP_PANEL_ORIGIN;
@@ -1534,7 +1547,7 @@ index 127cb6da..00f50c6c 100644
  #if UI_LINUX_HAS_ATSPI && UI_LINUX_A11Y_ENABLED
      caps |= UI_CAP_A11Y;
  #endif
-@@ -2463,6 +2465,28 @@ uint64_t blood_ui_reload_shaders(uint64_t host, const uint8_t *msl_src, uint64_t
+@@ -2862,6 +2864,28 @@ uint64_t blood_ui_reload_shaders(uint64_t host, const uint8_t *msl_src, uint64_t
  uint64_t blood_ui_shader_reload_status(uint64_t host, uint8_t *msg_out, uint64_t msg_cap) {
      (void)host; (void)msg_out; (void)msg_cap; return 0u;
  }
@@ -1563,7 +1576,7 @@ index 127cb6da..00f50c6c 100644
  uint64_t blood_ui_a11y_update(
      uint64_t host,
      const UiA11yNode *nodes, uint64_t node_count,
-@@ -2474,9 +2498,8 @@ uint64_t blood_ui_a11y_update(
+@@ -2873,9 +2897,8 @@ uint64_t blood_ui_a11y_update(
      BORROW_SHELL(s, host);
      if (!s || s->dead) return 0u;
      pthread_mutex_lock(&g_linux_a11y_mu);
@@ -1575,7 +1588,7 @@ index 127cb6da..00f50c6c 100644
          ok = ui_linux_a11y_update(
              s->a11y, nodes, node_count, removed, removed_count, text_bytes, text_len,
              focus_id, focus_changed != 0uLL
-@@ -2497,9 +2520,8 @@ uint64_t blood_ui_a11y_announce(uint64_t host, const uint8_t *text, uint64_t tex
+@@ -2896,9 +2919,8 @@ uint64_t blood_ui_a11y_announce(uint64_t host, const uint8_t *text, uint64_t tex
      BORROW_SHELL(s, host);
      if (!s || s->dead || !text || text_len == 0u) return 0u;
      pthread_mutex_lock(&g_linux_a11y_mu);
@@ -1587,10 +1600,10 @@ index 127cb6da..00f50c6c 100644
      return ok;
  #endif
 diff --git a/pkg/ui/linux/ui_linux.h b/pkg/ui/linux/ui_linux.h
-index b1693760..45d8d4ca 100644
+index 7381eb7c..3b6a12d6 100644
 --- a/pkg/ui/linux/ui_linux.h
 +++ b/pkg/ui/linux/ui_linux.h
-@@ -133,8 +133,21 @@ uint64_t blood_linux_window_display(uint64_t host, UiDisplayMetrics *out, uint64
+@@ -157,8 +157,21 @@ uint64_t blood_linux_window_display(uint64_t host, UiDisplayMetrics *out, uint64
  #define UI_NO_CLIP      0xFFFFFFFFu
  
  // Optional AT-SPI D-Bus accessibility bridge (a11y_linux.c -> shell_linux.c).
@@ -1614,10 +1627,10 @@ index b1693760..45d8d4ca 100644
      UiLinuxA11y *a,
      const UiA11yNode *nodes, uint64_t node_count,
 diff --git a/pkg/ui/linux_shell_tests.blood b/pkg/ui/linux_shell_tests.blood
-index bfcebbcd..914d8d41 100644
+index cc50629c..0c4c0be6 100644
 --- a/pkg/ui/linux_shell_tests.blood
 +++ b/pkg/ui/linux_shell_tests.blood
-@@ -327,7 +327,7 @@ test "Slice 4 Linux a11y & IME: optional AT-SPI/text-input-v3 guards, 64B/32B _S
+@@ -663,7 +663,7 @@ test "Slice 4 Linux a11y & IME: optional AT-SPI/text-input-v3 guards, 64B/32B _S
          assert h.contains("UI_LINUX_HAS_ATSPI") && h.contains("UI_LINUX_HAS_TEXT_INPUT")
          assert wl.contains("zwp_text_input_manager_v3_interface")
          assert wl.contains("zwp_text_input_v3_set_cursor_rectangle")
@@ -1626,13 +1639,13 @@ index bfcebbcd..914d8d41 100644
          assert ax.contains("UI_LINUX_DEP_LIB(\"dbus-1\");")
          assert !ax.contains("blood_mac_") && !ax.contains("Knife") && !ax.contains("knife")
          assert p.contains("UI_LINUX_HAS_TEXT_INPUT")
-@@ -521,7 +521,7 @@ test "W1-A: shell_linux.c eliminates raw pointer casts, gates off UI_CAP_A11Y, c
+@@ -1118,7 +1118,7 @@ test "W1-A: shell_linux.c eliminates raw pointer casts, gates off UI_CAP_A11Y, c
          assert c.contains("s->wl_comp_ver >= 3u")
          assert wl.contains("fstat(fd, &st)")
-         assert c.contains("snap_pt_for_buffer_scale(")
+         assert c.contains("wayland_axis_px(")
 -        assert ax.contains("dbus_connection_set_exit_on_disconnect(conn, FALSE);")
 +        assert ax.contains("dbus_connection_set_exit_on_disconnect(bus, FALSE);")
-         assert h.contains("%0x6fff4c04")
+         assert h.contains("section(\".blood.deplibs\")") && !h.contains("__asm__")
          for opt in [
              "optional=wayland-client", "optional=xkbcommon", "optional=xcb", "optional=xcb-randr",
 diff --git a/pkg/ui/mac/a11y_mac.m b/pkg/ui/mac/a11y_mac.m
@@ -1651,24 +1664,36 @@ index 4a3964ee..819afcbd 100644
              el.labelText = next_label;
              el.valueText = next_value;
          }
+diff --git a/pkg/ui/sem.blood b/pkg/ui/sem.blood
+index 672220da..815b4cc0 100644
+--- a/pkg/ui/sem.blood
++++ b/pkg/ui/sem.blood
+@@ -11,3 +11,7 @@ pub const READ_ONLY: u8 = 32u8
+ /// Not for a screen reader: the Tab key passes the node by. A text whose words can be selected listens to the
+ /// pointer and may hold the keyboard, and is still no stop on the way through a page.
+ pub const PASSED: u8 = 64u8
++/// A text that begins a part of the page: readers go from one to the next.
++pub const HEADING: u8 = 128u8
++/// With `View.describe_field`: it takes more than one line. No field is a heading.
++pub const LINES: u8 = 128u8
 diff --git a/pkg/ui/ui_host_abi.h b/pkg/ui/ui_host_abi.h
-index 44974a6c..38dca279 100644
+index c6c52d3a..32f105d2 100644
 --- a/pkg/ui/ui_host_abi.h
 +++ b/pkg/ui/ui_host_abi.h
-@@ -135,6 +135,8 @@
+@@ -177,6 +177,8 @@ static inline uint64_t ui_clamp_scale_milli(uint64_t scale_milli, bool is_panel)
  #define UI_A11Y_FLAG_DISABLED 8u
  #define UI_A11Y_FLAG_SELECTABLE 16u
  #define UI_A11Y_FLAG_READ_ONLY 32u
 +// Of a field: more than one line. A field's pos_in_set and set_size are its caret and the other end of what is selected.
 +#define UI_A11Y_FLAG_LINES 128u
  
- // Per-window UTF-8 IME preedit/commit staging buffer capacity in bytes (matches pkg/ui/ui_ime.h).
- #ifndef UI_IME_BUF_CAP
+ // Modifier bits blood_ui_register_hotkey and HostEvent.mods share (bits 0..3).
+ // EV_RESIZE (kind == 2) carries logical client width/height in 1/16 pt in a/b (width = a / 16.0,
 diff --git a/pkg/ui/view.blood b/pkg/ui/view.blood
-index f5f93d70..55b01076 100644
+index cf455f1c..80b4cfaa 100644
 --- a/pkg/ui/view.blood
 +++ b/pkg/ui/view.blood
-@@ -3042,6 +3042,11 @@ pub struct Mark {
+@@ -3411,6 +3411,11 @@ pub struct Mark {
      multiline_field: bool = false
      field_label: Option<(u32, u32)> = Option.None
      decorative: bool = false
@@ -1678,9 +1703,9 @@ index f5f93d70..55b01076 100644
 +    caret: u32 = 0u32
 +    anchor: u32 = 0u32
      draggable: bool = false
-     input_handler: bool = false
-     flags: u8
-@@ -3088,8 +3093,23 @@ priv fn push_describe_mark<Msg>(mut v: ui.View<Msg>, node: u32, flags: u8, value
+     pub input_mask: u16 = 0u16
+     pub right_click: Option<u32> = .None
+@@ -3571,8 +3576,23 @@ priv fn push_describe_mark<Msg>(mut v: ui.View<Msg>, node: u32, flags: u8, value
      v.memo_edit(node.to_u64())
  }
  

@@ -371,7 +371,7 @@ priv fn plot(s: zlo.State, mut v: ui.View<zlo.Msg>, p: zlo.compose.model.Picker,
     let l = s.l
     let c = l.p
     let held = p.aim.is_some() || p.drag.is_some()
-    let pace = if held { ui.motion.LEAD } else { ui.motion.GLIDE }
+    let pace = if held { motion.LEAD } else { motion.GLIDE }
     let axis = zlo.kit.Type { pt: 10.0, ink: c.faint }
     // Marks glide to where the slider puts them.
     let at: Vec<(f32, f32)> = []

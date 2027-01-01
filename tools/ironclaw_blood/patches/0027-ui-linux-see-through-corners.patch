@@ -5,11 +5,11 @@ handed over as opaque and began with a backing of its own. It now begins empty a
 where the surface can (PreMultiplied). The compositor is told that all but the corners is solid, so it need not draw what
 lies behind the window. On X11 the corners stay filled: a window with alpha needs a visual of its own there.
 diff --git a/pkg/ui/linux/shell_linux.c b/pkg/ui/linux/shell_linux.c
-index b552da92..14d3681b 100644
+index 0639cd77..02212677 100644
 --- a/pkg/ui/linux/shell_linux.c
 +++ b/pkg/ui/linux/shell_linux.c
-@@ -463,8 +463,28 @@ static void compute_wayland_gpu_dims(
-     *bs_out = want_bs;
+@@ -585,12 +585,32 @@ static bool wayland_gpu_dims(LinuxShell *s, uint32_t *pw_out, uint32_t *ph_out,
+     return true;
  }
  
 +// A window whose app draws the frame is see-through where the app rounds it. All but the corners is solid, and the
@@ -31,13 +31,17 @@ index b552da92..14d3681b 100644
 +    wl_region_destroy(solid);
 +}
 +
- static void wayland_gpu_dims(LinuxShell *s, float es, uint32_t *gw_out, uint32_t *gh_out, float *es_out) {
-     int32_t want_bs = 1;
-+    wayland_tell_solid(s);
-     if (s->port) {
-         // Its size on the desktop: what it is in points, at the app's own scale. The compositor lays the picture
-         // over exactly that, so any number of pixels is right.
-@@ -893,7 +913,7 @@ uint64_t blood_linux_open_kind(uint64_t w, uint64_t h, const uint8_t *title, uin
+ UI_LINUX_INTERNAL void resize_gpu_for_shell(LinuxShell *s) {
+     if (!s || !s->gpu) return;
+     if (s->kind == UI_SURFACE_WAYLAND) {
+         uint32_t pw = 0u, ph = 0u;
+         float rs = 1.0f;
+         if (!wayland_gpu_dims(s, &pw, &ph, &rs)) return;
++        wayland_tell_solid(s);
+         ui_gpu_resize_px(s->gpu, s->w_pt, s->h_pt, pw, ph, rs * ui_scale_of(s));
+         return;
+     }
+@@ -1186,7 +1206,7 @@ uint64_t blood_linux_open_kind(uint64_t w, uint64_t h, const uint8_t *title, uin
          destroy_shell(s, false);
          return 0uLL;
      }
@@ -47,26 +51,14 @@ index b552da92..14d3681b 100644
      }
      ui_gpu_set_theme(s->gpu, s->theme_light);
 diff --git a/pkg/ui/linux/shell_linux.h b/pkg/ui/linux/shell_linux.h
-index 4fd5dbe1..0190c213 100644
+index f0122926..c8fafbe0 100644
 --- a/pkg/ui/linux/shell_linux.h
 +++ b/pkg/ui/linux/shell_linux.h
-@@ -202,6 +202,7 @@ typedef struct LinuxShell {
-     struct wp_fractional_scale_manager_v1 *frac_mgr;
-     struct wp_fractional_scale_v1        *frac;
-     int32_t                               port_w, port_h;
-+    int32_t                               solid_w, solid_h; // the size whose solid part the compositor knows
+@@ -198,6 +198,7 @@ typedef struct LinuxShell {
+     struct wp_viewport                    *wl_viewport;
+     struct wp_fractional_scale_manager_v1 *wl_frac_mgr;
+     struct wp_fractional_scale_v1         *wl_frac_scale;
++    int32_t               solid_w, solid_h; // the size whose solid part the compositor knows
+     bool                  wl_scale_pending; // new buffer scale, viewport, bounded configure, or blocked commit awaits a buffer
+     bool                  wl_exact_oversize; // acked exact configure exceeds GPU max_dim even at 1x
      struct xdg_wm_base   *xdg_base;
-     struct zxdg_decoration_manager_v1 *deco_mgr;
-     struct zxdg_toplevel_decoration_v1 *deco;
-diff --git a/pkg/ui/linux/wayland_linux.c b/pkg/ui/linux/wayland_linux.c
-index fc312a1c..accd3c82 100644
---- a/pkg/ui/linux/wayland_linux.c
-+++ b/pkg/ui/linux/wayland_linux.c
-@@ -1274,6 +1274,7 @@ UI_LINUX_INTERNAL void teardown_wayland(LinuxShell *s) {
-     if (s->frac) { wp_fractional_scale_v1_destroy(s->frac); s->frac = NULL; }
-     if (s->port) { wp_viewport_destroy(s->port); s->port = NULL; }
-     s->port_w = s->port_h = 0;
-+    s->solid_w = s->solid_h = 0;
-     if (s->frac_mgr) { wp_fractional_scale_manager_v1_destroy(s->frac_mgr); s->frac_mgr = NULL; }
-     if (s->porter) { wp_viewporter_destroy(s->porter); s->porter = NULL; }
-     if (s->wl_surf) { wl_surface_destroy(s->wl_surf); s->wl_surf = NULL; }

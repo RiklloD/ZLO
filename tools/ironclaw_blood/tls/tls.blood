@@ -80,18 +80,18 @@ priv fn slice(until: Option<u64>) -> Option<i64> needs { std.sys.Clock } {
     .Some(std.num.min<u64>((end - now + 999_999) / 1_000_000, SLICE_MS).to_i64())
 }
 
-priv fn begin(cap: http.TlsMintCap, raw_fd: u64, config: http.TlsConnectConfig) -> http.TlsStream needs { Native, std.sys.Net } fails { http.ClientError } {
+/// The socket stays the caller's until `into_raw` leaves it to the shim.
+priv fn begin(cap: http.TlsMintCap, fd: std.os.Fd, config: http.TlsConnectConfig) -> http.TlsStream needs { Native, std.sys.Net } fails { http.ClientError } {
     let err = blank(ERR)
-    if raw_fd > 0x7fff_ffffu64 { fail refused(-3, config.server_name, err) }
-    if std.os.target() is .Windows && !never_wait(raw_fd.to_i32()) { fail refused(-3, config.server_name, std.bytes.of_str("the socket could not be told not to wait")) }
-    let conn = Native.open(raw_fd.to_i32(), std.bytes.of_str(config.server_name), config.timeout_ms, mut err)
+    if std.os.target() is .Windows && !never_wait(fd) { fail refused(-3, config.server_name, std.bytes.of_str("the socket could not be told not to wait")) }
+    let conn = Native.open(fd.borrow().raw_fd(), std.bytes.of_str(config.server_name), config.timeout_ms, mut err)
     if conn < 0 { fail refused(conn, config.server_name, err) }
     let raw = conn.to_u64()
     http.TlsStream.mint(cap, (raw & 0xffff_ffffu64).to_u32(), (raw >> 32).to_u32())
 }
 
 /// The shim keeps the handshake's own deadline, so no wait here outlasts it.
-priv fn shake(conn: u64, timeout_ns: Option<u64>) -> Option<http.TlsAlpn> needs { Native, std.sys.Clock, std.sys.Net, std.sys.Poll } fails { http.ClientError } {
+priv fn shake(conn: u64, timeout_ns: Option<u64>) -> Option<http.TlsAlpn> needs { Native, std.os.Libc, std.sys.Clock, std.sys.Net, std.sys.Poll } fails { http.ClientError } {
     let err = blank(ERR)
     let end = until(timeout_ns)
     loop {
@@ -104,27 +104,34 @@ priv fn shake(conn: u64, timeout_ns: Option<u64>) -> Option<http.TlsAlpn> needs 
 }
 
 /// Whether to try again after the answer `r`: the shim waited, or it needs bytes carried to or from the socket.
-priv fn carried(conn: u64, r: i64, wait_ms: i64) -> bool needs { Native, std.sys.Net, std.sys.Poll } { r == WAITED || std.os.target() is .Windows && carry(conn, r, wait_ms) }
+priv fn carried(conn: u64, r: i64, wait_ms: i64) -> bool needs { Native, std.os.Libc, std.sys.Net, std.sys.Poll } { r == WAITED || std.os.target() is .Windows && carry(conn, r, wait_ms) }
 
 /// TLS by the operating system's library. Certificates are checked against the system's trust
 /// store and the server's name, always.
-pub layer System: http.Tls needs { Native, std.sys.Clock, std.sys.Net, std.sys.Poll } {
+pub layer System: http.Tls needs { Native, std.os.Libc, std.sys.Clock, std.sys.Net, std.sys.Poll } {
     let cap: http.TlsMintCap = http.TlsIssuer.next()
 
-    fn connect(fd_raw_or_token: u64, config: http.TlsConnectConfig) -> http.TlsOpened fails { http.ClientError } {
-        let stream = begin(cap, fd_raw_or_token, config)?
+    fn connect(move fd: std.os.Fd, config: http.TlsConnectConfig) -> Result<http.TlsOpened, http.TlsConnectError> {
+        let begun: Result<http.TlsStream, http.ClientError> = try { .Ok(begin(cap, fd, config)?) } catch { e => .Err(e) }
+        let stream = match begun { .Ok(made) => made, .Err(error) => return .Err(http.TlsConnectError { fd: move fd, error }) }
         let conn = handle_of(cap, stream) ?? 0
         let made: Result<Option<http.TlsAlpn>, http.ClientError> = try { .Ok(shake(conn, .None)?) } catch { e => .Err(e) }
-        if made is .Ok(.Some(alpn)) { return http.TlsOpened { stream, alpn } }
+        if made is .Ok(.Some(alpn)) {
+            let _ = std.os.into_raw(move fd)
+            return .Ok(http.TlsOpened { stream, alpn })
+        }
         // The socket of a connection that was never made stays the caller's.
         let _ = http.TlsStream.unpack(cap, move stream)
         Native.release(conn)
-        if made is .Err(e) { fail e }
-        fail called_off()
+        .Err(http.TlsConnectError { fd: move fd, error: if made is .Err(e) { e } else { called_off() } })
     }
 
-    fn connect_start(fd_raw_or_token: u64, config: http.TlsConnectConfig) -> http.TlsStream fails { http.ClientError } {
-        begin(cap, fd_raw_or_token, config)?
+    fn connect_start(move fd: std.os.Fd, config: http.TlsConnectConfig) -> Result<http.TlsStream, http.TlsConnectError> {
+        let begun: Result<http.TlsStream, http.ClientError> = try { .Ok(begin(cap, fd, config)?) } catch { e => .Err(e) }
+        match begun {
+            .Ok(stream) => { let _ = std.os.into_raw(move fd); .Ok(stream) }
+            .Err(error) => .Err(http.TlsConnectError { fd: move fd, error })
+        }
     }
 
     fn handshake_within(s: http.TlsStream, timeout_ns: Option<u64>) -> Option<http.TlsAlpn> fails { http.ClientError } {

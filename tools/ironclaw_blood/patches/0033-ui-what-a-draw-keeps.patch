@@ -9,11 +9,11 @@ Cost: nothing for a draw that keeps nothing.
 Test: `spring_book_tests.blood`; what it is for is `kit/rolling.blood` of ZLO.
 
 diff --git a/pkg/ui/motion/book.blood b/pkg/ui/motion/book.blood
-index 987740c5..3cebdc43 100644
+index 497a73df..1ca4462d 100644
 --- a/pkg/ui/motion/book.blood
 +++ b/pkg/ui/motion/book.blood
-@@ -29,8 +29,19 @@ struct SpringRollback {
-     seen: u64
+@@ -29,8 +29,19 @@ pub struct SpringRollback {
+     pub seen: u64
  }
  
 +/// What `draw` keeps under a name until it draws again (`View.keep`).
@@ -27,12 +27,12 @@ index 987740c5..3cebdc43 100644
 +}
 +
  pub struct SpringBook {
-     items: Vec<ui.engine.NamedSpring> = []
-+    notes: Vec<ui.engine.NamedNote> = []
-     pref: ui.MotionPref = ui.MotionPref.Full
+     pub items: Vec<ui.engine.NamedSpring> = []
++    pub notes: Vec<ui.engine.NamedNote> = []
+     pub pref: ui.MotionPref = ui.MotionPref.Full
      /// This draw only looks for who answers an input: it retargets nothing, and nothing it adds stays.
-     probing: bool = false
-@@ -87,10 +98,30 @@ fn SpringBook.at(mut b: ui.engine.SpringBook, id: ui.Id, target: f32, token: ui.
+     pub probing: bool = false
+@@ -87,10 +98,30 @@ pub fn SpringBook.at(mut b: ui.engine.SpringBook, id: ui.Id, target: f32, token:
      b.items[i].track.sample(now_ns).x
  }
  
@@ -56,14 +56,14 @@ index 987740c5..3cebdc43 100644
 +}
 +
  /// Keeps what the draw at `now_ns` asked for and drops the springs it left out.
- fn SpringBook.commit(mut b: ui.engine.SpringBook, now_ns: u64) {
+ pub fn SpringBook.commit(mut b: ui.engine.SpringBook, now_ns: u64) {
      let draw = b.draw
      b.items.retain { s => s.seen == draw }
 +    b.notes.retain { n => n.seen == draw }
      b.moved = b.moved || b.moving
      b.moving = false
      for s in b.items {
-@@ -124,6 +155,11 @@ fn SpringBook.undo(mut b: ui.engine.SpringBook) {
+@@ -124,6 +155,11 @@ pub fn SpringBook.undo(mut b: ui.engine.SpringBook) {
      let draw = b.draw
      b.items.retain { s => s.seen != draw || s.before is .Some(_) }
      for s in mut b.items { if s.seen == draw && s.before is .Some(track) { s.track = track } }
@@ -76,10 +76,10 @@ index 987740c5..3cebdc43 100644
      b.begin()
  }
 diff --git a/pkg/ui/view.blood b/pkg/ui/view.blood
-index 37487aaa..f5f93d70 100644
+index 977cfc72..cf455f1c 100644
 --- a/pkg/ui/view.blood
 +++ b/pkg/ui/view.blood
-@@ -2687,6 +2687,23 @@ pub fn View.spring<Msg>(mut v: ui.View<Msg>, name: str, target: f32, token: ui.m
+@@ -3003,6 +3003,23 @@ pub fn View.spring<Msg>(mut v: ui.View<Msg>, name: str, target: f32, token: moti
      v.springs.at(scope_id(v).child(name), target, token, v.now_ns)
  }
  

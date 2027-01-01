@@ -114,7 +114,7 @@ pub fn Feed.top(f: Feed) -> (u64, f32) { (f.list.anchor.row, ui.engine.points(f.
 
 pub fn Feed.to_end(mut f: Feed) {
     f.stick = true
-    let _ = f.list.scroll_to(ui.engine.I64_MAX / 4)
+    let _ = f.list.scroll_to(std.i64.MAX / 4)
 }
 
 pub fn Feed.is_at_end(f: Feed) -> bool {
@@ -216,7 +216,7 @@ pub fn Feed.measure<M>(mut f: Feed, scene: ui.Scene<M>, id: ui.Id) -> bool {
     if f.list.measured(scene.slab.v.decl, scene.slab.laid, node) { changed = true }
     f.view = ui.engine.points(view)
     for i in at.first..at.end { if i < f.keys.len() { f.known.insert(f.keys[i].clone(), ui.engine.points(f.list.rows.height(i))) } }
-    if f.stick && f.list.scroll_to(ui.engine.I64_MAX / 4) { changed = true }
+    if f.stick && f.list.scroll_to(std.i64.MAX / 4) { changed = true }
     f.settled = !changed
     changed
 }

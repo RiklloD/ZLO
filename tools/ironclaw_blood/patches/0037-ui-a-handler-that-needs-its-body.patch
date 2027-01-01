@@ -50,7 +50,7 @@ index 00000000..39aa6580
 +priv fn all(s: Seen, mut v: ui.View<u64>) { let _ = s; draw(true, mut v) }
 +priv fn some(s: Seen, mut v: ui.View<u64>) { let _ = s; draw(false, mut v) }
 diff --git a/pkg/ui/view.blood b/pkg/ui/view.blood
-index 55b01076..8b18107e 100644
+index 80b4cfaa..ead543c8 100644
 --- a/pkg/ui/view.blood
 +++ b/pkg/ui/view.blood
 @@ -327,6 +327,14 @@ fn View.seed_probe<Msg>(mut v: ui.View<Msg>, prior: ui.engine.Decl, target: ui.I

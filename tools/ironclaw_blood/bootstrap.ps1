@@ -17,7 +17,7 @@ $ProgressPreference = 'SilentlyContinue'
 Set-Location -LiteralPath $PSScriptRoot
 
 # SHA-256 of Blood's archive for Windows, as SHA256SUMS.txt of its release has it.
-$BloodSha256 = '5db3eb5c56217271f373b0000e5e6f8943a2eb22bf043af9d9da8aa95a2869dc'
+$BloodSha256 = 'd171ec135ccffc0ef69a218c25bcb349578775ad614adc26799cbc832d1388bb'
 
 function Die([string]$why) { throw "bootstrap: $why" }
 function Run([string]$program, [string[]]$with) {
@@ -110,11 +110,11 @@ if ($have -ne $stamp) {
         $at = "vendor\blood\pkg\ui\$gone"
         if (Test-Path -LiteralPath $at) { Remove-Item -LiteralPath $at -Recurse -Force }
     }
-    # A member of this workspace names its files relative to it, not to Blood's.
+    # A member of this workspace names its files relative to it, not to Blood's, and has the packages beside it from Blood.
     foreach ($file in Get-ChildItem -LiteralPath 'vendor\blood\pkg' -Recurse -File -Filter 'package.blood') {
         $lines = [IO.File]::ReadAllText($file.FullName, $utf8).Split("`n")
         $kept = @($lines | Where-Object { $_ -notmatch '^ *test_deps:' -and $_ -notmatch '^ *test_caps:' -and -not $_.Contains('Batch { name: "tests"') })
-        [IO.File]::WriteAllText($file.FullName, ($kept -join "`n").Replace('"pkg/', '"vendor/blood/pkg/'), $utf8)
+        [IO.File]::WriteAllText($file.FullName, (($kept -join "`n").Replace('"pkg/', '"vendor/blood/pkg/') -replace 'Dep \{ name: "(color|gpu|motion)" \}', 'Dep { name: "$1", source: .Blood }'), $utf8)
     }
     Write-Text 'vendor\.stamp' "$stamp`n"
 }

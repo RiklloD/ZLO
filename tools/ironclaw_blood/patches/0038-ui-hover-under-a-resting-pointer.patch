@@ -5,84 +5,9 @@ anew under a pointer at rest (a list that came in, a row that went, a dialog tha
 had been there, wherever that one stood now, or had none until the mouse moved. Every new layout looks again.
 Test: `resting_pointer_tests.blood`; `hover_query_tests.blood` expected the hover to stay away until the next move.
 
-diff --git a/pkg/ui/hover_query_tests.blood b/pkg/ui/hover_query_tests.blood
-index ceedce9..a0e98c9 100644
---- a/pkg/ui/hover_query_tests.blood
-+++ b/pkg/ui/hover_query_tests.blood
-@@ -543,7 +543,7 @@ test "unmount, staged draft mismatch, deferred occlusion, and scroll repick clea
-     let tag_a = list.child("tag_a")
-     let tag_b = list.child("tag_b")
- 
--    // (a) Unmount via external invalidate(): clears hover and settles in one follow-up rebuild.
-+    // (a) Unmount via external invalidate(): what took its place under the pointer is hovered, in one follow-up rebuild.
-     let app_a = TwoBtnApp { query_hover: true }
-     let wa = ui.Scene.open<Msg>(64u64, 240.0, 200.0)
-     wa.prefer(.Instant)
-@@ -556,10 +556,10 @@ test "unmount, staged draft mismatch, deferred occlusion, and scroll repick clea
-     app_a.show_a = false
-     wa.invalidate()
-     let _ = wa.step_with(app_a, mut sha, text, two_btn_app_draw)
--    assert wa.eph.hover.is_none()
-+    assert wa.eph.hover == b_id
-     assert wa.pending == ui.engine.FrameKind.Rebuild { cause: ui.engine.Cause.Msg }
-     let _ = wa.step_with(app_a, mut sha, text, two_btn_app_draw)
--    assert !has_node(wa, tag_a) && wa.eph.hover.is_none()
-+    assert !has_node(wa, tag_a) && has_node(wa, tag_b) && wa.eph.hover == b_id
-     assert wa.step_with(app_a, mut sha, text, two_btn_app_draw) is ui.engine.FrameKind.Idle
- 
-     // (b) Unmount via dispatch (staged draft): stale draft is discarded on the very next step.
-@@ -576,7 +576,9 @@ test "unmount, staged draft mismatch, deferred occlusion, and scroll repick clea
-     ui.dispatch_with(mut wb, mut app_b, .HideA, two_btn_app_draw, two_btn_app_on)
-     assert wb.eph.hover.is_none()
-     let _ = wb.step_with(app_b, mut shb, text, two_btn_app_draw)
--    assert !has_node(wb, tag_a)
-+    assert !has_node(wb, tag_a) && wb.eph.hover == b_id
-+    let _ = wb.step_with(app_b, mut shb, text, two_btn_app_draw)
-+    assert has_node(wb, tag_b)
-     assert wb.step_with(app_b, mut shb, text, two_btn_app_draw) is ui.engine.FrameKind.Idle
- 
-     // (c) Staged draft invalidated by Input.Move arriving before step.
-@@ -661,14 +663,14 @@ test "auto_confirm clears stale hover on blocking modal occlusion, preserves non
-     assert !has_node(w, tag_a) && !has_node(w, tag_list) && w.eph.hover == ui.Id.none()
-     assert w.step_with(app, mut sh, text, two_btn_app_draw) is ui.engine.FrameKind.Idle
- 
--    // Closing the modal stays clean and lets a subsequent Move re-hover A.
-+    // Closing the modal gives A, under the resting pointer, its hover back; a subsequent Move changes nothing.
-     ui.dispatch_with(mut w, mut app, .ToggleModal, two_btn_app_draw, two_btn_app_on)
-     let _ = w.step_with(app, mut sh, text, two_btn_app_draw)
--    assert w.eph.hover == ui.Id.none() && !has_node(w, tag_a)
--    assert w.step_with(app, mut sh, text, two_btn_app_draw) is ui.engine.FrameKind.Idle
--    w.input_with(mut app, ui.Input.Move { x: ax, y: ay }, two_btn_app_draw, two_btn_app_on)
-+    assert w.eph.hover == a_id
-     assert w.step_with(app, mut sh, text, two_btn_app_draw) == ui.engine.FrameKind.Rebuild { cause: ui.engine.Cause.Msg }
-     assert w.eph.hover == a_id && has_node(w, tag_a)
-+    w.input_with(mut app, ui.Input.Move { x: ax, y: ay }, two_btn_app_draw, two_btn_app_on)
-+    assert w.step_with(app, mut sh, text, two_btn_app_draw) is ui.engine.FrameKind.Idle
- 
-     // Non-blocking overlay keeps A in published routes, so hover persists without scheduling another step.
-     let app_nb = TwoBtnApp { query_hover: true, modal_blocks: false }
-@@ -684,7 +686,7 @@ test "auto_confirm clears stale hover on blocking modal occlusion, preserves non
-     assert wn.eph.hover == a_id && has_node(wn, tag_a) && wn.pending is ui.engine.FrameKind.Idle
-     assert wn.step_with(app_nb, mut shn, text, two_btn_app_draw) is ui.engine.FrameKind.Idle
- 
--    // Blocking modal with reads_hover = false clears hover and schedules Paint (not Rebuild).
-+    // Blocking modal with reads_hover = false clears hover in the same frame, without a Rebuild.
-     let app_u = TwoBtnApp { query_hover: false, modal_blocks: true }
-     let wu = ui.Scene.open<Msg>(64u64, 240.0, 200.0)
-     wu.prefer(.Instant)
-@@ -695,8 +697,7 @@ test "auto_confirm clears stale hover on blocking modal occlusion, preserves non
-     assert wu.eph.hover == a_id && !wu.slab.v.reads_hover
-     ui.dispatch_with(mut wu, mut app_u, .ToggleModal, two_btn_app_draw, two_btn_app_on)
-     let _ = wu.step_with(app_u, mut shu, text, two_btn_app_draw)
--    assert wu.eph.hover == ui.Id.none() && wu.pending is ui.engine.FrameKind.Paint
--    assert wu.step_with(app_u, mut shu, text, two_btn_app_draw) is ui.engine.FrameKind.Paint
-+    assert wu.eph.hover == ui.Id.none() && wu.pending is ui.engine.FrameKind.Idle
-     let a_ix = wu.slab.shown.find(a_id) ?? 1000u64
-     assert a_ix < wu.slab.shown.id.len() && (wu.slab.shown.state[a_ix] & ui.engine.HOVER) == 0u8
-     assert wu.step_with(app_u, mut shu, text, two_btn_app_draw) is ui.engine.FrameKind.Idle
 diff --git a/pkg/ui/resting_pointer_tests.blood b/pkg/ui/resting_pointer_tests.blood
 new file mode 100644
-index 0000000..3b6fef0
+index 00000000..3b6fef0b
 --- /dev/null
 +++ b/pkg/ui/resting_pointer_tests.blood
 @@ -0,0 +1,31 @@
@@ -117,18 +42,91 @@ index 0000000..3b6fef0
 +    let _ = w.step_with(app, mut sh, ui.OutlineText {}, draw)
 +    assert w.hovered().is_none()
 +}
+diff --git a/pkg/ui/routing/hover_query_tests.blood b/pkg/ui/routing/hover_query_tests.blood
+index 6ac31e63..67621883 100644
+--- a/pkg/ui/routing/hover_query_tests.blood
++++ b/pkg/ui/routing/hover_query_tests.blood
+@@ -509,17 +509,17 @@ test "unmount, staged draft mismatch, deferred occlusion, and scroll repick clea
+     let tag_a = list.child("tag_a")
+     let tag_b = list.child("tag_b")
+ 
+-    // (a) Unmount via external invalidate(): clears hover and settles in one follow-up rebuild.
++    // (a) Unmount via external invalidate(): what took its place under the pointer is hovered, in one follow-up rebuild.
+     let app_a = TwoBtnApp { query_hover: true }
+     let (wa, sha) = open_two_btn_hovered(mut app_a, a_id)
+     assert has_node(wa, tag_a)
+     app_a.show_a = false
+     wa.invalidate()
+     let _ = wa.step_with(app_a, mut sha, text, two_btn_app_draw)
+-    assert wa.eph.hover.is_none()
++    assert wa.eph.hover == b_id
+     assert wa.pending == ui.engine.FrameKind.Rebuild { cause: ui.engine.Cause.Msg }
+     let _ = wa.step_with(app_a, mut sha, text, two_btn_app_draw)
+-    assert !has_node(wa, tag_a) && wa.eph.hover.is_none()
++    assert !has_node(wa, tag_a) && has_node(wa, tag_b) && wa.eph.hover == b_id
+     assert wa.step_with(app_a, mut sha, text, two_btn_app_draw) is ui.engine.FrameKind.Idle
+ 
+     // (b) Unmount via dispatch (staged draft): stale draft is discarded on the very next step.
+@@ -531,7 +531,9 @@ test "unmount, staged draft mismatch, deferred occlusion, and scroll repick clea
+     ui.dispatch_with(mut wb, mut app_b, .HideA, two_btn_app_draw, two_btn_app_on)
+     assert wb.eph.hover.is_none()
+     let _ = wb.step_with(app_b, mut shb, text, two_btn_app_draw)
+-    assert !has_node(wb, tag_a)
++    assert !has_node(wb, tag_a) && wb.eph.hover == b_id
++    let _ = wb.step_with(app_b, mut shb, text, two_btn_app_draw)
++    assert has_node(wb, tag_b)
+     assert wb.step_with(app_b, mut shb, text, two_btn_app_draw) is ui.engine.FrameKind.Idle
+ 
+     // (c) Staged draft invalidated by Input.Move arriving before step.
+@@ -604,14 +606,14 @@ test "auto_confirm clears stale hover on blocking modal occlusion, preserves non
+     assert !has_node(w, tag_a) && !has_node(w, tag_list) && w.eph.hover == ui.Id.none()
+     assert w.step_with(app, mut sh, text, two_btn_app_draw) is ui.engine.FrameKind.Idle
+ 
+-    // Closing the modal stays clean and lets a subsequent Move re-hover A.
++    // Closing the modal gives A, under the resting pointer, its hover back; a subsequent Move changes nothing.
+     ui.dispatch_with(mut w, mut app, .ToggleModal, two_btn_app_draw, two_btn_app_on)
+     let _ = w.step_with(app, mut sh, text, two_btn_app_draw)
+-    assert w.eph.hover == ui.Id.none() && !has_node(w, tag_a)
+-    assert w.step_with(app, mut sh, text, two_btn_app_draw) is ui.engine.FrameKind.Idle
+-    w.input_with(mut app, ui.Input.Move { x: ax, y: ay }, two_btn_app_draw, two_btn_app_on)
++    assert w.eph.hover == a_id
+     assert w.step_with(app, mut sh, text, two_btn_app_draw) == ui.engine.FrameKind.Rebuild { cause: ui.engine.Cause.Msg }
+     assert w.eph.hover == a_id && has_node(w, tag_a)
++    w.input_with(mut app, ui.Input.Move { x: ax, y: ay }, two_btn_app_draw, two_btn_app_on)
++    assert w.step_with(app, mut sh, text, two_btn_app_draw) is ui.engine.FrameKind.Idle
+ 
+     // Non-blocking overlay keeps A in published routes, so hover persists without scheduling another step.
+     let app_nb = TwoBtnApp { query_hover: true, modal_blocks: false }
+@@ -622,14 +624,13 @@ test "auto_confirm clears stale hover on blocking modal occlusion, preserves non
+     assert wn.eph.hover == a_id && has_node(wn, tag_a) && wn.pending is ui.engine.FrameKind.Idle
+     assert wn.step_with(app_nb, mut shn, text, two_btn_app_draw) is ui.engine.FrameKind.Idle
+ 
+-    // Blocking modal with reads_hover = false clears hover and schedules Paint (not Rebuild).
++    // Blocking modal with reads_hover = false clears hover in the same frame, without a Rebuild.
+     let app_u = TwoBtnApp { query_hover: false, modal_blocks: true }
+     let (wu, shu) = open_two_btn_hovered(mut app_u, a_id)
+     assert wu.eph.hover == a_id && !wu.slab.v.reads_hover
+     ui.dispatch_with(mut wu, mut app_u, .ToggleModal, two_btn_app_draw, two_btn_app_on)
+     let _ = wu.step_with(app_u, mut shu, text, two_btn_app_draw)
+-    assert wu.eph.hover == ui.Id.none() && wu.pending is ui.engine.FrameKind.Paint
+-    assert wu.step_with(app_u, mut shu, text, two_btn_app_draw) is ui.engine.FrameKind.Paint
++    assert wu.eph.hover == ui.Id.none() && wu.pending is ui.engine.FrameKind.Idle
+     let a_ix = wu.slab.shown.find(a_id) ?? 1000u64
+     assert a_ix < wu.slab.shown.id.len() && (wu.slab.shown.state[a_ix] & ui.engine.HOVER) == 0u8
+     assert wu.step_with(app_u, mut shu, text, two_btn_app_draw) is ui.engine.FrameKind.Idle
 diff --git a/pkg/ui/step.blood b/pkg/ui/step.blood
-index 57c2b11..0c5835e 100644
+index 687fd001..e1cdfe9c 100644
 --- a/pkg/ui/step.blood
 +++ b/pkg/ui/step.blood
-@@ -1423,8 +1423,8 @@ priv fn Scene.step_finish_ops<Msg, S: ui.engine.Backend, T: ui.engine.TextSystem
+@@ -2003,9 +2003,9 @@ priv fn Scene.step_finish_ops<Msg, S: ui.engine.Backend, T: ui.engine.TextSystem
              ui.engine.refresh_field_chrome_with(w.slab.v.decl, w.slab.v.fields, w.slab.v.field_stops.view_of(), w.slab.laid, text, mut w.slab.shown, w.eph)
              let scrolled = w.scroll_moved || w.slab.shown.scrolling || w.slab.prev.scrolling
              w.scroll_moved = false
--            // Whatever moved on its own may have left the pointer, or come under it.
--            let slid = w.slab.v.springs.show() && w.eph.pointer is .Hovers
-+            // Whatever moved on its own, or was laid out anew, may have left the pointer, or come under it.
-+            let slid = (w.slab.v.springs.show() || layout) && w.eph.pointer is .Hovers
-             let repick = (scrolled || slid) && w.eph.pointer_x >= 0.0 && w.eph.pointer_y >= 0.0
+-            // Whatever moved on its own may have left a hovering pointer, or come under it.
++            // Whatever moved on its own, or was laid out anew, may have left a hovering pointer, or come under it.
+             // Call `show()` unconditionally so `SpringBook.moved` resets even while not hovering.
+-            let slid = w.slab.v.springs.show()
++            let slid = w.slab.v.springs.show() || layout
+             let repick = (scrolled || slid) && w.eph.pointer is .Hovers
+                 && w.eph.pointer_x >= 0.0 && w.eph.pointer_y >= 0.0
              ui.engine.project(w.slab.v.decl, w.slab.shown, projects_paint, mut w.slab.out)
-             let picked_hover = w.routing.prepare_at(mut w.latch, w.members, w.slab.v.decl, w.slab.laid, w.slab.shown,

@@ -20,7 +20,7 @@ priv const SETTLE_MS: u64 = 280
 /// The replaced picture is let go once the new one has surely landed.
 priv const RELEASE_MS: u64 = 600
 /// An immediate attack, a short soft landing.
-priv const CROSSFADE: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.18, bounce: 0.0 }, exit: ui.motion.Spring { duration: 0.18, bounce: 0.0 } }
+priv const CROSSFADE: motion.Token = motion.Token { enter: motion.Spring { duration: 0.18, bounce: 0.0 }, exit: motion.Spring { duration: 0.18, bounce: 0.0 } }
 
 /// A painted picture on the graphics card: its key in `zlo.images` and its size in points.
 @derive(Eq)

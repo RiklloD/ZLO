@@ -10,23 +10,23 @@ tenth of a millisecond) for as long as the atlas keeps it. No pass, no wake-up.
 Limits: 32 points of blur; the atlas and its overflow are the ones every glyph has.
 
 diff --git a/pkg/ui/gpu/abi.blood b/pkg/ui/gpu/abi.blood
-index cbcd7cbb..87b02418 100644
+index 0825139a..9349a406 100644
 --- a/pkg/ui/gpu/abi.blood
 +++ b/pkg/ui/gpu/abi.blood
-@@ -612,7 +612,7 @@ pub struct TextRun {
+@@ -263,7 +263,7 @@ pub struct TextRun {
      /// the run lands on its rest without a step; 1 draws the run exactly at `rect` plus `shift`.
      /// Above 1 the run is drawn scaled (`TextRun.scaled`): `loose - 1` times as large as it rests,
      /// from `rect`'s corner. A host that does not know it draws the run in its place unscaled.
 -    /// Below 0 it is a shadow (`TextRun.shade`), blurred by that many points; only Linux is sent one.
 +    /// Below 0 it is a shadow (`TextRun.shade`), blurred by that many points; Linux and macOS are sent one.
-     loose: f32
+     pub loose: f32
      /// Soft edge on the vertical clip in points (1/64 pt, 0..255.98). Zero preserves a sharp, stationary run.
-     fade_y: f32
+     pub fade_y: f32
 diff --git a/pkg/ui/gpu/encode.blood b/pkg/ui/gpu/encode.blood
-index 46ec633a..cfa7840f 100644
+index 997c18bc..b5a10a2c 100644
 --- a/pkg/ui/gpu/encode.blood
 +++ b/pkg/ui/gpu/encode.blood
-@@ -1412,7 +1412,7 @@ priv fn encode_rows(decl: ui.engine.Decl, shown: ui.engine.Shown, theme: ui.toke
+@@ -1838,7 +1838,7 @@ priv fn encode_rows(decl: ui.engine.Decl, shown: ui.engine.Shown, theme: ui.toke
              } else {
                  band_current(bands, overlay)
              }
@@ -36,10 +36,10 @@ index 46ec633a..cfa7840f 100644
                      let .Some(s) = sh else { continue }
                      let ink = shadow_rgba(s.ink, alpha)
 diff --git a/pkg/ui/mac/metal_mac.m b/pkg/ui/mac/metal_mac.m
-index a2462ed0..2b4c29bf 100644
+index 1936f94c..e70e85f0 100644
 --- a/pkg/ui/mac/metal_mac.m
 +++ b/pkg/ui/mac/metal_mac.m
-@@ -111,6 +111,7 @@ typedef struct {
+@@ -125,6 +125,7 @@ typedef struct {
      bool     used;
      bool     evicted;
      uint16_t texture; // GLYPH_COLOR_BIT marks BGRA8 color; low bits: 0 small atlas, 1..CAP dedicated, FALLBACK missing box.
@@ -47,7 +47,7 @@ index a2462ed0..2b4c29bf 100644
  } AtlasEntry;
  
  typedef struct {
-@@ -2877,13 +2878,48 @@ static uint8_t ink_weight(CTFontRef font, float scale, const _Float16 col[4]) {
+@@ -3423,13 +3424,48 @@ static uint8_t ink_weight(CTFontRef font, float scale, const _Float16 col[4]) {
      return (uint8_t)fminf(quarter, fmaxf(cap, 0.0f));
  }
  
@@ -99,7 +99,7 @@ index a2462ed0..2b4c29bf 100644
                     ((uint64_t)font_id << 21) | ((uint64_t)glyph << 5) | ((uint64_t)(weight & 7u) << 2) | (uint64_t)(subbin & 3u);
      uint64_t h = key;
      h = (h ^ (h >> 30)) * 0xbf58476d1ce4e5b9uLL;
-@@ -2936,7 +2972,14 @@ miss:;
+@@ -3490,7 +3526,14 @@ miss:;
      if (gw > GLYPH_MAX_PX || gh > GLYPH_MAX_PX) goto fallback;
  
      size_t bpp = is_color ? 4u : 1u;
@@ -114,23 +114,18 @@ index a2462ed0..2b4c29bf 100644
 +    bool was_large = kw > 124 || kh > 124;
      bool dedicated = was_large;
      uint16_t ax = 0, ay = 0, texture = 0;
-     uint16_t cur_sx = is_color ? m->color_shelf_x : m->shelf_x;
-@@ -2950,17 +2993,17 @@ miss:;
-         // Compute candidate shelf position; commit only after rasterization & staging succeed.
-         // Overflow spills to the bounded dedicated cache instead of wiping live glyphs mid-frame.
-         uint32_t x = cur_sx, y = cur_sy, sh = cur_sh;
--        if (x + (uint32_t)gw + 1 >= atlas_lim) { x = 1; y += sh + 1; sh = 0; }
--        if (y + (uint32_t)gh + 1 >= atlas_lim) dedicated = true;
-+        if (x + (uint32_t)kw + 1 >= atlas_lim) { x = 1; y += sh + 1; sh = 0; }
-+        if (y + (uint32_t)kh + 1 >= atlas_lim) dedicated = true;
-         else {
-             ax = (uint16_t)x; ay = (uint16_t)y;
-             shelf_base_h = sh;
--            next_sx = (uint16_t)(x + (uint32_t)gw + 1);
-+            next_sx = (uint16_t)(x + (uint32_t)kw + 1);
-             next_sy = (uint16_t)y;
--            next_sh = (uint16_t)MAX(sh, (uint32_t)gh);
-+            next_sh = (uint16_t)MAX(sh, (uint32_t)kh);
+     AtlasPacker *pack = is_color ? &m->color_pack : &m->glyph_pack;
+@@ -3500,7 +3543,7 @@ miss:;
+         // Probe candidate shelf position; commit only after rasterization & upload/staging succeed.
+         // Grow up to the max atlas side before spilling to the bounded dedicated cache.
+         uint32_t atlas_lim = is_color ? m->color_atlas_size : m->atlas_size;
+-        uint32_t uw = (uint32_t)gw, uh = (uint32_t)gh;
++        uint32_t uw = (uint32_t)kw, uh = (uint32_t)kh;
+         if (!atlas_packer_probe(pack, atlas_lim, 1u, 1u, 1u, 1u, uw, uh, &slot)) {
+             uint32_t need = atlas_packer_min_size(pack, 1u, 1u, 1u, 1u, uw, uh);
+             if (!grow_glyph_atlas(m, is_color, need) ||
+@@ -3510,7 +3553,7 @@ miss:;
+             }
          }
      }
 -    size_t bytes = (size_t)gw * (size_t)gh * bpp;
@@ -138,7 +133,7 @@ index a2462ed0..2b4c29bf 100644
      if (dedicated) {
          if (m->large_glyph_count == LARGE_GLYPH_CAP ||
              bytes > LARGE_GLYPH_BYTES - m->large_glyph_bytes) {
-@@ -3034,6 +3077,20 @@ miss:;
+@@ -3605,6 +3648,20 @@ miss:;
      px0 += trim_l;
      py1 -= trim_t;
      if (px0 > INT16_MAX || py1 < -INT16_MAX) goto fallback;
@@ -159,41 +154,48 @@ index a2462ed0..2b4c29bf 100644
      size_t row_bytes = (size_t)gw * bpp;
      bytes = row_bytes * (size_t)gh;
      if (!dedicated) {
-@@ -3048,7 +3105,7 @@ miss:;
-         td.usage = MTLTextureUsageShaderRead;
-         td.storageMode = cpu_tex_storage_mode(m->device);
-         id<MTLTexture> tex = [m->device newTextureWithDescriptor:td];
--        if (!tex) goto fallback;
-+        if (!tex) { free(blurred); goto fallback; }
-         [tex replaceRegion:MTLRegionMake2D(0, 0, (NSUInteger)gw, (NSUInteger)gh) mipmapLevel:0 withBytes:src bytesPerRow:scratch_stride];
-         m->large_glyph_tex[m->large_glyph_count++] = tex;
-         m->large_glyph_bytes += bytes;
-@@ -3060,6 +3117,7 @@ miss:;
-         if (!glyph_stage_reserve(m, (uint16_t)gw, (uint16_t)gh, (uint32_t)bpp, &stage_off)) {
-             // Transient per-frame staging limit: skip caching GLYPH_FALLBACK so the next frame retries without wiping the atlas.
-             m->glyph_stage_short = true;
+@@ -3612,6 +3669,7 @@ miss:;
+         uint32_t atlas_lim = is_color ? m->color_atlas_size : m->atlas_size;
+         if (!atlas_packer_probe(pack, atlas_lim, 1u, 1u, 1u, 1u,
+                                 (uint32_t)gw, (uint32_t)gh, &slot)) {
 +            free(blurred);
-             return glyph_fallback(m);
+             goto fallback;
          }
-         uint8_t *dst = m->glyph_stage_dst + stage_off;
-@@ -3080,6 +3138,7 @@ miss:;
-             texture = 0u;
-         }
+         ax = slot.ax;
+@@ -3633,6 +3691,7 @@ miss:;
+         id<MTLTexture> tex = [m->device newTextureWithDescriptor:td];
+ #endif
+         if (!tex) {
++            free(blurred);
+             m->dedicated_alloc_fail_frame = m->glyph_frame_seq;
+             if (!was_large) {
+                 note_atlas_overflow(m, is_color ? GLYPH_OVF_COLOR : GLYPH_OVF_MONO);
+@@ -3670,6 +3729,7 @@ miss:;
+                 // Transient per-frame staging limit: skip caching GLYPH_FALLBACK so the next frame
+                 // retries without wiping the atlas.
+                 m->glyph_stage_short = true;
++                free(blurred);
+                 return glyph_fallback(m);
+             }
+             uint8_t *dst = m->glyph_stage_dst + stage_off;
+@@ -3685,6 +3745,7 @@ miss:;
+         atlas_packer_commit(pack, &slot);
+         texture = is_color ? GLYPH_COLOR_BIT : 0u;
      }
 +    free(blurred);
  #ifdef UI_METAL_TEST
      m->glyph_uploads++;
  #endif
-@@ -3089,7 +3148,7 @@ miss:;
+@@ -3694,7 +3755,7 @@ miss:;
          .key = key,
          .ax = ax, .ay = ay, .w = (uint16_t)gw, .h = (uint16_t)gh,
          .bx = (int16_t)px0, .by = (int16_t)(-py1),
 -        .used = true, .texture = texture,
 +        .used = true, .texture = texture, .shrink = (uint8_t)shrink,
      };
+     m->glyph_map_has_entries = true;
      return &m->glyph_map[idx];
- 
-@@ -3100,9 +3159,11 @@ fallback:
+@@ -3706,9 +3767,11 @@ fallback:
  }
  
  // How a run is drawn off its rest: moved by `shift` pixels, `loose` of its rounding let go, and `k` times as
@@ -206,18 +208,19 @@ index a2462ed0..2b4c29bf 100644
  } RunPose;
  
  static bool emit_glyph_inst(
-@@ -3128,7 +3189,9 @@ static bool emit_glyph_inst(
-         subbin = 0;
-         floor_x = roundf(gx_px); // Integer placement matches the unshifted raster.
+@@ -3743,8 +3806,10 @@ static bool emit_glyph_inst(
+         }
+         subbin = (uint8_t)q;
      }
--    const AtlasEntry *e = atlas_lookup_or_raster(m, rf, font_id, glyph, subbin, is_color, is_color ? 0u : ink_weight(rf, m->scale, col));
 +    // A blur hides a quarter pixel, and an emoji's shadow is its shape alone.
 +    if (pose->soft) { subbin = 0; is_color = false; }
+     uint32_t prev_size = is_color ? m->color_atlas_size : m->atlas_size;
+-    const AtlasEntry *e = atlas_lookup_or_raster(m, rf, font_id, glyph, subbin, is_color, is_color ? 0u : ink_weight(rf, m->scale, col));
 +    const AtlasEntry *e = atlas_lookup_or_raster(m, rf, font_id, glyph, subbin, is_color, is_color ? 0u : ink_weight(rf, m->scale, col), pose->soft);
-     if (!e || e->w == 0 || e->h == 0) return true;
- 
-     // At rest a glyph is the raster of its quarter-pixel bin on a whole pixel, and its
-@@ -3151,11 +3214,14 @@ static bool emit_glyph_inst(
+     uint32_t cur_size = is_color ? m->color_atlas_size : m->atlas_size;
+     // Rescale before checking e so earlier glyphs stay valid even if this glyph trims to empty.
+     if (__builtin_expect(prev_size != 0u && cur_size != prev_size && *out_count > 0u, 0)) {
+@@ -3773,11 +3838,14 @@ static bool emit_glyph_inst(
      gi->size[0] = (_Float16)e->w;
      gi->size[1] = (_Float16)e->h;
      if (pose->k != 1.0f) {
@@ -236,7 +239,7 @@ index a2462ed0..2b4c29bf 100644
      }
      uint16_t base_tex = e->texture & (uint16_t)~GLYPH_COLOR_BIT;
      if (base_tex != 0u) {
-@@ -3827,11 +3893,15 @@ static bool shape_runs_to_glyphs(
+@@ -4451,11 +4519,15 @@ static bool shape_runs_to_glyphs(
          float shift_x = isfinite(tr->shift[0]) ? tr->shift[0] : 0.0f;
          float shift_y = isfinite(tr->shift[1]) ? tr->shift[1] : 0.0f;
          bool scaled = isfinite(tr->loose) && tr->loose > 1.0f;
@@ -252,37 +255,37 @@ index a2462ed0..2b4c29bf 100644
          };
  
          bool clip_indexed = (tr->align & UI_RUN_CLIP_INDEX) != 0u;
-@@ -3864,7 +3934,8 @@ static bool shape_runs_to_glyphs(
-             rclip[0] >= tr->rect[0] - 0.5f &&
-             (rclip[0] + rclip[2]) <= (tr->rect[0] + tr->rect[2] + 0.5f);
-         float reach_w = self_clipped_scroll ? (tr->rect[2] - shift_x) : tr->rect[2] * pose.k;
--        float cx = tr->rect[0] + shift_x, cy = tr->rect[1] + shift_y, cw = reach_w, ch = tr->rect[3] * pose.k;
+@@ -4495,7 +4567,8 @@ static bool shape_runs_to_glyphs(
+         // with UI_RUN_TRIM_CAP), so defer vertical culling until cur_font metrics are loaded.
+         bool defer_vclip = untrimmed && pitch > 0.0f;
+         float box_y = tr->rect[1] + shift_y, box_h = tr->rect[3] * pose.k;
+-        float cx = tr->rect[0] + shift_x, cy = box_y, cw = reach_w, ch = box_h;
 +        // A shadow reaches past its text's rect.
-+        float cx = tr->rect[0] + shift_x - spill, cy = tr->rect[1] + shift_y - spill, cw = reach_w + 2.0f * spill, ch = tr->rect[3] * pose.k + 2.0f * spill;
++        float cx = tr->rect[0] + shift_x - spill, cy = box_y - spill, cw = reach_w + 2.0f * spill, ch = box_h + 2.0f * spill;
          if (has_clip) {
              float x0 = fmaxf(cx, rclip[0]);
              float y0 = fmaxf(cy, rclip[1]);
-@@ -4071,7 +4142,7 @@ static bool shape_runs_to_glyphs(
+@@ -4845,7 +4918,7 @@ static bool shape_runs_to_glyphs(
                  }
              }
              ClipRect run_box = {
--                .rect = { tr->rect[0] + shift_x, tr->rect[1] + shift_y, reach_w, tr->rect[3] * pose.k },
-+                .rect = { tr->rect[0] + shift_x - spill, tr->rect[1] + shift_y - spill, reach_w + 2.0f * spill, tr->rect[3] * pose.k + 2.0f * spill },
+-                .rect = { tr->rect[0] + shift_x, box_y, reach_w, box_h },
++                .rect = { tr->rect[0] + shift_x - spill, box_y - spill, reach_w + 2.0f * spill, box_h + 2.0f * spill },
                  .radii = { 0.0f, 0.0f, 0.0f, 0.0f },
              };
              uint32_t base_slot = resolve_run_clip(m, g_items + g_start, g_end - g_start,
-diff --git a/pkg/ui/slab/slab.blood b/pkg/ui/slab/slab.blood
-index bed3fe52..b1a2905c 100644
---- a/pkg/ui/slab/slab.blood
-+++ b/pkg/ui/slab/slab.blood
-@@ -414,7 +414,7 @@ pub struct Style {
-     text_align: Option<ui.TextAlign> = Option.None
+diff --git a/pkg/ui/style.blood b/pkg/ui/style.blood
+index 7a5107d1..b99f0425 100644
+--- a/pkg/ui/style.blood
++++ b/pkg/ui/style.blood
+@@ -312,7 +312,7 @@ pub struct Style {
+     pub text_align: Option<ui.TextAlign> = Option.None
      /// Optical vertical centering metric for single-line text (`Cap` = cap-height to baseline).
-     text_trim: ui.TextTrim = ui.TextTrim.None
+     pub text_trim: ui.TextTrim = ui.TextTrim.None
 -    /// A soft shadow under the box's own text, and a second one, wider as a rule, under that (Linux).
 +    /// A soft shadow under the box's own text, and a second one, wider as a rule, under that (Linux, macOS).
-     text_shadow: Option<ui.TextShadow> = Option.None
-     text_halo: Option<ui.TextShadow> = Option.None
+     pub text_shadow: Option<ui.TextShadow> = Option.None
+     pub text_halo: Option<ui.TextShadow> = Option.None
      /// Skip host text-width and wrap probing on `Fixed x Fixed` `Kind.Text` nodes (for pre-measured grids such as terminals).
 diff --git a/pkg/ui/text_shadow_tests.blood b/pkg/ui/text_shadow_tests.blood
 index d4395338..f8d94772 100644

@@ -82,7 +82,7 @@ pub enum Msg {
 }
 
 /// How a small picture grows into the large one, and goes back.
-priv const FLIGHT: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.36, bounce: 0.0 }, exit: ui.motion.Spring { duration: 0.36, bounce: 0.0 } }
+priv const FLIGHT: motion.Token = motion.Token { enter: motion.Spring { duration: 0.36, bounce: 0.0 }, exit: motion.Spring { duration: 0.36, bounce: 0.0 } }
 /// After this many milliseconds it has landed.
 priv const LANDED_MS: u64 = 480
 

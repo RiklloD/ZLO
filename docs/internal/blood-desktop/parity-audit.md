@@ -131,4 +131,4 @@ Status: `[ ]` open, `[x]` fixed, `[=]` kept different on purpose (then it is in 
 - [x] K2 A list pulled past its end gives like rubber.
 - [x] K3 Of a changed model name the letters that changed roll over.
 - [x] K4 Colour emoji on Linux: `patches/0024-ui-linux-emoji.patch`, scene `rich-emoji`.
-- [x] K5 A desktop scaled by a fraction (125 %) is sharp: `patches/0026-ui-linux-fractional-scale.patch`, `dev/waydesk`.
+- [x] K5 A desktop scaled by a fraction (125 %) is sharp: Blood's own since 0.0.29, `dev/waydesk`.

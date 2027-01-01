@@ -348,7 +348,7 @@ fn keeps_keys(scene: ui.Scene<zlo.Msg>) -> bool {
     if id == page().child("mc-pane-at").child("mc-pane") || id == page().child("mc-drawer").child("pane") { return false }
     if zlo.kit.in_field(scene) { return true }
     let .Some(node) = scene.slab.v.decl.find(id) else { return false }
-    for m in scene.slab.v.decl.marks { if m.node == node && m.input_handler { return true } }
+    for m in scene.slab.v.decl.marks { if m.node == node && m.input_mask != 0u16 { return true } }
     false
 }
 
@@ -491,7 +491,7 @@ pub fn first_light(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32, side: 
                 v.row("top", ui.Box { w: .Fill, h: .Fixed { pt: zlo.frame.BAND } }) { mut v => v.space() }
                 zlo.frame.grab(s, mut v)
                 let late = s.now_ns.saturating_sub(s.link.since_ns) >= LATE_MS * 1_000_000
-                let come = v.spring("mc-waking", if late { 1.0 } else { 0.0 }, ui.motion.GLIDE)
+                let come = v.spring("mc-waking", if late { 1.0 } else { 0.0 }, motion.GLIDE)
                 if come > 0.01 {
                     v.row("mc-waking", ui.Box { style: v.style(ui.Style { opacity: come }), w: .Fill, h: .Hug, justify: .Center, pad: ui.Insets { top: h - 58.0 } }) { mut v =>
                         zlo.kit.line(mut v, s.l, "t", "Waking ZLO", zlo.mission.optics.line(p).tint(p.faint))

@@ -199,8 +199,11 @@ scene names and the same made-up data (`app/src/**/fixtures.rs`), so the two pic
 side. A screen is done when its picture matches the reference in layout, wording, colour and state, and
 when you have driven it live against an isolated backend. Say what does not match.
 
-## Blood, as it really behaves (0.0.23)
+## Blood, as it really behaves (0.0.29)
 
+- `blood test FILES` loads those files and the packages they need, not another package's test files. What tests share across
+  packages (`zlo.client.scripted`) is there once the store has the workspace: `blood load . --db STORE` first, as `check.sh` does.
+- `std.os.Libc` and every other `extern service` can be provided in `main` alone, by a package whose manifest has `ffi`.
 - `let` is mutable; there is no `let mut`. Parameters are read-only borrows
   unless `mut` or `move`; the call site repeats `mut x` or `move x`.
 - `str` owns, a slice `s[a..b]` or a returned borrow is a view: `.clone()` makes

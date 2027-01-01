@@ -123,19 +123,19 @@ index 00000000..d44c2538
 +    }
 +}
 diff --git a/pkg/ui/gpu/encode.blood b/pkg/ui/gpu/encode.blood
-index 4e007090..dfded55f 100644
+index 316ea8dd..00b3f8ca 100644
 --- a/pkg/ui/gpu/encode.blood
 +++ b/pkg/ui/gpu/encode.blood
-@@ -340,7 +340,7 @@ pub fn FrameBuffers.ensure_for(mut fb: FrameBuffers, decl: ui.engine.Decl, shown
-         }
+@@ -358,7 +358,7 @@ pub fn FrameBuffers.ensure_for(mut fb: FrameBuffers, decl: ui.engine.Decl, shown
+     for ck in 0u64..cards.len() {
+         if cards[ck].is_stretch() { stretch_clip_n += 1u64 }
      }
-     let pt_clip_bound = std.num.min<u64>(decl.paint_texts.len(), shown.id.len())
--    ui.engine.grow_vec(mut fb.clips, std.num.min<u64>(shown.clips.len() + rounded_clips + ax_run_clips + shown.field_slides.len() + ml_fields + ghost_field_clips + decl.paints.len() + shown.field_paints.len() + pt_clip_bound, ui.engine.MAX_CLIPS))
-+    ui.engine.grow_vec(mut fb.clips, std.num.min<u64>(shown.clips.len() + rounded_clips + ax_run_clips + shown.field_slides.len() + ml_fields + ghost_field_clips + decl.paints.len() + shown.field_paints.len() + pt_clip_bound + (if shown.ends.len() > 0u64 { shown.id.len() } else { 0u64 }), ui.engine.MAX_CLIPS))
+-    ui.engine.grow_vec(mut fb.clips, std.num.min<u64>(shown.clips.len() + rounded_clips + ax_run_clips + shown.field_slides.len() + ml_fields + ghost_field_clips + decl.paints.len() + shown.field_paints.len() + pt_clip_bound + stretch_clip_n, ui.engine.MAX_CLIPS))
++    ui.engine.grow_vec(mut fb.clips, std.num.min<u64>(shown.clips.len() + rounded_clips + ax_run_clips + shown.field_slides.len() + ml_fields + ghost_field_clips + decl.paints.len() + shown.field_paints.len() + pt_clip_bound + stretch_clip_n + (if shown.ends.len() > 0u64 { shown.id.len() } else { 0u64 }), ui.engine.MAX_CLIPS))
      fb.clip_index.ensure()
  }
  
-@@ -786,7 +786,7 @@ priv fn emit_tris_before(shown: ui.engine.Shown, limit_node: u64, mut bands: Dra
+@@ -851,7 +851,7 @@ priv fn emit_tris_before(shown: ui.engine.Shown, limit_node: u64, mut bands: Dra
          bands.tri_cur += 1u64
          let was = drawn(fb)
          push_banded_tri(t, node, shown, mut bands, mut fb)
@@ -144,7 +144,7 @@ index 4e007090..dfded55f 100644
      }
      while bands.ov_tri_cur < shown.tris.len() {
          let node = tri_node_at(shown, bands.ov_tri_cur)
-@@ -795,7 +795,7 @@ priv fn emit_tris_before(shown: ui.engine.Shown, limit_node: u64, mut bands: Dra
+@@ -860,7 +860,7 @@ priv fn emit_tris_before(shown: ui.engine.Shown, limit_node: u64, mut bands: Dra
          bands.ov_tri_cur += 1u64
          let was = drawn(fb)
          push_banded_tri(t, node, shown, mut bands, mut fb)
@@ -153,16 +153,16 @@ index 4e007090..dfded55f 100644
      }
  }
  
-@@ -824,7 +824,7 @@ priv fn emit_images_before(decl: ui.engine.Decl, shown: ui.engine.Shown, limit_n
-                 let inst = ui.engine.image_inst(at, clip, im.image, flags, alpha)
-                 let was = drawn(fb)
-                 fb.images.push(apply_image_clip(inst, clip, shown.clip_radii_at(node), mut fb))
+@@ -899,7 +899,7 @@ priv fn emit_images_before(decl: ui.engine.Decl, shown: ui.engine.Shown, limit_n
+         if node < n && !im.image.is_none() {
+             let was = drawn(fb)
+             if emit_image(shown, node, im.image, mut bands, mut fb) is .Some(band) {
 -                if shown.drawn.len() > 0u64 { rescale(shown, node, was, mut fb) }
 +                if retouched(shown) { retouch(shown, node, was, mut fb) }
+                 if ui.trace_active(trace) { ui.trace_img(mut trace, idx, band) }
              }
          }
-     }
-@@ -839,7 +839,7 @@ priv fn emit_strokes_before(shown: ui.engine.Shown, limit_node: u64, mut bands:
+@@ -915,7 +915,7 @@ priv fn emit_strokes_before(shown: ui.engine.Shown, limit_node: u64, mut bands:
          bands.stroke_cur += 1u64
          let was = drawn(fb)
          push_shifted_strokes(shown.live, rec, shown, mut bands, mut fb.strokes)
@@ -171,7 +171,7 @@ index 4e007090..dfded55f 100644
      }
      while bands.ov_stroke_cur < shown.lives.len() {
          let rec = shown.lives[bands.ov_stroke_cur]
-@@ -847,7 +847,7 @@ priv fn emit_strokes_before(shown: ui.engine.Shown, limit_node: u64, mut bands:
+@@ -923,7 +923,7 @@ priv fn emit_strokes_before(shown: ui.engine.Shown, limit_node: u64, mut bands:
          bands.ov_stroke_cur += 1u64
          let was = drawn(fb)
          push_shifted_strokes(shown.live, rec, shown, mut bands, mut fb.strokes)
@@ -180,25 +180,34 @@ index 4e007090..dfded55f 100644
      }
  }
  
-@@ -1093,7 +1093,7 @@ priv fn emit_icons_before(decl: ui.engine.Decl, shown: ui.engine.Shown, theme: u
+@@ -1194,7 +1194,7 @@ priv fn emit_icons_before(decl: ui.engine.Decl, shown: ui.engine.Shown, theme: u
              let was = drawn(fb)
              emit_icon(ic.spec, shown.presented[node], safe_clip(shown.clip[node]), shown.clip_radii_at(node),
                  shown.style[node], paint_state(shown.state[node], shown.focus_visible), shown.alpha[node], decl.text_at[node], decl.text_len[node], theme, mut bands, mut fb)
 -            if shown.drawn.len() > 0u64 { rescale(shown, node, was, mut fb) }
 +            if retouched(shown) { retouch(shown, node, was, mut fb) }
+             if ui.trace_active(trace) {
+                 let cur_b = band_current(bands, ic.spec.overlay || shown.style[node].overlay)
+                 ui.trace_icon_from(mut trace, idx, fb.icons, ic0, cur_b)
+@@ -1235,7 +1235,7 @@ priv fn emit_icons_before(decl: ui.engine.Decl, shown: ui.engine.Shown, theme: u
+                         fb.ghost_images_from = before
+                     }
+                     fb.ghost_images_end = fb.images.len()
+-                    if shown.drawn.len() > 0u64 { rescale(shown, node, was, mut fb) }
++                    if retouched(shown) { retouch(shown, node, was, mut fb) }
+                 }
+             } else if k is .Icon && has_ghost_icon {
+                 if p.to_u64() < gi_from || p.to_u64() >= shown.fade_icons.len() { continue }
+@@ -1247,7 +1247,7 @@ priv fn emit_icons_before(decl: ui.engine.Decl, shown: ui.engine.Shown, theme: u
+                 emit_icon(ic.spec, shown.presented[node], safe_clip(shown.clip[node]),
+                     shown.clip_radii_at(node), shown.style[node], 0, shown.alpha[node],
+                     off, ic.byte_len, theme, mut bands, mut fb)
+-                if shown.drawn.len() > 0u64 { rescale(shown, node, was, mut fb) }
++                if retouched(shown) { retouch(shown, node, was, mut fb) }
+             }
          }
-     }
-     let gi_from = shown.ghost_icons_from.to_u64()
-@@ -1117,7 +1117,7 @@ priv fn emit_icons_before(decl: ui.engine.Decl, shown: ui.engine.Shown, theme: u
-             let was = drawn(fb)
-             emit_icon(ic.spec, shown.presented[node], safe_clip(shown.clip[node]), shown.clip_radii_at(node),
-                 shown.style[node], 0u8, shown.alpha[node], off, ic.byte_len, theme, mut bands, mut fb)
--            if shown.drawn.len() > 0u64 { rescale(shown, node, was, mut fb) }
-+            if retouched(shown) { retouch(shown, node, was, mut fb) }
-         }
-     } else {
-         while bands.ghost_icon_cur < shown.fade_icons.len() {
-@@ -1135,7 +1135,7 @@ priv fn emit_icons_before(decl: ui.engine.Decl, shown: ui.engine.Shown, theme: u
+     } else if has_ghost_icon {
+@@ -1266,7 +1266,7 @@ priv fn emit_icons_before(decl: ui.engine.Decl, shown: ui.engine.Shown, theme: u
              let was = drawn(fb)
              emit_icon(ic.spec, shown.presented[node], safe_clip(shown.clip[node]), shown.clip_radii_at(node),
                  shown.style[node], 0u8, shown.alpha[node], off, ic.byte_len, theme, mut bands, mut fb)
@@ -207,38 +216,37 @@ index 4e007090..dfded55f 100644
          }
      }
  }
-@@ -1280,7 +1280,7 @@ priv fn encode_rows(decl: ui.engine.Decl, shown: ui.engine.Shown, theme: ui.toke
-         let was = drawn(fb)
-         if has_surface {
-             let _ = emit_surface(shown, theme, i, is_btn, false, at, clip, clip_r, alpha, mut bands, mut fb, state)
+@@ -1651,7 +1651,6 @@ priv fn encode_rows(decl: ui.engine.Decl, shown: ui.engine.Shown, theme: ui.toke
+             field_paint = emit_field_paints_at(
+                 decl, shown, theme, i, field_paint, mut bands, mut fb,
+             )
 -            if shown.drawn.len() > 0u64 { rescale(shown, i, was, mut fb); was = drawn(fb) }
-+            if retouched(shown) { retouch(shown, i, was, mut fb); was = drawn(fb) }
          }
          if is_run {
              let f = if live { decl.font[i] } else { ghost_ft.font }
-@@ -1403,7 +1403,7 @@ priv fn encode_rows(decl: ui.engine.Decl, shown: ui.engine.Shown, theme: ui.toke
-                 band_current(bands, overlay)
+@@ -1889,7 +1888,7 @@ priv fn encode_rows(decl: ui.engine.Decl, shown: ui.engine.Shown, theme: ui.toke
+                 }
+                 fb.runs.push(apply_run_clip_and_band(run, run_clip, run_r, run_band, mut fb, zoom, f.run_style(), zoom_y))
              }
-             fb.runs.push(apply_run_clip_and_band(run, run_clip, run_r, run_band, mut fb, zoom, f.run_style(), zoom_y))
 -            if shown.drawn.len() > 0u64 { rescale(shown, i, was, mut fb) }
 +            if retouched(shown) { retouch(shown, i, was, mut fb) }
          }
      }
  }
-@@ -1574,7 +1574,7 @@ pub fn encode_gpu(decl: ui.engine.Decl, shown: ui.engine.Shown, theme: ui.tokens
+@@ -2123,7 +2122,7 @@ priv fn encode_gpu_traced(decl: ui.engine.Decl, shown: ui.engine.Shown, theme: u
          if ti < decl.paint_texts.len() && decl.paint_texts[ti].node.to_u64() == target {
              ti = emit_paint_texts_at(decl, shown, theme, target, ti, mut bands, mut fb)
          }
 -        if shown.drawn.len() > 0u64 { rescale(shown, target, was, mut fb) }
 +        if retouched(shown) { retouch(shown, target, was, mut fb) }
      }
-     encode_through(decl, shown, theme, gctx, shown.id.len(), mut cur, mut bands, mut fb)
-     emit_sidecars_before(decl, shown, theme, gctx, std.u64.MAX, mut bands, mut fb)
+     encode_through(decl, shown, theme, gctx, shown.id.len(), mut cur, mut bands, mut fb, mut trace)
+     emit_sidecars_before(decl, shown, theme, gctx, std.u64.MAX, mut bands, mut fb, mut trace)
 diff --git a/pkg/ui/linux/shaders.wgsl.inc b/pkg/ui/linux/shaders.wgsl.inc
-index e30af009..15381207 100644
+index 8444dfe7..71a9c3ad 100644
 --- a/pkg/ui/linux/shaders.wgsl.inc
 +++ b/pkg/ui/linux/shaders.wgsl.inc
-@@ -99,7 +99,7 @@ fn clipped(c: vec4<f32>, pt: vec2<f32>) -> bool {
+@@ -118,7 +118,7 @@ fn clipped(c: vec4<f32>, pt: vec2<f32>) -> bool {
  // All-zero rect is unclipped (1.0); max(radii) <= 0.01 keeps the exact AABB fast path (0 or 1).
  // Inherited radii are never shrunk to the sub-rect, avoiding bleed on short lines/nested clips
  // and eliminating midline discontinuities when r_i > min(w, h) * 0.5.
@@ -247,7 +255,7 @@ index e30af009..15381207 100644
      let c = cr.rect;
      if (all(c == vec4<f32>(0.0))) { return 1.0; }
      let x0 = c.x;
-@@ -125,6 +125,19 @@ fn clip_coverage(cr: ClipRect, pt: vec2<f32>, aa: f32) -> f32 {
+@@ -144,6 +144,19 @@ fn clip_coverage(cr: ClipRect, pt: vec2<f32>, aa: f32) -> f32 {
      return clamp(0.5 - d / (2.0 * aa), 0.0, 1.0);
  }
  
@@ -438,7 +446,7 @@ index 00000000..a5fe82d5
 +    if shown.ends.len() > 0u64 { fade_ends(shown, node, from, mut fb) }
 +}
 diff --git a/pkg/ui/motion/scale.blood b/pkg/ui/motion/scale.blood
-index a308f44f..12d772c0 100644
+index dfd52a96..15fc3e3a 100644
 --- a/pkg/ui/motion/scale.blood
 +++ b/pkg/ui/motion/scale.blood
 @@ -135,6 +135,21 @@ fn Leaving.pose(l: Leaving, t: ui.engine.Tracks, t_ns: u64) -> LeavePose {
@@ -489,10 +497,10 @@ index a308f44f..12d772c0 100644
          push_scale(mut shown, l.first, l.end, l.at, l.clip, p.k, l.sx, l.sy, p.dx, p.dy, p.open)
      }
 diff --git a/pkg/ui/routing/projection.blood b/pkg/ui/routing/projection.blood
-index 908fd430..1d59cc80 100644
+index afc72edb..5918b746 100644
 --- a/pkg/ui/routing/projection.blood
 +++ b/pkg/ui/routing/projection.blood
-@@ -583,6 +583,7 @@ pub fn commit(decl: ui.engine.Decl, laid: ui.engine.Laid, eph: ui.engine.Ephemer
+@@ -1026,6 +1026,7 @@ pub fn commit(decl: ui.engine.Decl, laid: ui.engine.Laid, eph: ui.engine.Ephemer
      for s in decl.shares { shown.tags.push(s) }
      ui.engine.hand_off(decl, motion, t_ns, mut shown)
      ui.engine.pose_scales(decl, eph, mut motion, t_ns, mut shown)
@@ -501,10 +509,10 @@ index 908fd430..1d59cc80 100644
      motion.morph.pending = false
      paint_live(decl, t_ns, mut shown)
 diff --git a/pkg/ui/slab/motion.blood b/pkg/ui/slab/motion.blood
-index 19d0a902..b95b1c2f 100644
+index b2b1faa2..73da4da1 100644
 --- a/pkg/ui/slab/motion.blood
 +++ b/pkg/ui/slab/motion.blood
-@@ -1163,6 +1163,7 @@ pub fn keep_ghosts(decl: ui.engine.Decl, prev: ui.engine.Shown, mut t: ui.engine
+@@ -1408,6 +1408,7 @@ pub fn keep_ghosts(decl: ui.engine.Decl, prev: ui.engine.Shown, mut t: ui.engine
          }
      }
      carry_leaves(decl, prev, t, t_ns, mut shown)
@@ -513,23 +521,10 @@ index 19d0a902..b95b1c2f 100644
  }
  
 diff --git a/pkg/ui/slab/slab.blood b/pkg/ui/slab/slab.blood
-index c972d1b6..6c1eed05 100644
+index db4e761f..b226a2f7 100644
 --- a/pkg/ui/slab/slab.blood
 +++ b/pkg/ui/slab/slab.blood
-@@ -478,6 +478,12 @@ pub struct Style {
-     /// The curve a `fade_exit` runs on where it is not `transition`'s, for its whole subtree when it
-     /// has an `enter_scale` or `enter_wipe`.
-     exit: ui.Transition = ui.Transition.Inherit
-+    /// On a `Kind.Scroll` or `Kind.List`, how many points of it its content fades out over at the top
-+    /// and the foot, as far as more is hidden there. On hosts without it the ends stay hard.
-+    scroll_fade: f32 = 0.0
-+    /// Off for a view that follows its own end: rows that just came there are about to be scrolled to,
-+    /// and must not thin out for the one frame before that.
-+    scroll_fade_foot: bool = true
-     /// Draw keyboard focus around this shape instead of the larger action box.
-     focus_for: ui.Id = ui.NO_KEY
-     enter_dy: f32 = 0.0
-@@ -843,6 +849,7 @@ pub fn Decl.intern_style(mut d: Decl, node: u32, s: ui.Style) -> u32 {
+@@ -184,6 +184,7 @@ pub fn Decl.intern_style(mut d: Decl, node: u32, s: ui.Style) -> u32 {
      d.styles.push(s)
      if s.overlay { d.has_overlay = true }
      if s.scales() { d.has_scale = true }
@@ -537,24 +532,24 @@ index c972d1b6..6c1eed05 100644
      d.palette.buckets[b] = StyleBucket { gen: d.palette.gen, slot }
      d.palette.tail_node = node
      d.palette.tail_bucket = b
-@@ -1044,6 +1051,8 @@ pub struct Decl {
-     has_overlay: bool = false
+@@ -271,6 +272,8 @@ pub struct Decl {
+     pub focus_fade_scale: f32 = 1.0
      /// The same latch for `press_scale` and `enter_scale`.
      has_scale: bool = false
 +    /// The same latch for `scroll_fade`.
 +    has_ends: bool = false
      /// Nodes whose fixed axes participate in placement springs, in declaration order.
-     sprung: Vec<u32>
-     /// Owner generation paired with this declaration; zero for unowned decoration.
-@@ -1225,6 +1234,7 @@ pub fn Decl.clear(mut d: ui.engine.Decl) {
-     d.has_routes = false
+     pub sprung: Vec<u32>
+     /// Lazy node-indexed signed logical horizontal margins; empty (0 B) until the first non-zero
+@@ -546,6 +549,7 @@ pub fn Decl.clear(mut d: ui.engine.Decl) {
      d.has_overlay = false
+     d.focus_fade_scale = 1.0
      d.has_scale = false
 +    d.has_ends = false
      d.sprung.clear()
-     d.owner_gen.clear()
-     d.styles.push(ui.Style.plain())
-@@ -1361,6 +1371,8 @@ pub struct Shown {
+     d.margins.clear()
+     d.margin_count = 0u64
+@@ -797,6 +801,8 @@ pub struct Shown {
      drawn: Vec<ui.engine.ScaledRows> = []
      /// What will shrink away when it goes, and what is doing so.
      leaves: Vec<ui.engine.Leaving> = []
@@ -563,15 +558,15 @@ index c972d1b6..6c1eed05 100644
      /// Deduplicated projection-time window-space active clip rectangles indexed by both
      /// `StrokeInst.meta[0]` and `TriInst.meta[0]`. Post-projection mutations to `shown.presented`
      /// or `shown.clip` do not automatically shift interned `shown.clips` slots, revive primitives
-@@ -1442,6 +1454,7 @@ pub fn Shown.new(cap: u64) -> ui.engine.Shown {
-         tags: Vec.with_capacity<ui.engine.Share>(sub_cap(cap, 16u64, cap))
+@@ -902,6 +908,7 @@ pub fn Shown.new(cap: u64) -> ui.engine.Shown {
+         tags: Vec.with_capacity<ui.engine.Share>(base.tags)
          drawn: Vec.with_capacity<ui.engine.ScaledRows>(sub_cap(cap, 16u64, cap))
          leaves: Vec.with_capacity<ui.engine.Leaving>(sub_cap(cap, 16u64, cap))
 +        ends: Vec.with_capacity<ui.engine.FadedEnds>(sub_cap(cap, 16u64, cap))
-         clips: Vec.with_capacity<ui.Rect>(sub_cap(cap, 64u64, cap))
-         clip_slot_radii: Vec.with_capacity<[f32; 4]>(sub_cap(cap, 64u64, cap))
+         clips: Vec.with_capacity<ui.Rect>(base.clips)
+         clip_slot_radii: Vec.with_capacity<[f32; 4]>(base.clips)
          live: Vec.new<ui.engine.StrokeInst>()
-@@ -1475,6 +1488,7 @@ pub fn Shown.clear(mut s: ui.engine.Shown) {
+@@ -1024,6 +1031,7 @@ pub fn Shown.clear(mut s: ui.engine.Shown) {
      s.tags.clear()
      s.drawn.clear()
      s.leaves.clear()
@@ -579,11 +574,28 @@ index c972d1b6..6c1eed05 100644
      s.clips.clear()
      s.clip_slot_radii.clear()
      s.live.clear()
+diff --git a/pkg/ui/style.blood b/pkg/ui/style.blood
+index 8d121667..30b08161 100644
+--- a/pkg/ui/style.blood
++++ b/pkg/ui/style.blood
+@@ -376,6 +376,12 @@ pub struct Style {
+     /// The curve a `fade_exit` runs on where it is not `transition`'s, for its whole subtree when it
+     /// has an `enter_scale` or `enter_wipe`.
+     pub exit: ui.Transition = ui.Transition.Inherit
++    /// On a `Kind.Scroll` or `Kind.List`, how many points of it its content fades out over at the top
++    /// and the foot, as far as more is hidden there. On hosts without it the ends stay hard.
++    pub scroll_fade: f32 = 0.0
++    /// Off for a view that follows its own end: rows that just came there are about to be scrolled to,
++    /// and must not thin out for the one frame before that.
++    pub scroll_fade_foot: bool = true
+     /// Draw keyboard focus around this shape instead of the larger action box.
+     pub focus_for: ui.Id = ui.NO_KEY
+     pub enter_dy: f32 = 0.0
 diff --git a/pkg/ui/ui_clips.h b/pkg/ui/ui_clips.h
-index 60e99763..d9239a83 100644
+index 4e1135f5..1ed4893a 100644
 --- a/pkg/ui/ui_clips.h
 +++ b/pkg/ui/ui_clips.h
-@@ -353,7 +353,7 @@ static inline float ui_clip_corner_eff(float r, float dx, float dy) {
+@@ -459,7 +459,7 @@ static inline float ui_clip_corner_eff(float r, float dx, float dy) {
  // computed against the clamped intersection and are intentionally NOT shrunk to its (w, h) so
  // clip_coverage and rect_holds evaluate the exact parent corner arc (e.g. a 16 pt text line inside
  // a 24 pt rounded card) and never expand past the parent arc.
@@ -592,7 +604,7 @@ index 60e99763..d9239a83 100644
      ClipRect out;
      out.rect = (blood_f32x4){ -1.0f, -1.0f, 0.0f, 0.0f };
      out.radii = (blood_f32x4){ 0.0f, 0.0f, 0.0f, 0.0f };
-@@ -405,6 +405,20 @@ static inline ClipRect ui_clip_intersect_aabb(ClipRect parent, float x, float y,
+@@ -511,6 +511,20 @@ static inline ClipRect ui_clip_intersect_aabb(ClipRect parent, float x, float y,
      return out;
  }
  
@@ -610,6 +622,6 @@ index 60e99763..d9239a83 100644
 +    return out;
 +}
 +
- // Whether strokes[0..sn] upload as they are: base strokes before overlay strokes, no overlay
- // stroke cut off past cap, and every clip index in 0..fb_cn. When so, *base_n is the base count.
- static inline bool strokes_direct(
+ static inline bool ui_clip_rect_valid(ClipRect c) {
+     return c.rect[2] > 0.0f && c.rect[3] > 0.0f && c.rect[2] < 1e9f && c.rect[3] < 1e9f;
+ }

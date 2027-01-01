@@ -93,7 +93,7 @@ priv fn flags_of(w: ui.Scene<EditorSay>, id: ui.Id) -> u8 { if w.a11y.node(id) i
 test "a screen reader hears what a field holds and where its caret is, what is selected, and never a secret" {
     let s = Spoken { editor: Editor.of("great day"), secret: zlo.kit.secret.Secret.new() }
     let _ = s.editor.apply(.To { at: 4, extend: false, goal: .None })
-    s.secret.apply(ui.FieldChange { operation: .Paste, selection: ui.FieldSelection { anchor: 0, caret: 0 }, text: "hunter22" })
+    s.secret.apply(ui.FieldChange { operation: .Paste, selection: ui.doc.Selection { anchor: 0, caret: 0 }, text: "hunter22" })
     assert s.secret.peek() == "hunter22"
     let w = ui.Scene.open<EditorSay>(64, 400.0, 400.0)
     defer w.close()

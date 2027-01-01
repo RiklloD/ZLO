@@ -80,7 +80,7 @@ fn carry(a: [str]) needs { zlo.client.Wire, std.sys.Fs, std.sys.Stdio } fails { 
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, zlo.client.keychain.Login, std.tasks.PoolTasks, http.DnsLookup, zlo.tls.Native, zlo.tls.System } {
+    provide { std.sys.Host, zlo.client.keychain.Login, std.tasks.PoolTasks, http.DnsLookup, std.os.Libc, zlo.tls.Native, zlo.tls.System } {
         let args = std.os.args()
         if args.len() > 1 && args[0] == "--get" {
             return try { fetch(args[1])?; 0 } catch { e => { std.sys.Stdio.eprintln("${std.text.show(e)}"); 1 } }

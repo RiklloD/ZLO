@@ -13,18 +13,18 @@ curve cubic-bezier(0.4, 0, 0.2, 1). A window where nothing is on its way asks fo
 Hosts, macOS too, need nothing: they see an ordinary style.
 
 diff --git a/pkg/ui/app/runner.blood b/pkg/ui/app/runner.blood
-index b6a8fd3f..55dc63e3 100644
+index fb4e9bb9..4d23a650 100644
 --- a/pkg/ui/app/runner.blood
 +++ b/pkg/ui/app/runner.blood
-@@ -196,6 +196,7 @@ priv fn apply_panel_origin<WinId, Msg>(mut lw: ui.app.WindowSlot<WinId, Msg>, pt
- 
- priv fn apply_initial_props<WinId, Msg>(mut lw: ui.app.WindowSlot<WinId, Msg>, fonts: ui.app.FontSet) needs { ui.WindowHost } {
+@@ -194,6 +194,7 @@ priv fn apply_initial_props<WinId, Msg>(
+     traffic_light_inset: Option<ui.TrafficLightInset> = .None,
+ ) needs { ui.WindowHost } {
      lw.session.set_motion(lw.spec.motion)
 +    lw.session.scene.fade_states(lw.spec.state_fade)
      lw.sh.core.sidebar_w = kind_sidebar_w(lw.spec.kind)
      if lw.spec.screen_share_private {
          let _ = lw.sh.set_screen_share_private(true)
-@@ -249,6 +250,7 @@ priv fn diff_window_props<WinId, Msg>(
+@@ -251,6 +252,7 @@ priv fn diff_window_props<WinId, Msg>(
          let _ = lw.sh.set_theme(spec.theme)
          lw.session.invalidate()
      }
@@ -33,10 +33,10 @@ index b6a8fd3f..55dc63e3 100644
          lw.session.set_motion(spec.motion)
      }
 diff --git a/pkg/ui/app/spec.blood b/pkg/ui/app/spec.blood
-index 887ff061..d8c4b100 100644
+index 606b9b9e..84690766 100644
 --- a/pkg/ui/app/spec.blood
 +++ b/pkg/ui/app/spec.blood
-@@ -109,6 +109,9 @@ pub struct WindowSpec {
+@@ -110,6 +110,9 @@ pub struct WindowSpec {
      pub kind: ui.app.WindowKind
      pub theme: ui.tokens.Theme = ui.tokens.Theme.Dark
      pub motion: ui.MotionPref = ui.MotionPref.Full
@@ -46,7 +46,7 @@ index 887ff061..d8c4b100 100644
      pub screen_share_private: bool = false
      pub capacity: u64 = 256u64
  }
-@@ -127,6 +130,7 @@ impl std.Eq for ui.app.WindowSpec {
+@@ -128,6 +131,7 @@ impl std.Eq for ui.app.WindowSpec {
          a.kind == b.kind
              && ui.app.theme_eq(a.theme, b.theme)
              && a.motion == b.motion
@@ -56,7 +56,7 @@ index 887ff061..d8c4b100 100644
      }
 diff --git a/pkg/ui/motion/state.blood b/pkg/ui/motion/state.blood
 new file mode 100644
-index 00000000..49361c48
+index 00000000..d7f0081d
 --- /dev/null
 +++ b/pkg/ui/motion/state.blood
 @@ -0,0 +1,174 @@
@@ -99,7 +99,7 @@ index 00000000..49361c48
 +
 +@budget(max_heap_allocs: 0)
 +priv fn StateFade.at(f: StateFade, now: u64, fade_ns: u64) -> (f32, f32) {
-+    let u = if fade_ns == 0u64 || now >= ui.sat_add_u64(f.start_ns, fade_ns) { 1.0 }
++    let u = if fade_ns == 0u64 || now >= std.u64.saturating_add(f.start_ns, fade_ns) { 1.0 }
 +        else if now <= f.start_ns { 0.0 }
 +        else { state_curve((now - f.start_ns).to_f32() / fade_ns.to_f32()) }
 +    let h = shows(f.to, ui.engine.HOVER)
@@ -117,7 +117,7 @@ index 00000000..49361c48
 +@budget(max_heap_allocs: 0)
 +fn Tracks.state_busy(t: Tracks, now: u64) -> bool {
 +    let fade_ns = t.state_fade_ns()
-+    for f in t.fades { if now < ui.sat_add_u64(f.start_ns, fade_ns) { return true } }
++    for f in t.fades { if now < std.u64.saturating_add(f.start_ns, fade_ns) { return true } }
 +    false
 +}
 +
@@ -153,7 +153,7 @@ index 00000000..49361c48
 +    let kept = 0u64
 +    for i in 0..t.fades.len() {
 +        let f = t.fades[i]
-+        if !f.seen || (f.to == 0u8 && now >= ui.sat_add_u64(f.start_ns, fade_ns)) { continue }
++        if !f.seen || (f.to == 0u8 && now >= std.u64.saturating_add(f.start_ns, fade_ns)) { continue }
 +        t.fades[kept] = StateFade { seen: false, ..f }
 +        kept += 1u64
 +    }
@@ -235,21 +235,24 @@ index 00000000..49361c48
 +    }
 +}
 diff --git a/pkg/ui/routing/projection.blood b/pkg/ui/routing/projection.blood
-index daf51070..908fd430 100644
+index ff4aacb6..afc72edb 100644
 --- a/pkg/ui/routing/projection.blood
 +++ b/pkg/ui/routing/projection.blood
-@@ -380,6 +380,7 @@ pub fn commit(decl: ui.engine.Decl, laid: ui.engine.Laid, eph: ui.engine.Ephemer
-     let hover_ix: u64 = std.u64.MAX
-     let press_ix: u64 = std.u64.MAX
-     let any_hover_fx = false
+@@ -605,6 +605,7 @@ pub fn commit(decl: ui.engine.Decl, laid: ui.engine.Laid, eph: ui.engine.Ephemer
+     let rot_picks = if shown.rotation_supported {
+         collect_rotations(decl, motion, t_ns)
+     } else { RotationPicks {} }
 +    let fading = motion.state_fade_ns() > 0u64
      for i in 0..n {
          let id = decl.id[i]
          let l = laid.target[i]
-@@ -557,6 +558,16 @@ pub fn commit(decl: ui.engine.Decl, laid: ui.engine.Laid, eph: ui.engine.Ephemer
+@@ -956,7 +957,18 @@ pub fn commit(decl: ui.engine.Decl, laid: ui.engine.Laid, eph: ui.engine.Ephemer
          }
-         let (node_state, alpha, has_fx) = resolve_hover_node(decl, eph, shown.style[i], i, n, op, p_alpha, show_focus, mut hover_ix, mut press_ix)
+         let (node_state, alpha, has_fx, has_hop) = resolve_hover_node(decl, eph, shown.style[i], i, n, op, p_alpha, show_focus, mut hover_ix, mut press_ix)
          if has_fx { any_hover_fx = true }
+-        if has_hop { any_state_opacity = true }
++        // A wash is laid on as the frame is committed, as an opacity is.
++        if has_hop || shown.style[i].hover_wash is .Some(_) || shown.style[i].pressed_wash is .Some(_) { any_state_opacity = true }
 +        if (node_state != 0u8 || motion.fades.len() > 0u64) && shown.style[i].reacts() {
 +            let (h, p) = motion.state_at(id, paint_state(node_state, show_focus), t_ns)
 +            let st = std.buf.slice_mut<ui.Style>(mut shown.style.items, i, i + 1u64)
@@ -260,32 +263,32 @@ index daf51070..908fd430 100644
 +                alpha = p_alpha * st[0u64].opacity_window.apply(st[0u64].opacity)
 +            }
 +        }
-         shown.alpha.push(alpha)
-         shown.state.push(node_state)
-         if show_focus && alpha > 0.0 && shown.style[i].focus_for == eph.focus {
-@@ -568,6 +579,7 @@ pub fn commit(decl: ui.engine.Decl, laid: ui.engine.Laid, eph: ui.engine.Ephemer
-         }
+         let pushed_alpha = alpha
+         if shown.rotation_supported && shown.style[i].group_opacity
+             && alpha > 0.001 && alpha < 0.999
+@@ -1010,6 +1022,7 @@ pub fn commit(decl: ui.engine.Decl, laid: ui.engine.Laid, eph: ui.engine.Ephemer
      }
      shown.has_hover_effects = any_hover_fx
+     shown.has_state_opacity = any_state_opacity
 +    motion.sweep_states(t_ns)
      for s in decl.shares { shown.tags.push(s) }
      ui.engine.hand_off(decl, motion, t_ns, mut shown)
      ui.engine.pose_scales(decl, eph, mut motion, t_ns, mut shown)
 diff --git a/pkg/ui/slab/motion.blood b/pkg/ui/slab/motion.blood
-index f4c74e4b..19d0a902 100644
+index ea73e2cb..b2b1faa2 100644
 --- a/pkg/ui/slab/motion.blood
 +++ b/pkg/ui/slab/motion.blood
-@@ -202,6 +202,9 @@ pub struct Tracks {
-     styling: bool = false
-     stretching: bool = false
-     drawing: bool = false
+@@ -208,6 +208,9 @@ pub struct Tracks {
+     priv drawing_count: u64 = 0u64
+     /// Whether `start_tracks` already indexed the current frame's `decl.id` into `now`.
+     priv now_indexed: bool = false
 +    /// Seconds a node takes to show that it is hovered, pressed or focused, and to stop (`motion/state.blood`).
 +    state_fade: f32 = 0.0
 +    fades: Vec<ui.engine.StateFade> = []
-     morph: Morph
+     pub morph: Morph
  }
  
-@@ -219,6 +222,7 @@ pub fn Tracks.new(cap: u64) -> ui.engine.Tracks {
+@@ -225,6 +228,7 @@ pub fn Tracks.new(cap: u64) -> ui.engine.Tracks {
          was: ui.engine.IdIndex.new(cap * 2u64)
          now: ui.engine.IdIndex.new(cap)
          dups: Vec.with_capacity<ui.Id>(cap)
@@ -293,7 +296,7 @@ index f4c74e4b..19d0a902 100644
          morph: Morph.new(cap)
      }
  }
-@@ -515,6 +519,7 @@ fn Tracks.note(mut t: Tracks, p: ui.Prop) {
+@@ -551,6 +555,7 @@ priv fn Tracks.note(mut t: Tracks, p: ui.Prop) {
  
  /// Whether anything is still moving at `t_ns`.
  pub fn Tracks.busy(t: ui.engine.Tracks, t_ns: u64) -> bool {
@@ -301,23 +304,6 @@ index f4c74e4b..19d0a902 100644
      loop (i: u64 = 0) {
          if i >= t.items.len() { break false } else if t.items[i].s.busy(t_ns) { break true } else { continue(i + 1) }
      }
-diff --git a/pkg/ui/slab/slab.blood b/pkg/ui/slab/slab.blood
-index fd6585ed..cb895a1f 100644
---- a/pkg/ui/slab/slab.blood
-+++ b/pkg/ui/slab/slab.blood
-@@ -376,6 +376,12 @@ pub struct Style {
-     hover_bg: Option<ui.Color> = Option.None
-     /// Optional explicit fill color used on the Paint-only path while pressed or keyboard-focused.
-     pressed_bg: Option<ui.Color> = Option.None
-+    /// Laid over the fill, or over both ends of the gradient, while hovered; its alpha says how
-+    /// strongly, blended in encoded sRGB as CSS does. For a surface that is a gradient, which has no
-+    /// single `hover_bg`.
-+    hover_wash: Option<ui.Color> = Option.None
-+    /// The same while pressed or keyboard-focused, over the hover's.
-+    pressed_wash: Option<ui.Color> = Option.None
-     /// Optional direct border / glass rim color; falls back to `ui.Theme.border` (when `border_w > 0`) or the glass default.
-     border: Option<ui.Color> = Option.None
-     /// Optional explicit border / glass rim color used on the Paint-only path while hovered (and while pressed/focused when `pressed_border` is `.None`).
 diff --git a/pkg/ui/state_fade_tests.blood b/pkg/ui/state_fade_tests.blood
 new file mode 100644
 index 00000000..231fa9bb
@@ -440,13 +426,13 @@ index 00000000..231fa9bb
 +    assert std.simd.f16x4.to_array(fb.quads[1].fill)[3u64].to_f32() == 0.0
 +}
 diff --git a/pkg/ui/step.blood b/pkg/ui/step.blood
-index fe6b4dc8..3540c23c 100644
+index 5a8a7459..00a06f19 100644
 --- a/pkg/ui/step.blood
 +++ b/pkg/ui/step.blood
-@@ -299,6 +299,15 @@ pub fn Scene.set_pixel_scale<Msg>(mut w: ui.Scene<Msg>, scale: f32) {
-     }
- }
- 
+@@ -397,6 +397,14 @@ pub fn Scene.set_frame_rate<Msg>(mut w: ui.Scene<Msg>, rate: ui.FrameRate) {
+ /// Current sticky refresh-rate hint for active scene animation (default `.Auto`).
+ @budget(max_heap_allocs: 0)
+ pub fn Scene.frame_rate<Msg>(w: ui.Scene<Msg>) -> ui.FrameRate { w.frame_rate_hint }
 +/// Sets how many seconds hover, press and keyboard focus take to show, from the next frame on;
 +/// 0 shows them at once.
 +@budget(max_heap_allocs: 0)
@@ -455,19 +441,44 @@ index fe6b4dc8..3540c23c 100644
 +    w.motion.state_fade = seconds
 +    if w.motion.fades.len() > 0u64 { w.pending = w.pending.join(.Paint) }
 +}
-+
+ 
  /// Returns a copy of the scene's motion clock, driven by `Input.Tick` and anchored by
  /// `Scene.rebase_clock` for app-owned `ui.motion` tracks. Internal `Tracks` (`w.motion`),
- /// `Cmds.after` timers, and scroll still sample `w.now_ns` until wired in a follow-up.
-@@ -1423,7 +1432,10 @@ priv fn Scene.step_finish_ops<Msg, S: ui.engine.Backend, T: ui.engine.TextSystem
+@@ -1814,6 +1822,8 @@ priv fn can_reuse_shown_pose<Msg>(
+         // `inherit_hover` alone only changes `Shown.state` (rewritten by `sync_hover_state`);
+         // only `hover_opacity`/`pressed_opacity` can alter `Shown.alpha`, hits, or sidecars.
+         && !w.slab.shown.has_state_opacity
++        // A fade between two states is worked out as the frame is committed.
++        && w.motion.state_fade_ns() == 0u64 && w.motion.fades.len() == 0u64
+         // `kind is .Paint` never calls `start_tracks`; with zero active tracks/handoffs,
+         // `!morph.pending`, `!sizing && !stretching && !styling`, and no exiting ghosts,
+         // `.Full` and `.Reduced` commit the same quiescent pose as `.Instant`.
+@@ -2004,7 +2014,10 @@ priv fn Scene.step_finish_ops<Msg, S: ui.engine.Backend, T: ui.engine.TextSystem
                      .None => ui.Id.none()
                  }
                  if w.eph.hover_to(next_hover) {
--                    if w.slab.shown.has_hover_effects {
+-                    if w.slab.shown.has_state_opacity {
 +                    if w.motion.state_fade_ns() > 0u64 {
 +                        // This frame is committed: the fade to and from begins with the next.
 +                        w.pending = w.pending.join(ui.engine.FrameKind.Paint)
-+                    } else if w.slab.shown.has_hover_effects {
++                    } else if w.slab.shown.has_state_opacity {
                          ui.engine.sync_hover_effects(w.slab.v.decl, w.eph, mut w.slab.shown)
                          sync_scene_hover_sidecars(mut w)
                          ui.engine.project(w.slab.v.decl, w.slab.shown, projects_paint, mut w.slab.out)
+diff --git a/pkg/ui/style.blood b/pkg/ui/style.blood
+index 26231649..8a70a765 100644
+--- a/pkg/ui/style.blood
++++ b/pkg/ui/style.blood
+@@ -273,6 +273,12 @@ pub struct Style {
+     pub hover_bg: Option<ui.Color> = Option.None
+     /// Optional explicit fill color used on the Paint-only path while pressed or keyboard-focused.
+     pub pressed_bg: Option<ui.Color> = Option.None
++    /// Laid over the fill, or over both ends of the gradient, while hovered; its alpha says how
++    /// strongly, blended in encoded sRGB as CSS does. For a surface that is a gradient, which has no
++    /// single `hover_bg`.
++    pub hover_wash: Option<ui.Color> = Option.None
++    /// The same while pressed or keyboard-focused, over the hover's.
++    pub pressed_wash: Option<ui.Color> = Option.None
+     /// Optional direct border / glass rim color; falls back to `ui.Theme.border` (when `border_w > 0`) or the glass default.
+     pub border: Option<ui.Color> = Option.None
+     /// Optional explicit border / glass rim color used on the Paint-only path while hovered (and while pressed/focused when `pressed_border` is `.None`).

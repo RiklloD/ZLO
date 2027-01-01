@@ -5,7 +5,7 @@ What is missing or different and known to be, for the whole app. A feature's own
 
 ## Blood and its toolkit
 
-- **Blood is pre-alpha** (0.0.23, pinned). Its authors advise against production use.
+- **Blood is pre-alpha** (0.0.29, pinned). Its authors advise against production use.
 - **Screen readers on Linux** find the window, its fields with what is typed in them and the caret, headings, buttons,
   states and what changes (`patches/0035-ui-linux-screen-readers.patch`). Looked at in about 50 scenes with an AT-SPI
   client (`dev/xdrive --reader`); nobody has used it with Orca yet. Unlike the Rune app's: no landmarks, no tool bar and no
@@ -15,8 +15,7 @@ What is missing or different and known to be, for the whole app. A feature's own
 - **Screen readers on macOS** have Blood's own half, which now hears the same names, headings and fields: every control on
   thirty screens has a name (`names_tests`), VoiceOver itself was not listened to.
 - **No see-through window on Linux.** Neither has the Rune app; there the setting is macOS only.
-- **A picture taken off the graphics card in the moment it fades out** is gone at once. Everything else that fades out keeps
-  its pictures and drawn lines (`patches/0034-ui-what-fades-out-stays-whole.patch`).
+- **What fades out** keeps its pictures (Blood's own) and drawn lines (`patches/0034-ui-what-fades-out-stays-whole.patch`).
 - **Scripts whose letters join** (Arabic, the Indic ones) are shaped, ordered and edited as they are read
   (`patches/0032-ui-linux-letters-that-join.patch`). What is not there: marks inside a text that force a direction, and the
   whole window laid out from right to left, which the Rune app does not do either.
@@ -28,7 +27,7 @@ What is missing or different and known to be, for the whole app. A feature's own
 - **X11 without `Xft.dpi`:** the desktop's scale is taken from that resource, which GNOME, KDE and Xfce write
   (`patches/0031-ui-linux-x11-as-the-desktop-says.patch`). A desktop that does not gets the window at 100 %; the size a
   screen claims to have in millimetres is often wrong, and nothing is guessed from it. Wayland says its scale itself
-  (`patches/0026-ui-linux-fractional-scale.patch`).
+  (Blood's own since 0.0.29).
 - **Glass on Linux** has no "reduce transparency" to follow: the desktops there offer no such setting to read. The
   app's own switch in Appearance is the way.
 - **SVG, AVIF and HEIC come from the system's libraries**, read in a process of their own (`host/pictures.c`): librsvg with

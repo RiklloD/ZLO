@@ -12,8 +12,8 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-BLOOD_VERSION=0.0.23
-BLOOD_REV=f3fc22cb0beab5bef698feaf274a7d472deb61af
+BLOOD_VERSION=0.0.29
+BLOOD_REV=e81cbcb1b714fe58b5f7105029795fb684385674
 BLOOD_REPO=https://github.com/anomalyco/blood
 WGPU_VERSION=v29.0.1.1
 WGPU_SHA256_x86_64=95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a
@@ -121,11 +121,13 @@ if [ "$(cat vendor/.stamp 2>/dev/null || true)" != "$stamp" ]; then
   # Blood's own tests and other platforms' packages are not part of ZLO's build.
   find vendor/blood/pkg -name '*_tests.blood' -delete
   rm -rf vendor/blood/.git vendor/blood/pkg/ui/{android,examples,web,terminal,inbox,desktop}
-  # A member of this workspace names its files relative to it, not to Blood's.
+  # A member of this workspace names its files relative to it, not to Blood's, and has the packages
+  # beside it from Blood.
   # (`-i.was`: the one spelling both GNU's and macOS's sed take.)
   find vendor/blood/pkg -name package.blood -exec sed -i.was \
     -e 's#"pkg/#"vendor/blood/pkg/#g' -e '/^ *test_deps:/d' -e '/^ *test_caps:/d' \
-    -e '/Batch { name: "tests"/d' {} +
+    -e '/Batch { name: "tests"/d' \
+    -e 's#Dep { name: "\(color\|gpu\|motion\)" }#Dep { name: "\1", source: .Blood }#' {} +
   if [ "$(uname -s)" = Linux ]; then
     # wgpu-native is the one from $WGPU, not whatever /usr/local may hold. A package's
     # paths stay inside it, so its headers and library are copied in.

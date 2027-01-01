@@ -132,7 +132,7 @@ test "an extension's settings are saved as a group, and a secret left blank keep
         let s = zlo.testing.live()
         zlo.operator.extensions.on(mut s, .Read(.Ok(google(4, "", false))))
         zlo.operator.extensions.on(mut s, .Typed { group: 0, field: 0, text: " id-1 " })
-        zlo.operator.extensions.on(mut s, .TypedSecret { group: 0, field: 1, change: ui.FieldChange { operation: .Type, selection: ui.FieldSelection { anchor: 0, caret: 0 }, text: "geheim" } })
+        zlo.operator.extensions.on(mut s, .TypedSecret { group: 0, field: 1, change: ui.FieldChange { operation: .Type, selection: ui.doc.Selection { anchor: 0, caret: 0 }, text: "geheim" } })
         zlo.operator.extensions.on(mut s, .Save { group: 0 })
         assert saves(mut s) == "4 id=id-1 secret=geheim"
         // The field forgets it at once, and a second press sends nothing.

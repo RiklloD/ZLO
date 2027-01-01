@@ -95,7 +95,7 @@ pub fn rich<M>(mut v: ui.View<M>, l: Look, key: str, spans: [Span], links: [str]
         if heading { v.describe(ui.HEADING, "") }
         if growing && !l.reduced {
             v.stack("fresh", ui.Box.fill()) { mut v =>
-                for f in laid.frags { if f.w > 0.0 && !f.tab && spans[f.span.to_u64()].formula is .None && f.at + (f.to - f.from) > settled { fresh_words(mut v, spans[f.span.to_u64()], f, settled, line_h, .Curve(ui.motion.Spring { duration: WORD_FADE, bounce: 0.0 })) } }
+                for f in laid.frags { if f.w > 0.0 && !f.tab && spans[f.span.to_u64()].formula is .None && f.at + (f.to - f.from) > settled { fresh_words(mut v, spans[f.span.to_u64()], f, settled, line_h, .Curve(motion.Spring { duration: WORD_FADE, bounce: 0.0 })) } }
             }
             v.decorative()
         }

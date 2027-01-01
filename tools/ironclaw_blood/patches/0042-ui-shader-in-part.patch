@@ -6,10 +6,10 @@ few tiles while agents work, and painting all of it took ten times the energy. M
 pictures. With `BLOOD_UI_PART_CHECK` set, Metal paints the whole picture beside it each time and says how many pixels differ.
 
 diff --git a/pkg/ui/linux/shell_linux.c b/pkg/ui/linux/shell_linux.c
-index b4021ea..5e777f0 100644
+index cc5d0787..8185e8d5 100644
 --- a/pkg/ui/linux/shell_linux.c
 +++ b/pkg/ui/linux/shell_linux.c
-@@ -1893,12 +1893,13 @@ uint64_t blood_ui_shader_state(uint64_t host, uint64_t slot) {
+@@ -2255,12 +2255,13 @@ uint64_t blood_ui_shader_state(uint64_t host, uint64_t slot) {
  
  uint64_t blood_ui_shader_paint(uint64_t host, uint64_t slot, uint64_t image, uint64_t w, uint64_t h,
                                 const float *block, uint64_t block_n,
@@ -25,7 +25,7 @@ index b4021ea..5e777f0 100644
  }
  
  uint64_t blood_ui_window_shown(uint64_t host) {
-@@ -2723,9 +2724,10 @@ uint64_t blood_ui_shader_compile(uint64_t host, uint64_t slot, const uint8_t *sr
+@@ -3142,9 +3143,10 @@ uint64_t blood_ui_shader_compile(uint64_t host, uint64_t slot, const uint8_t *sr
  uint64_t blood_ui_shader_state(uint64_t host, uint64_t slot) { (void)host; (void)slot; return UI_SHADER_NONE; }
  uint64_t blood_ui_shader_paint(uint64_t host, uint64_t slot, uint64_t image, uint64_t w, uint64_t h,
                                 const float *block, uint64_t block_n,
@@ -39,10 +39,10 @@ index b4021ea..5e777f0 100644
      return 0;
  }
 diff --git a/pkg/ui/linux/ui_linux.h b/pkg/ui/linux/ui_linux.h
-index 45d8d4c..f1baa6d 100644
+index 3b6a12d6..6ac03730 100644
 --- a/pkg/ui/linux/ui_linux.h
 +++ b/pkg/ui/linux/ui_linux.h
-@@ -286,7 +286,8 @@ bool     ui_gpu_shader_compile(UiGpu *g, uint32_t slot, const uint8_t *src, uint
+@@ -317,7 +317,8 @@ bool     ui_gpu_shader_compile(UiGpu *g, uint32_t slot, const uint8_t *src, uint
  uint32_t ui_gpu_shader_state(UiGpu *g, uint32_t slot);
  uint32_t ui_gpu_shader_paint(UiGpu *g, uint32_t slot, uint32_t image, uint32_t w, uint32_t h,
                               const float *block, uint64_t block_n,
@@ -53,10 +53,10 @@ index 45d8d4c..f1baa6d 100644
  UiText  *ui_gpu_text(UiGpu *g);
  bool     ui_gpu_save_png(UiGpu *g, const char *path);
 diff --git a/pkg/ui/linux/wgpu_linux.c b/pkg/ui/linux/wgpu_linux.c
-index 6d77f40..1db6418 100644
+index 836e76ad..2dacba56 100644
 --- a/pkg/ui/linux/wgpu_linux.c
 +++ b/pkg/ui/linux/wgpu_linux.c
-@@ -1230,7 +1230,8 @@ static bool shader_data(UiGpu *g, AppShader *a, const uint8_t *rgba, uint32_t w,
+@@ -1289,7 +1289,8 @@ static bool shader_data(UiGpu *g, AppShader *a, const uint8_t *rgba, uint32_t w,
  
  uint32_t ui_gpu_shader_paint(UiGpu *g, uint32_t slot, uint32_t image, uint32_t w, uint32_t h,
                               const float *block, uint64_t block_n,
@@ -66,7 +66,7 @@ index 6d77f40..1db6418 100644
      if (ui_gpu_shader_state(g, slot) != UI_SHADER_READY) return 0;
      if (w == 0 || h == 0 || w > g->max_dim / 2u || h > g->max_dim / 2u) return 0;
      if (!block || block_n == 0 || block_n % 4u != 0 || block_n * sizeof(float) > UI_SHADER_BLOCK_MAX) return 0;
-@@ -1240,20 +1241,31 @@ uint32_t ui_gpu_shader_paint(UiGpu *g, uint32_t slot, uint32_t image, uint32_t w
+@@ -1299,20 +1300,31 @@ uint32_t ui_gpu_shader_paint(UiGpu *g, uint32_t slot, uint32_t image, uint32_t w
      if (image == 0) while (at < MAX_IMAGES && g->images[at].tex) at++;
      if (at == UINT32_MAX || (image == 0 && at == MAX_IMAGES)) return 0;
      AppShader *a = &g->shaders[slot];
@@ -100,7 +100,7 @@ index 6d77f40..1db6418 100644
      wgpuRenderPassEncoderEnd(rp);
      wgpuRenderPassEncoderRelease(rp);
      WGPUCommandBuffer cmd = wgpuCommandEncoderFinish(enc, NULL);
-@@ -2524,9 +2536,10 @@ uint32_t ui_gpu_shader_state(UiGpu *g, uint32_t slot) { (void)g; (void)slot; ret
+@@ -2680,9 +2692,10 @@ uint32_t ui_gpu_shader_state(UiGpu *g, uint32_t slot) { (void)g; (void)slot; ret
  
  uint32_t ui_gpu_shader_paint(UiGpu *g, uint32_t slot, uint32_t image, uint32_t w, uint32_t h,
                               const float *block, uint64_t block_n,
@@ -114,10 +114,10 @@ index 6d77f40..1db6418 100644
      return 0;
  }
 diff --git a/pkg/ui/mac/metal_mac.m b/pkg/ui/mac/metal_mac.m
-index 88f3a53..2933c95 100644
+index 2d552138..692fae5d 100644
 --- a/pkg/ui/mac/metal_mac.m
 +++ b/pkg/ui/mac/metal_mac.m
-@@ -2073,9 +2073,52 @@ uint32_t ui_metal_shader_state(UiMetal *m, uint32_t slot) {
+@@ -2212,9 +2212,52 @@ static id<MTLTexture> app_shader_data(UiMetal *m, UiAppShader *a, const uint8_t
      return tex;
  }
  
@@ -171,7 +171,7 @@ index 88f3a53..2933c95 100644
      enum { MOST = 8192 };
      if (ui_metal_shader_state(m, slot) != UI_SHADER_READY || !m->queue) return 0;
      if (w == 0 || h == 0 || w > MOST || h > MOST || image > MAX_IMAGES) return 0;
-@@ -2090,6 +2133,9 @@ uint32_t ui_metal_shader_paint(UiMetal *m, uint32_t slot, uint32_t image, uint32
+@@ -2229,6 +2272,9 @@ uint32_t ui_metal_shader_paint(UiMetal *m, uint32_t slot, uint32_t image, uint32
      // still read it and before the one that shows it, all of them on one queue. One that was
      // uploaded cannot be painted into and is replaced.
      id<MTLTexture> target = m->images[at];
@@ -181,7 +181,7 @@ index 88f3a53..2933c95 100644
      if (!target || target.width != w || target.height != h || !(target.usage & MTLTextureUsageRenderTarget)) {
          MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm_sRGB width:w height:h mipmapped:NO];
          td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
-@@ -2101,8 +2147,8 @@ uint32_t ui_metal_shader_paint(UiMetal *m, uint32_t slot, uint32_t image, uint32
+@@ -2240,8 +2286,8 @@ uint32_t ui_metal_shader_paint(UiMetal *m, uint32_t slot, uint32_t image, uint32
      if (!cb) return 0;
      MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
      pass.colorAttachments[0].texture = target;
@@ -192,7 +192,7 @@ index 88f3a53..2933c95 100644
      pass.colorAttachments[0].storeAction = MTLStoreActionStore;
      id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:pass];
      if (!enc) return 0;
-@@ -2112,8 +2158,18 @@ uint32_t ui_metal_shader_paint(UiMetal *m, uint32_t slot, uint32_t image, uint32
+@@ -2251,8 +2297,18 @@ uint32_t ui_metal_shader_paint(UiMetal *m, uint32_t slot, uint32_t image, uint32
      memcpy(all, block, (size_t)block_n * sizeof(float));
      [enc setFragmentBytes:all length:sizeof(all) atIndex:0];
      [enc setFragmentTexture:numbers atIndex:0];
@@ -213,10 +213,10 @@ index 88f3a53..2933c95 100644
          double took = done.GPUEndTime - done.GPUStartTime;
          @synchronized(a) {
 diff --git a/pkg/ui/mac/shell_mac.m b/pkg/ui/mac/shell_mac.m
-index e5457d7..ab7a725 100644
+index 62574101..31a41d52 100644
 --- a/pkg/ui/mac/shell_mac.m
 +++ b/pkg/ui/mac/shell_mac.m
-@@ -3791,13 +3791,14 @@ uint64_t blood_ui_shader_state(uint64_t host, uint64_t slot) {
+@@ -4619,13 +4619,14 @@ uint64_t blood_ui_shader_state(uint64_t host, uint64_t slot) {
  
  uint64_t blood_ui_shader_paint(uint64_t host, uint64_t slot, uint64_t image, uint64_t w, uint64_t h,
                                 const float *block, uint64_t block_n,
@@ -234,10 +234,10 @@ index e5457d7..ab7a725 100644
  }
  
 diff --git a/pkg/ui/mac/ui_abi.h b/pkg/ui/mac/ui_abi.h
-index 9fe1a6b..a3486b4 100644
+index 0903a0fb..957f3c1f 100644
 --- a/pkg/ui/mac/ui_abi.h
 +++ b/pkg/ui/mac/ui_abi.h
-@@ -115,7 +115,8 @@ bool     ui_metal_shader_compile(UiMetal *m, uint32_t slot, const uint8_t *src,
+@@ -116,7 +116,8 @@ bool     ui_metal_shader_compile(UiMetal *m, uint32_t slot, const uint8_t *src,
  uint32_t ui_metal_shader_state(UiMetal *m, uint32_t slot);
  uint32_t ui_metal_shader_paint(UiMetal *m, uint32_t slot, uint32_t image, uint32_t w, uint32_t h,
                                 const float *block, uint64_t block_n,
@@ -248,7 +248,7 @@ index 9fe1a6b..a3486b4 100644
  bool     ui_metal_upload_external(UiMetal *m, uint32_t slot, const uint8_t *px, uint64_t len, uint32_t w, uint32_t h, uint64_t row_bytes, uint32_t order);
  bool     ui_metal_clear_external(UiMetal *m, uint32_t slot);
 diff --git a/pkg/ui/ui_shader.h b/pkg/ui/ui_shader.h
-index b114752..24b252d 100644
+index b114752e..24b252d8 100644
 --- a/pkg/ui/ui_shader.h
 +++ b/pkg/ui/ui_shader.h
 @@ -24,6 +24,7 @@
@@ -297,7 +297,7 @@ index b114752..24b252d 100644
  // drawing on would be work for nobody. (Metal: `window.occlusionState`.)
  uint64_t blood_ui_window_shown(uint64_t host);
 diff --git a/pkg/ui/ui_shader_none.c b/pkg/ui/ui_shader_none.c
-index 322ce34..b52598f 100644
+index 322ce345..b52598f6 100644
 --- a/pkg/ui/ui_shader_none.c
 +++ b/pkg/ui/ui_shader_none.c
 @@ -13,9 +13,11 @@ uint64_t blood_ui_shader_state(uint64_t host, uint64_t slot) {
