@@ -45,7 +45,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
       - uses: ./.github/actions/setup-rust
-      - uses: Swatinem/rust-cache@770a4141d216c808f6a0edd5ce7e70f2a7731e2f # v2
+      - uses: Swatinem/rust-cache@40880b8e0c0c94957362ab1608d2c2b424e2f026 # v2
         with:
           shared-key: zlo-prebuilt-macos-arm64
       - name: Cache Blood toolchain
@@ -89,7 +89,7 @@ jobs:
             libwayland-dev libxkbcommon-dev libxcb1-dev libxcb-randr0-dev mesa-vulkan-drivers \
             libharfbuzz-dev libfontconfig-dev libfreetype-dev libdbus-1-dev
       - uses: ./.github/actions/setup-rust
-      - uses: Swatinem/rust-cache@770a4141d216c808f6a0edd5ce7e70f2a7731e2f # v2
+      - uses: Swatinem/rust-cache@40880b8e0c0c94957362ab1608d2c2b424e2f026 # v2
         with:
           shared-key: zlo-prebuilt-linux-x86_64
       - name: Cache Blood toolchain
@@ -128,7 +128,7 @@ jobs:
       - run: git config --global core.longpaths true
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
       - uses: ./.github/actions/setup-rust
-      - uses: Swatinem/rust-cache@770a4141d216c808f6a0edd5ce7e70f2a7731e2f # v2
+      - uses: Swatinem/rust-cache@40880b8e0c0c94957362ab1608d2c2b424e2f026 # v2
         with:
           shared-key: zlo-prebuilt-windows-x86_64
       - name: Cache Blood toolchain
