@@ -117,7 +117,9 @@ agent loop is the first (`ironclaw_assistant::orchestration`).
   action id without reaching the runtime again.
 - `care`: the projects Nova sees through until they are merged and pushed
   (`orch_care`, her steps in `orch_care_steps`), how her decision is read, and
-  `Engine::landing`, what git says of how far a thread's work is out. A
+  `Engine::landing`, what git says of how far a thread's work is out. One
+  without a worktree from ZLO may have made a branch by itself: a commit made
+  in a turn of its own tells (`Store::made_branch`). A
   decision is kept only for the round it was made in
   (`Store::care_decided`): the person's word meanwhile drops it. The product
   tier asks and acts (`ironclaw_assistant::orchestration::nova_tools::care`).

@@ -428,6 +428,24 @@ impl Store {
         Ok(true)
     }
 
+    /// Whether `thread` made `branch` by itself: its last commit, at second
+    /// `at`, was made in a turn of the thread or of a helper of its, and ZLO
+    /// gave the branch to no other thread.
+    async fn made_branch(&self, thread: &ThreadId, branch: &str, at: i64) -> Result<bool> {
+        let made = self
+            .row(
+                "SELECT 1 FROM orch_turns t WHERE (t.thread_id = ?1 OR t.thread_id IN \
+                   (SELECT child_thread FROM orch_tasks WHERE root_thread = ?1)) \
+                 AND ?3 BETWEEN t.started_at / 1000 AND t.ended_at / 1000 + 1 \
+                 AND NOT EXISTS (SELECT 1 FROM orch_worktrees w \
+                   WHERE w.branch = ?2 AND w.thread_id <> ?1) LIMIT 1",
+                vec![s(thread.as_str()), s(branch), Value::Integer(at)],
+                |r| Cols::new(r).int(),
+            )
+            .await?;
+        Ok(made.is_some())
+    }
+
     /// What she did in this round, the oldest first.
     pub async fn care_steps(&self, of: &CareRecord) -> Result<Vec<CareStep>> {
         self.rows(
@@ -459,7 +477,8 @@ pub struct Landing {
     /// or the local one of a repository without a remote.
     pub main: String,
     pub remote: bool,
-    /// The folder is this thread's own worktree.
+    /// The folder is this thread's own worktree, or `branch` one that it made
+    /// by itself with git.
     pub own_worktree: bool,
     pub uncommitted: usize,
     /// Commits here that `main` does not have.
@@ -511,31 +530,62 @@ impl Engine {
             since.as_str(),
             "--sort=-committerdate",
             "--count=20",
-            "--format=%(committerdate:unix) %(refname:short)",
+            "--format=%(committerdate:unix) %(refname:short) %(worktreepath)",
             "refs/heads",
         ];
         let listed = git.capture(dir, &list, SMALL).await?;
-        let elsewhere = listed
-            .text()
+        let text = listed.text();
+        // Only what was worked on since this project began.
+        let fresh: Vec<(Millis, &str, &str)> = text
             .lines()
             .filter_map(|line| {
-                let (at, name) = line.trim().split_once(' ')?;
-                // Only what was worked on since this project began.
-                let fresh = at
-                    .parse::<i64>()
-                    .is_ok_and(|at| at >= thread.created_at / 1000);
-                (fresh && branch.as_deref() != Some(name)).then(|| name.to_string())
+                let (at, rest) = line.trim().split_once(' ')?;
+                let (name, folder) = rest.split_once(' ').unwrap_or((rest, ""));
+                let at = at.parse::<i64>().ok()?;
+                let others = branch.as_deref() != Some(name);
+                (at >= thread.created_at / 1000 && others).then_some((at, name, folder))
             })
+            .collect();
+        let mut own_worktree = self.store().worktree(&thread.thread_id).await?.is_some();
+        let (mut folder, mut branch, mut head) = (dir.to_path_buf(), branch, "HEAD".to_string());
+        // One that works in a shared folder may have made itself a branch.
+        if !own_worktree {
+            for (at, name, place) in &fresh {
+                if self
+                    .store()
+                    .made_branch(&thread.thread_id, name, *at)
+                    .await?
+                {
+                    own_worktree = true;
+                    head = format!("refs/heads/{name}");
+                    branch = Some(name.to_string());
+                    let place = Path::new(place);
+                    if place.is_dir() {
+                        folder = place.to_path_buf();
+                    }
+                    break;
+                }
+            }
+        }
+        // A branch without a folder has nothing uncommitted of its own.
+        let uncommitted = match own_worktree && folder == dir && head != "HEAD" {
+            true => 0,
+            false => git.dirty_files(&folder).await?.len(),
+        };
+        let elsewhere = fresh
+            .iter()
+            .filter(|(_, name, _)| branch.as_deref() != Some(name))
+            .map(|(_, name, _)| name.to_string())
             .take(ELSEWHERE_MAX)
             .collect();
         let args = ["rev-parse", "--path-format=absolute", "--git-common-dir"];
         let shared = git.capture(dir, &args, SMALL).await?;
         Ok(Some(Landing {
             repo: PathBuf::from(shared.text().trim()),
-            folder: dir.to_path_buf(),
-            uncommitted: git.dirty_files(dir).await?.len(),
-            ahead: git.count(dir, &main, "HEAD").await?,
-            own_worktree: self.store().worktree(&thread.thread_id).await?.is_some(),
+            folder,
+            uncommitted,
+            ahead: git.count(dir, &main, &head).await?,
+            own_worktree,
             branch,
             main,
             remote,

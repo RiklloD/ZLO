@@ -670,6 +670,14 @@ impl Seen<'_> {
     fn runs(&self) -> String {
         let now = now_ms();
         let mut lines: Vec<String> = Vec::new();
+        let waited = waits_in_a_row(self.steps);
+        if waited > 0 {
+            let since = self.steps[self.steps.len() - waited].at;
+            lines.push(format!(
+                "You have said wait {waited} times in a row, for {} min now.",
+                (now - since) / 60_000
+            ));
+        }
         for (title, next) in self.wakes {
             let when = match next {
                 Some(at) if *at > now => format!("runs next in {} min", (at - now) / 60_000 + 1),
@@ -680,7 +688,7 @@ impl Seen<'_> {
                 line(title, 80)
             ));
         }
-        if lines.is_empty() {
+        if self.wakes.is_empty() {
             lines.push(
                 "Nothing of its own: no command and no automation. A command it left running \
                  ended with its turn. Nothing will wake it."
@@ -943,7 +951,7 @@ fn repository(landing: Option<&Landing>, changed: Option<CodeChange>) -> String 
         };
         let branch = at.branch.as_deref().unwrap_or("no branch");
         lines.push(format!(
-            "The folder it was started in is {whose}, on {}: {} uncommitted files, {} commits \
+            "Its work is in {whose}, on {}: {} uncommitted files, {} commits \
              that {} does not have.",
             line(branch, 100),
             at.uncommitted,

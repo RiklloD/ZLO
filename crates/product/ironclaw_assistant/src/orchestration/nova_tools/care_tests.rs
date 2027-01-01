@@ -227,6 +227,55 @@ async fn finished_work_waits_until_it_is_read_and_out() {
     assert_eq!(here.at(FLATS).await.state, MapProjectState::CompleteRead);
 }
 
+/// An agent told to keep out of the shared folder makes a worktree with git by
+/// itself. What it committed there is its work: it goes out, and is not called
+/// finished because the folder it was started in has nothing.
+#[tokio::test]
+async fn a_branch_it_made_by_itself_goes_out_too() {
+    let (here, _, _, repo) = studio().await;
+    sh(
+        &repo,
+        "git init -q --bare ../origin.git && git remote add origin \"$PWD/../origin.git\" \
+         && git push -q origin main && git worktree add -q -b fix/parser ../by-hand \
+         && echo two > ../by-hand/a.txt",
+    );
+    let by_hand = repo.parent().unwrap().join("by-hand");
+    sh(&by_hand, COMMIT);
+    let folder = repo.to_string_lossy().into_owned();
+    here.profile("lab", "Lab", |s| s.working_folder = Some(folder))
+        .await;
+    here.project(FLATS, "lab", "Fix the parser").await;
+    here.writes(FLATS, "Fix the parser").await;
+    here.finished(FLATS, "Fixed on a branch, not pushed.").await;
+
+    let (keeper, model) = keeper(
+        &here,
+        &[
+            "Do: ship\nSay: The parser is fixed.",
+            "Do: done\nSay: The parser is fixed, and out.",
+        ],
+    );
+    keeper.pass().await;
+    let prompt = model.asked.lock().unwrap()[0].prompt.clone();
+    assert!(
+        prompt.contains("on fix/parser: 0 uncommitted files, 1 commits"),
+        "{prompt}"
+    );
+    let told = here.told(FLATS).await;
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].contains("It is your turn"), "{told:?}");
+    assert_eq!(here.care(FLATS).await, Some(CareState::Looking));
+
+    sh(
+        &repo,
+        "git merge -q --no-edit fix/parser && git push -q origin main",
+    );
+    here.finished(FLATS, "Merged and pushed.").await;
+    keeper.pass().await;
+    assert_eq!(here.care(FLATS).await, Some(CareState::Done));
+    assert!(!here.at(FLATS).await.nova.unwrap().left);
+}
+
 /// What it asks is hers to answer and no decision of the person's; a
 /// permission stays theirs.
 #[tokio::test]
