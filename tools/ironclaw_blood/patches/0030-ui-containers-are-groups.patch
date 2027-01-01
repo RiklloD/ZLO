@@ -1,20 +1,78 @@
-ui: a container that can be pressed is no button of its own to a screen reader.
+ui: a container that can be pressed is a button only when it has a name
 
-A row, a column or a stack has no words, so as a button it had no name either. Those that take a press hold the button
-that names it, or only own the hover of what is in them; VoiceOver stopped at each of them and said "button". They are
-groups now. `app/pages/names_tests.blood` looks for controls without a name on thirty screens.
+A row, a column or a stack that takes a press gets its name from the words in it, and is the button of that name. Where
+it gets none, it holds the button that has one, or is a bare place to press or to hover; VoiceOver stopped at each of
+those and said "button". They are groups. `app/pages/names_tests.blood` looks for controls without a name on thirty
+screens.
+
+Test: `pkg/ui/a11y_tests.blood`, "a clickable container is a button by the words in it".
+
 diff --git a/pkg/ui/a11y.blood b/pkg/ui/a11y.blood
-index b94727ed..da75d514 100644
+index b94727ed..8cab717e 100644
 --- a/pkg/ui/a11y.blood
 +++ b/pkg/ui/a11y.blood
-@@ -308,7 +308,9 @@ priv fn role_of(k: ui.engine.Kind, seat: ui.engine.Seat, clickable: bool) -> Opt
-     match seat {
-         ui.engine.Seat.Header => Option<ui.engine.Role>.Some { value: ui.engine.Role.Heading }
-         ui.engine.Seat.Row { pos: _, of: _ } => Option<ui.engine.Role>.Some { value: ui.engine.Role.ListItem }
--        ui.engine.Seat.Plain => if clickable { Option<ui.engine.Role>.Some { value: ui.engine.Role.Button } } else { match k {
-+        // A container has no words of its own: one that can be pressed holds the button that names it, and as a
-+        // button itself it would be a second one that says nothing.
-+        ui.engine.Seat.Plain => if clickable && !(k is ui.engine.Kind.Row { align: _ } | ui.engine.Kind.Col { align: _ } | ui.engine.Kind.Stack) { Option<ui.engine.Role>.Some { value: ui.engine.Role.Button } } else { match k {
-             ui.engine.Kind.Row { align: _ } | ui.engine.Kind.Col { align: _ } | ui.engine.Kind.Stack => Option<ui.engine.Role>.Some { value: ui.engine.Role.Group }
-             ui.engine.Kind.Grid { at: _, cols: _ } => Option<ui.engine.Role>.Some { value: ui.engine.Role.Grid }
-             ui.engine.Kind.Scroll => Option<ui.engine.Role>.Some { value: ui.engine.Role.ScrollView }
+@@ -242,6 +242,8 @@ priv struct A11yPendingName {
+     own_first: u32 = ui.NO_NODE
+     own_last: u32 = ui.NO_NODE
+     edges: A11yClipEdges = A11yClipEdges {}
++    /// Nothing but a container: a group when no name is found.
++    holds: bool = false
+ }
+ 
+ /// Active enclosing interactive control boundary pushed during `build`'s pre-order walk.
+@@ -859,6 +861,8 @@ priv fn append_derived_span(mut t: ui.engine.SemTree, src: Vec<u8>, at: u32, len
+     if n > rem { A11Y_DERIVED_LABEL_MAX_BYTES } else { wrote + need_sep + copied.to_u64() }
+ }
+ 
++priv fn as_group(mut t: ui.engine.SemTree, at: u64) { t.nodes[at] = ui.engine.Sem { role: .Group, ..t.nodes[at] } }
++
+ /// Resolves derived accessible labels for unnamed clickable controls recorded during `build`:
+ /// first from directly owned visible, non-decorative, non-interactive `Text` descendants whose
+ /// visible edges fit within the control's visible edges (`+- 1.0` pt); if none match, from earlier
+@@ -913,7 +917,7 @@ priv fn resolve_pending_names(src: Vec<u8>, n_nodes: u64, mut a: ui.engine.Acces
+                 label: text_hash(a.curr.bytes, start, llen)
+                 ..sem
+             }
+-        }
++        } else if pn.holds { as_group(mut a.curr, pn.sem_ix.to_u64()) }
+     }
+ }
+ 
+@@ -1161,6 +1165,10 @@ priv fn build(decl: ui.engine.Decl, shown: ui.engine.Shown, voice: ui.Id, mut a:
+             })
+             let sem_ix = a.curr.nodes.len() - 1u64
+             let has_children = decl.end[i].to_u64() > i + 1u64
++            // A container that can be pressed and has neither a name nor a value holds the button that has one, or is a
++            // bare place to press or to hover: as a button it would be one more that says nothing. It is a group.
++            let holds = final_role is .Button && label_len == 0u32 && (vlen == 0u32 || !has_children)
++                && (k is ui.engine.Kind.Row { align: _ } | ui.engine.Kind.Col { align: _ } | ui.engine.Kind.Stack)
+             let derives_name = match final_role {
+                 .Button | .Switch | .RadioButton | .ListItem | .Heading => true
+                 .Group | .Grid | .ScrollView | .List | .Label
+@@ -1199,10 +1207,12 @@ priv fn build(decl: ui.engine.Decl, shown: ui.engine.Shown, voice: ui.Id, mut a:
+                             own_first: ui.NO_NODE
+                             own_last: ui.NO_NODE
+                             edges: pe
++                            holds
+                         })
+                     }
+                 }
+             }
++            if holds && pending_ix == ui.NO_NODE { as_group(mut a.curr, sem_ix) }
+             let end = decl.end[i].to_u64()
+             if end > i + 1u64 {
+                 if i < origins.overflow_until {
+diff --git a/pkg/ui/routing/projection_tests.blood b/pkg/ui/routing/projection_tests.blood
+index 2113d337..104114aa 100644
+--- a/pkg/ui/routing/projection_tests.blood
++++ b/pkg/ui/routing/projection_tests.blood
+@@ -375,7 +375,8 @@ test "occluded interactive container keeps overflowing text out of outer and sib
+     assert w.a11y.speak(outer) == "Open, button"
+     assert w.a11y.node(st_inner) is .None
+     assert w.a11y.node(st_inner.child("del")) is .Some
+-    assert w.a11y.speak(hit) == "button"
++    // Without a name it is no button to a screen reader.
++    assert w.a11y.speak(hit) == "group"
+ }
+ 
+ priv fn draw_skipped_containers(flags: u8, mut v: ui.View<u64>) {

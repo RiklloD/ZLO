@@ -17,7 +17,7 @@ Limits: a window manager that says neither of the two leaves a tiled window its 
 Test: `linux/x11_linux_test.c`; by hand `dev/waydesk --x11`.
 
 diff --git a/pkg/ui/linux/shell_linux.c b/pkg/ui/linux/shell_linux.c
-index 02212677..c9baec68 100644
+index 02212677..28c6b947 100644
 --- a/pkg/ui/linux/shell_linux.c
 +++ b/pkg/ui/linux/shell_linux.c
 @@ -275,7 +275,7 @@ static bool repaint_live_locked(const LinuxShell *s) {
@@ -29,6 +29,24 @@ index 02212677..c9baec68 100644
  }
  
  static bool repaint_ready_locked(const LinuxShell *s) {
+@@ -339,7 +339,7 @@ static void drop_posts_locked(LinuxShell *s) {
+     p->lead = 0u;
+ }
+ 
+-static void push(LinuxShell *s, HostEvent ev) {
++UI_LINUX_INTERNAL void push(LinuxShell *s, HostEvent ev) {
+     ui_linux_glide_heed(s, &ev);
+     pthread_mutex_lock(&s->mu);
+     (void)push_locked(s, ev);
+@@ -418,7 +418,7 @@ UI_LINUX_INTERNAL void push_point(LinuxShell *s, uint32_t kind, uint32_t mods, d
+     push(s, (HostEvent){ .kind = kind, .mods = mods, .a = clamp_fp16(x_pt), .b = clamp_fp16(y_pt), .t_ns = mono_ns() });
+ }
+ 
+-static LinuxPrefs g_linux_prefs;
++UI_LINUX_INTERNAL LinuxPrefs g_linux_prefs;
+ uint64_t blood_linux_client_frame(uint64_t on) { g_linux_prefs.client_frame = on != 0u; return 1u; }
+ uint64_t blood_linux_app_id(const uint8_t *id, uint64_t len) {
+     if (!id || len == 0u || len >= sizeof(g_linux_prefs.app_id)) return 0u;
 @@ -445,6 +445,13 @@ UI_LINUX_INTERNAL float effective_scale(const LinuxShell *s) {
      return bs * ui_scale_of(s);
  }
@@ -118,7 +136,7 @@ index 02212677..c9baec68 100644
          }
      }
 diff --git a/pkg/ui/linux/shell_linux.h b/pkg/ui/linux/shell_linux.h
-index b7eb53e3..d1ad78ac 100644
+index b7eb53e3..48fd0547 100644
 --- a/pkg/ui/linux/shell_linux.h
 +++ b/pkg/ui/linux/shell_linux.h
 @@ -109,7 +109,9 @@ typedef struct LinuxPosts {
@@ -142,7 +160,21 @@ index b7eb53e3..d1ad78ac 100644
      xcb_atom_t        wm_protocols, wm_delete, net_state, net_full, net_above, net_workarea;
      uint32_t          x11_last_rel_time;
      uint8_t           x11_last_rel_detail;
-@@ -429,6 +434,9 @@ UI_LINUX_INTERNAL int32_t  clamp_fp16(double v);
+@@ -398,6 +403,9 @@ typedef struct LinuxShell {
+ 
+ // What an app says before it opens a window (blood_linux_client_frame, blood_linux_app_id).
+ typedef struct LinuxPrefs { bool client_frame; char app_id[128]; } LinuxPrefs;
++#ifndef UI_LINUX_SHELL_UNITY
++extern LinuxPrefs g_linux_prefs;
++#endif
+ 
+ // blood_linux_window_op: what a title bar the app draws itself asks the window manager for.
+ #define UI_WINOP_MOVE       1u
+@@ -426,9 +434,13 @@ UI_LINUX_INTERNAL int      ui_linux_poll_fds(LinuxShell *s, uint64_t host, struc
+ UI_LINUX_INTERNAL void     drain_wake(LinuxShell *s);
+ UI_LINUX_INTERNAL void     set_focus(LinuxShell *s, bool on);
+ UI_LINUX_INTERNAL int32_t  clamp_fp16(double v);
++UI_LINUX_INTERNAL void     push(LinuxShell *s, HostEvent ev);
  UI_LINUX_INTERNAL void     push_point(LinuxShell *s, uint32_t kind, uint32_t mods, double x_pt, double y_pt);
  UI_LINUX_INTERNAL float    ui_scale_of(const LinuxShell *s);
  UI_LINUX_INTERNAL float    effective_scale(const LinuxShell *s);
@@ -152,7 +184,7 @@ index b7eb53e3..d1ad78ac 100644
  UI_LINUX_INTERNAL void     resize_gpu_for_shell(LinuxShell *s);
  UI_LINUX_INTERNAL void     set_size(LinuxShell *s, uint32_t w, uint32_t h);
  UI_LINUX_INTERNAL void     shell_die(LinuxShell *s);
-@@ -520,6 +528,8 @@ UI_LINUX_INTERNAL uint64_t x11_set_window_level(LinuxShell *s, uint64_t level);
+@@ -520,6 +532,8 @@ UI_LINUX_INTERNAL uint64_t x11_set_window_level(LinuxShell *s, uint64_t level);
  UI_LINUX_INTERNAL uint64_t x11_toggle_fullscreen(LinuxShell *s);
  UI_LINUX_INTERNAL uint64_t x11_window_op(LinuxShell *s, uint64_t op);
  UI_LINUX_INTERNAL uint64_t x11_activate(LinuxShell *s);

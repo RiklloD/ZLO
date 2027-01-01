@@ -45,7 +45,7 @@ blood cache prune --max-gb 5 --db .blood/check/app     # what the app's tests ke
 | Pictures of somebody else | `dev/picture-check` (part of `./check.sh`) | What the picture process reads and refuses, under the address checker |
 | Screen readers on Linux | `dev/reader-check` (part of `./check.sh`), `dev/xdrive OUT.png build/zlo --reader --env ZLO_HOME=.. --args "--scene NAME" -- heard` | The first asks the native half over a bus of its own. The second puts the accessibility service on the bus of an off-screen window: `heard` prints what a reader finds (role, name, state, text, caret), `press:NAME` presses it. Needs python3-gi. `dev/heard` refuses any other bus |
 | Motion, by eye | `build/gallery --page changes --film 8 --snap OUT.png` | The frames after a press, five times slower, each a picture |
-| The toolkit's own tests | `blood test ui` in a copy of Blood with `patches/` applied | On Linux all but about 45 of 1,669 (0.0.29, 2027-01-01). Seven fail without the patches too; the others expect what the patches do otherwise, listed in `patches/0036-ui-tests-hold-on-linux.patch` |
+| The toolkit's own tests | `blood test ui` in a copy of Blood with `patches/` applied and `patches/win-shaders_dxil.inc` in place of `pkg/ui/win/shaders_dxil.inc` | All 1,670 on Linux (0.0.29, 2027-01-01). Without the patches 10 fail here; what the patches changed in the others is in `patches/0036-ui-tests-hold-on-linux.patch` |
 
 The programs of `dev/xdrive` and `dev/waydesk` find a `tailscale` that is stopped before the person's own on the `PATH`:
 an app that sees their tailnet offers to connect to their other computers, and a scripted click could take it up. In

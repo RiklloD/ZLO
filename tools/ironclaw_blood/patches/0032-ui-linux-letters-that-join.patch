@@ -12,6 +12,8 @@ and the vowels of Indic scripts beside their letters.
   there has its dots at its left end.
 - Letters from a fallback font without a weight of its own are thickened to the weight that was asked for (FreeType), at the
   same width: a bold word in Arabic, Chinese or Japanese was as thin as the rest.
+- A mark takes the font of its letter. After a space or a tab it gets one that has it, where it was an empty box, or went
+  away with the tab.
 - `field/offsets.blood` gives out `bidi_levels`, for an app that breaks its lines itself.
 
 Cost: a look at the bytes of a line that is not ASCII, and none for one that is.
@@ -95,10 +97,10 @@ index 2fa29bcc..1178d6cb 100644
      uint32_t before = g_other.n;
 diff --git a/pkg/ui/linux/runs_linux.h b/pkg/ui/linux/runs_linux.h
 new file mode 100644
-index 00000000..c35f72eb
+index 00000000..3e4203a7
 --- /dev/null
 +++ b/pkg/ui/linux/runs_linux.h
-@@ -0,0 +1,351 @@
+@@ -0,0 +1,353 @@
 +// Text whose letters join, are put in another order or run from right to left (Arabic, Hebrew, the scripts of India and
 +// South-East Asia), for text_linux.c, which includes this. Such a line is cut into pieces of one direction, one script and
 +// one font, each piece is shaped whole by HarfBuzz with its neighbours in sight, and the pieces are laid out as the
@@ -364,11 +366,13 @@ index 00000000..c35f72eb
 +            hb_unicode_general_category_t gc = hb_unicode_general_category(uni, c);
 +            bool mark = script == HB_SCRIPT_INHERITED || gc == HB_UNICODE_GENERAL_CATEGORY_NON_SPACING_MARK
 +                || gc == HB_UNICODE_GENERAL_CATEGORY_SPACING_MARK || gc == HB_UNICODE_GENERAL_CATEGORY_ENCLOSING_MARK || t[k].orig == BIDI_BN;
-+            if (mark && was && was->slot != EMOJI_SLOT) { was->to = to; continue; }
-+            slot = mark ? 0u : font_of(font, ctx, c);
++            // A mark takes the font of its letter. After a space or a tab it needs one that has it.
++            bool alone = mark && t[k].orig != BIDI_BN && k > 0u && (t[k - 1u].orig == BIDI_WS || t[k - 1u].cp < 0x20u);
++            if (mark && !alone && was && was->slot != EMOJI_SLOT) { was->to = to; continue; }
++            slot = mark && !alone ? 0u : font_of(font, ctx, c);
 +            // Punctuation goes with the words around it, in the direction and the font they have.
 +            bool any = script == HB_SCRIPT_COMMON || script == HB_SCRIPT_UNKNOWN || script == HB_SCRIPT_INHERITED;
-+            if (was && was->slot == slot && was->level == t[k].level && (any || was->script == script || was->script == HB_SCRIPT_COMMON)) {
++            if (was && !alone && was->slot == slot && was->level == t[k].level && (any || was->script == script || was->script == HB_SCRIPT_COMMON)) {
 +                if (!any) was->script = script;
 +                was->to = to;
 +                continue;
@@ -567,7 +571,7 @@ index 00000000..f4b29bde
 +    return 0;
 +}
 diff --git a/pkg/ui/linux/shell_linux.c b/pkg/ui/linux/shell_linux.c
-index c9baec68..aa4271d9 100644
+index 28c6b947..ffacfa5c 100644
 --- a/pkg/ui/linux/shell_linux.c
 +++ b/pkg/ui/linux/shell_linux.c
 @@ -3347,11 +3347,17 @@ uint64_t blood_ui_clipboard_write(uint64_t host, const uint8_t *text, uint64_t l

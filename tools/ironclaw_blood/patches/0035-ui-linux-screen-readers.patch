@@ -25,7 +25,7 @@ Tests: `a11y_tests.blood`, and `dev/reader-check` of ZLO, which asks the adapter
 checker. To hear a real window: `dev/xdrive --reader`.
 
 diff --git a/pkg/ui/a11y.blood b/pkg/ui/a11y.blood
-index da75d514..acc33f3a 100644
+index 8cab717e..488647e4 100644
 --- a/pkg/ui/a11y.blood
 +++ b/pkg/ui/a11y.blood
 @@ -83,7 +83,8 @@ priv fn clamp_u32(v: u64) -> u32 {
@@ -38,7 +38,7 @@ index da75d514..acc33f3a 100644
  /// count, realized or not; every other node is 0 of 0.
  @derive(Copy)
  pub struct Sem {
-@@ -993,6 +994,7 @@ priv fn build(decl: ui.engine.Decl, shown: ui.engine.Shown, voice: ui.Id, mut a:
+@@ -995,6 +996,7 @@ priv fn build(decl: ui.engine.Decl, shown: ui.engine.Shown, voice: ui.Id, mut a:
          let is_input_handler = false
          let is_right_click = false
          let explicit_label = Option<(u32, u32)>.None
@@ -46,7 +46,7 @@ index da75d514..acc33f3a 100644
          let field_label = Option<(u32, u32)>.None
          let alt_label = Option<(u32, u32)>.None
          let flags: u8 = 0u8
-@@ -1022,13 +1024,15 @@ priv fn build(decl: ui.engine.Decl, shown: ui.engine.Shown, voice: ui.Id, mut a:
+@@ -1024,13 +1026,15 @@ priv fn build(decl: ui.engine.Decl, shown: ui.engine.Shown, voice: ui.Id, mut a:
                      explicit_label = .Some((mk.value_at, mk.value_len))
                  }
                  if mk.field_label is .Some(_) { field_label = mk.field_label }
@@ -64,7 +64,7 @@ index da75d514..acc33f3a 100644
                      vat = mk.value_at
                      vlen = mk.value_len
                  }
-@@ -1063,8 +1067,9 @@ priv fn build(decl: ui.engine.Decl, shown: ui.engine.Shown, voice: ui.Id, mut a:
+@@ -1065,8 +1069,9 @@ priv fn build(decl: ui.engine.Decl, shown: ui.engine.Shown, voice: ui.Id, mut a:
          let seat: Seat = if is_heading { .Header } else if a.seat.len() == 0 { .Plain } else { a.seat[i] }
          let action_click = non_scroll_routes && decl.msg[i] is .Some
          let raw_llen = if k is .Text || k is .Button { decl.text_len[i] } else { 0u32 }
@@ -75,7 +75,7 @@ index da75d514..acc33f3a 100644
          if decl.has_routes && (k is ui.engine.Kind.Text) && label_len > 0u32
              && !is_interactive && a.vis_text.len() < ui.NO_NODE.to_u64() {
              let te = a11y_edges_from_rect(area)
-@@ -1096,7 +1101,7 @@ priv fn build(decl: ui.engine.Decl, shown: ui.engine.Shown, voice: ui.Id, mut a:
+@@ -1098,7 +1103,7 @@ priv fn build(decl: ui.engine.Decl, shown: ui.engine.Shown, voice: ui.Id, mut a:
              }
          }
          if origins.sp > 0u64 { origins.pop_to(i) }
@@ -84,7 +84,7 @@ index da75d514..acc33f3a 100644
              .Some(.TextField)
          } else if is_switch {
              .Some(.Switch)
-@@ -1136,8 +1141,9 @@ priv fn build(decl: ui.engine.Decl, shown: ui.engine.Shown, voice: ui.Id, mut a:
+@@ -1138,8 +1143,9 @@ priv fn build(decl: ui.engine.Decl, shown: ui.engine.Shown, voice: ui.Id, mut a:
              }
              let (lat, llen) = if label_len != 0u32 { put_text(mut a.curr, decl.bytes, label_at, label_len) } else { (0u32, 0u32) }
              let (vstart, vcopied) = if vlen == 0u32 { (0u32, 0u32) } else { put_text(mut a.curr, decl.bytes, vat, vlen) }
@@ -96,7 +96,7 @@ index da75d514..acc33f3a 100644
              let id = decl.id[i]
              if id == voice { saw_voice = true }
              a.curr.ids.push(id)
-@@ -1324,8 +1330,9 @@ pub fn mark_signature(decl: Decl) -> u64 {
+@@ -1332,8 +1338,9 @@ pub fn mark_signature(decl: Decl) -> u64 {
              | (if mark.field_label is .Some(_) { 16u64 } else { 0u64 })
              | (if mark.draggable { 32u64 } else { 0u64 })
              | (if mark.input_mask != 0u16 { 64u64 } else { 0u64 })
@@ -107,7 +107,7 @@ index da75d514..acc33f3a 100644
          h = (h ^ mark.node.to_u64()).wrapping_mul(std.hash.FNV_PRIME)
          let packed = (mark.input_mask.to_u64() << 32u64)
              | (extra.to_u64() << 24u64)
-@@ -1526,7 +1533,7 @@ pub fn Access.speak(a: ui.engine.Access, id: ui.Id) -> str {
+@@ -1534,7 +1541,7 @@ pub fn Access.speak(a: ui.engine.Access, id: ui.Id) -> str {
          if (value.flags & ui.SELECTED) != 0u8 { out.push(", selected") }
          if (value.flags & ui.DISABLED) != 0u8 { out.push(", dimmed") }
          if (value.flags & ui.READ_ONLY) != 0u8 { out.push(", read-only") }
@@ -1524,7 +1524,7 @@ index 6985d9fc..8a57178e 100644
      (void)a;
  }
 diff --git a/pkg/ui/linux/shell_linux.c b/pkg/ui/linux/shell_linux.c
-index aa4271d9..547da740 100644
+index ffacfa5c..b3ff3ec3 100644
 --- a/pkg/ui/linux/shell_linux.c
 +++ b/pkg/ui/linux/shell_linux.c
 @@ -403,6 +403,9 @@ UI_LINUX_INTERNAL void set_focus(LinuxShell *s, bool on) {

@@ -7,7 +7,7 @@ also when the two come in different reads (the host waits up to 2 ms for the pre
 Used by `app/games/hands.blood`; checked live with `dev/live` (`key:` and `keydown:`).
 
 diff --git a/pkg/ui/linux/shell_linux.c b/pkg/ui/linux/shell_linux.c
-index 547da740..cc5d0787 100644
+index b3ff3ec3..4958a3fd 100644
 --- a/pkg/ui/linux/shell_linux.c
 +++ b/pkg/ui/linux/shell_linux.c
 @@ -1002,6 +1002,31 @@ UI_LINUX_INTERNAL void key_down(LinuxShell *s, uint32_t key) {
@@ -43,7 +43,7 @@ index 547da740..cc5d0787 100644
  #include "glide_linux.c"
  #include "drop_linux.c"
 diff --git a/pkg/ui/linux/shell_linux.h b/pkg/ui/linux/shell_linux.h
-index d1ad78ac..6a0fbe6a 100644
+index 48fd0547..66d05fa1 100644
 --- a/pkg/ui/linux/shell_linux.h
 +++ b/pkg/ui/linux/shell_linux.h
 @@ -304,6 +304,9 @@ typedef struct LinuxShell {
@@ -56,7 +56,7 @@ index d1ad78ac..6a0fbe6a 100644
      // Latched by X11 expose/map and Wayland frame_done on skipped frames; drained as EV_RESIZE
      // with the current dimensions.
      bool              repaint_pending;
-@@ -445,6 +448,7 @@ UI_LINUX_INTERNAL void     ui_linux_end_borrow_shell(uint64_t handle);
+@@ -449,6 +452,7 @@ UI_LINUX_INTERNAL void     ui_linux_end_borrow_shell(uint64_t handle);
  UI_LINUX_INTERNAL uint32_t xkb_mods(struct xkb_state *st);
  UI_LINUX_INTERNAL void     compose_reset(LinuxShell *s);
  UI_LINUX_INTERNAL void     key_down(LinuxShell *s, uint32_t key);

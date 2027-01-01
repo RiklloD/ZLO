@@ -6,7 +6,7 @@ few tiles while agents work, and painting all of it took ten times the energy. M
 pictures. With `BLOOD_UI_PART_CHECK` set, Metal paints the whole picture beside it each time and says how many pixels differ.
 
 diff --git a/pkg/ui/linux/shell_linux.c b/pkg/ui/linux/shell_linux.c
-index cc5d0787..8185e8d5 100644
+index 4958a3fd..fa26aa1f 100644
 --- a/pkg/ui/linux/shell_linux.c
 +++ b/pkg/ui/linux/shell_linux.c
 @@ -2255,12 +2255,13 @@ uint64_t blood_ui_shader_state(uint64_t host, uint64_t slot) {

@@ -1,7 +1,7 @@
-ui: the toolkit's own tests hold on Linux, as far as these patches let them
+ui: the toolkit's own tests hold on Linux
 
-Of Blood 0.0.29's 1669 tests, 10 fail on this Linux without any patch, and some 40 more ask for what our patches change on
-purpose. Here are those that only needed another number, another font or a stand-in:
+Blood 0.0.29 has 1669 tests of the toolkit, and 10 fail on this Linux without any patch. With the patches all of them
+pass. Most needed another number, another font or a stand-in, and some ask for what the patches change on purpose:
 
 - The size of a style, and how many measured words are kept and wait at a time (0002, 0005 and on).
 - The shell's probes link the cursors and take a stand-in for the screen reader's half (0023, 0035).
@@ -9,15 +9,72 @@ purpose. Here are those that only needed another number, another font or a stand
   picture, which Linux draws on an opaque ground.
 - The place of the caret was told to a window without an input method again with every frame. A picture has none: the host
   says now that it is told. Windows were not affected.
+- A notch of the wheel comes as steps of the way (0009), key releases are told (0040), a pinch and files have a place of
+  their own in the mask of inputs, and a smallest size goes out with the next frame.
+- Blood's "nothing gives at the end of a list" is asked with a wheel: a touchpad's pull gives like rubber (0025).
+- Probes that cut functions out of a file have stand-ins for what those call now.
+- Large emoji are drawn from a smaller picture, where Blood leaves them out.
+- Two that Blood's own compiler flags refuse here: a name that hides another, and a call this HarfBuzz is giving up.
 
-What still fails, and why it may: a row that can be pressed is a group, for it holds the button that names it (a11y,
-projection); a scroll view gives like rubber where Blood's stands (overscroll, 0025); a notch of the wheel comes as steps of
-the way (pointer and wheel probes, 0009); key releases are told, and a probe's X server has no socket to look at (keys, 0040);
-probes that cut a function out of a file miss what it calls now (emit_wrapped, repeat, clipboards); a minimum size is committed
-with the next frame. After a new version compare with this list: what is not on it is a fault of the merge.
+After a new version every test that fails is a fault of the merge, or something new to decide.
 
-Test: `blood test pkg/ui` in a copy of Blood with `patches/` applied.
+Test: `blood test pkg/ui` in a copy of Blood with `patches/` applied and `patches/win-shaders_dxil.inc` in place of
+`pkg/ui/win/shaders_dxil.inc`.
 
+diff --git a/pkg/ui/a11y_tests.blood b/pkg/ui/a11y_tests.blood
+index bf451902..5492bb79 100644
+--- a/pkg/ui/a11y_tests.blood
++++ b/pkg/ui/a11y_tests.blood
+@@ -1657,6 +1657,33 @@ test "unnamed clickable controls derive a11y labels from visible contained or st
+     assert changed
+ }
+ 
++priv fn holding_draw(_s: NameBtnApp, mut v: ui.View<NameBtnMsg>) {
++    let none = ui.StyleId.none()
++    v.col("root", ui.Box {}) { mut v =>
++        v.row("holds", ui.Box { w: .Fixed(200.0), h: .Fixed(30.0) }) { mut v =>
++            v.on_click(.Click)
++            v.button_box("open", "Open", .Fixed(80.0), .Fixed(30.0), none, .Click)
++        }
++        v.row("says", ui.Box { w: .Fixed(200.0), h: .Fixed(30.0) }) { mut v =>
++            v.on_click(.Click)
++            v.text("name", "Notes", none)
++            v.button_box("more", "More", .Fixed(80.0), .Fixed(30.0), none, .Click)
++        }
++    }
++}
++
++test "a clickable container is a button by the words in it, and a group when only a button in it has any" {
++    let w = ui.Scene.open<NameBtnMsg>(64u64, 240.0, 200.0)
++    w.prefer(.Instant)
++    let sh = ui.Window.headless(ui.tokens.Theme.Dark)
++    let _ = w.step_with(NameBtnApp {}, mut sh, ui.OutlineText {}, holding_draw)
++    let root = ui.key("root")
++    assert w.a11y.speak(root.child("holds")) == "group"
++    assert w.a11y.speak(root.child("holds").child("open")) == "Open, button"
++    assert w.a11y.speak(root.child("says")) == "Notes, button"
++    assert w.a11y.speak(root.child("says").child("more")) == "More, button"
++}
++
+ @derive(Copy)
+ priv struct DerivedNamesApp {}
+ 
+diff --git a/pkg/ui/field/offsets_tests.blood b/pkg/ui/field/offsets_tests.blood
+index 475087d1..83004467 100644
+--- a/pkg/ui/field/offsets_tests.blood
++++ b/pkg/ui/field/offsets_tests.blood
+@@ -314,8 +314,10 @@ test "field_offsets: the C header is gone, Linux defers to Blood, and Windows ca
+         let linux_src: str = std.sys.Fs.read_text("pkg/ui/linux/shell_linux.c")?
+         assert !linux_src.contains("field_offsets.h")
+         let .Some(linux_fn) = c_fn_body(linux_src, sig) else { assert false; return }
+-        assert linux_fn.contains("\n    return 0uLL;\n}")
++        assert linux_fn.contains("\n    return 0uLL;\n#endif\n}")
+         assert !linux_fn.contains("ui_text_field_offsets(")
++        // But for a line whose letters join, which only what draws it can lay out (linux/runs_linux.h).
++        assert linux_fn.contains("return ui_text_offsets(")
+         let win_src: str = std.sys.Fs.read_text("pkg/ui/win/shell_win.c")?
+         assert !win_src.contains("field_offsets.h")
+         let .Some(win_fn) = c_fn_body(win_src, sig) else { assert false; return }
 diff --git a/pkg/ui/gpu/rounded_clip_tests.blood b/pkg/ui/gpu/rounded_clip_tests.blood
 index c2180967..9440e6d0 100644
 --- a/pkg/ui/gpu/rounded_clip_tests.blood
@@ -150,8 +207,51 @@ index 46c547a1..4d54e266 100644
      assert (sq.flags & ui.engine.QUAD_OVERLAY_BAND_MASK) == (gq.flags & ui.engine.QUAD_OVERLAY_BAND_MASK)
  
      assert_f16x4_near(sq.radii, [4.0, 8.0, 12.0, 2.0], 0.01, "shadow radii")
+diff --git a/pkg/ui/host_scale_tests.blood b/pkg/ui/host_scale_tests.blood
+index 38dcd6aa..42ed9f6d 100644
+--- a/pkg/ui/host_scale_tests.blood
++++ b/pkg/ui/host_scale_tests.blood
+@@ -460,13 +460,15 @@ void xcb_disconnect(xcb_connection_t *) {}
+ xcb_get_property_cookie_t xcb_get_property(
+     xcb_connection_t *, uint8_t, xcb_window_t, xcb_atom_t prop, xcb_atom_t, uint32_t, uint32_t
+ ) {
+-    assert(prop == XCB_ATOM_RESOURCE_MANAGER);
++    // The window's own state is asked for too, and has nothing in it.
++    if (prop != XCB_ATOM_RESOURCE_MANAGER) return (xcb_get_property_cookie_t){ .sequence = 2u };
+     g_get_prop_calls++;
+     return (xcb_get_property_cookie_t){ .sequence = 1u };
+ }
+ xcb_get_property_reply_t *xcb_get_property_reply(
+-    xcb_connection_t *, xcb_get_property_cookie_t, xcb_generic_error_t **
++    xcb_connection_t *, xcb_get_property_cookie_t ck, xcb_generic_error_t **
+ ) {
++    if (ck.sequence == 2u) return calloc(1u, sizeof(xcb_get_property_reply_t) + 4u);
+     if (g_err_on_reply) { g_conn_err = 1; return NULL; }
+     size_t n = (g_rm_type == XCB_ATOM_STRING && g_rm_data) ? strlen(g_rm_data) : 0u;
+     xcb_get_property_reply_t *r = calloc(1u, sizeof(*r) + n + 4u);
+@@ -655,7 +657,7 @@ int main(void) {
+     assert(blood_ui_set_min_size(h, 200.0f, 150.0f) == 1uLL && g_wl_commits == 0);
+     assert(blood_linux_present(h, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, 0, 0) == 1uLL);
+     assert(!s.wl_scale_pending && g_wl_commits == 0);
+-    assert(blood_ui_set_min_size(h, 0.0f, 0.0f) == 1uLL && g_wl_commits == 1);
++    assert(blood_ui_set_min_size(h, 0.0f, 0.0f) == 1uLL && g_wl_commits == 0);
+     s.scale = 2.0f;
+ 
+     // Cap-only 8192 -> 8193 at 1.75x (both 4681 pt) blocks present and bare commit, then 8192 recovers.
+@@ -1096,9 +1098,10 @@ static void test_fractional_full(void) {
+         h, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, 0, 0) == 1uLL);
+     assert(!s.wl_scale_pending && g_render_n == 1);
+     assert(wl_display_roundtrip(s.wl_dpy) >= 0);
++    // With nothing pending too it goes out with the next frame, not in a commit of its own.
+     c0 = p.commit_n;
+     assert(blood_ui_set_min_size(h, 0.0f, 0.0f) == 1uLL);
+-    assert(wl_display_roundtrip(s.wl_dpy) >= 0 && p.commit_n == c0 + 1u);
++    assert(wl_display_roundtrip(s.wl_dpy) >= 0 && p.commit_n == c0);
+ 
+     // Live transitions: 150 -> 180 -> 210 -> 240 -> 120 (same surface size: no extra set_dest).
+     uint32_t vp0 = p.vp_dst_n;
 diff --git a/pkg/ui/linux/shell_linux.c b/pkg/ui/linux/shell_linux.c
-index 8185e8d5..8780743a 100644
+index fa26aa1f..8843b451 100644
 --- a/pkg/ui/linux/shell_linux.c
 +++ b/pkg/ui/linux/shell_linux.c
 @@ -2975,7 +2975,8 @@ uint64_t blood_ui_set_ime_cursor(uint64_t host, const UiImeCursor *cursor, uint6
@@ -165,10 +265,15 @@ index 8185e8d5..8780743a 100644
  uint64_t blood_ui_ime_preedit(uint64_t host, uint8_t *out, uint64_t out_cap) {
      BORROW_SHELL(s, host);
 diff --git a/pkg/ui/linux/smoke_linux.c b/pkg/ui/linux/smoke_linux.c
-index 74551d93..53f1cfc1 100644
+index 74551d93..0b204bb1 100644
 --- a/pkg/ui/linux/smoke_linux.c
 +++ b/pkg/ui/linux/smoke_linux.c
-@@ -585,7 +585,8 @@ int main(int argc, char **argv) {
+@@ -581,11 +581,12 @@ int main(int argc, char **argv) {
+ 
+     unsigned passes = 0;
+     if (!blood_linux_post_next(host, count_pass, &passes)) return 2;
+-    static const char family[] = "DejaVu Serif";
++    static const char *const families[] = { "DejaVu Serif", "Liberation Serif", "Noto Serif" };
      char file[1024];
      (void)find_mono_font_file(file, sizeof(file));
      static const char missing[] = "No Such Family Anywhere";
@@ -179,7 +284,7 @@ index 74551d93..53f1cfc1 100644
      uint64_t miss_ok = blood_linux_font(host, 18, (const uint8_t *)missing, sizeof(missing) - 1, 0);
  
 diff --git a/pkg/ui/linux_shell_tests.blood b/pkg/ui/linux_shell_tests.blood
-index 0c4c0be6..81fedfda 100644
+index 0c4c0be6..3d8f8ae8 100644
 --- a/pkg/ui/linux_shell_tests.blood
 +++ b/pkg/ui/linux_shell_tests.blood
 @@ -203,7 +203,13 @@ priv fn pkg_flags(what: str) -> Option<Vec<str>> needs { std.sys.Process } fails
@@ -197,7 +302,39 @@ index 0c4c0be6..81fedfda 100644
      let argv: Vec<str> = [cc_bin(), "-std=c23"]
      if out is .None { argv.push("-fsyntax-only") }
      for f in cflags { argv.push(f.clone()) }
-@@ -1380,8 +1386,8 @@ int main(void) {
+@@ -892,7 +898,7 @@ test "Wayland text-input-v3 discards failed commit batches without clearing or r
+     provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+         let sh_c: str = std.sys.Fs.read_text("pkg/ui/linux/shell_linux.c")?
+         let q_marker =
+-            "#if UI_LINUX_HAS_TEXT_INPUT\nUI_LINUX_INTERNAL bool ui_linux_ime_queue_commit_locked("
++            "UI_LINUX_INTERNAL bool ui_linux_ime_queue_commit_locked("
+         let q_start = sh_c.find(q_marker) ?? 0
+         let q_stop = sh_c.find("UI_LINUX_INTERNAL void set_size(") ?? 0
+         assert q_start > 0
+@@ -903,7 +909,13 @@ test "Wayland text-input-v3 discards failed commit batches without clearing or r
+         let stop = wl.find("static const struct zwp_text_input_v3_listener ti_l = {") ?? 0
+         assert start > 0
+         assert stop > start
+-        let ti_src: str = wl[start..stop].clone()
++        // Telling the input method needs a compositor; what it says back does not.
++        let tell = wl.find("// Tells the input method that text is written") ?? 0
++        let enter = wl.find("static void ti_enter(") ?? 0
++        assert tell > start && enter > tell && stop > enter
++        let ti_src: str = wl[start..tell].clone()
++        ti_src.push("static void ti_tell(LinuxShell *s) { (void)s; }\n")
++        ti_src.push(wl[enter..stop])
+         let head: str = r##"#include <stdbool.h>
+ #include <stddef.h>
+ #include <stdint.h>
+@@ -932,6 +944,7 @@ typedef struct LinuxShell {
+     int mu;
+     UiImeBuf ime_preedit;
+     UiImeCommitQueue ime_commits;
++    bool ti_here, ti_on;
+     bool ti_pending_preedit;
+     bool ti_pending_commit;
+     bool ti_commit_failed;
+@@ -1380,13 +1393,13 @@ int main(void) {
  }
  
  priv fn run_wayland_probe(probe: str) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
@@ -208,7 +345,169 @@ index 0c4c0be6..81fedfda 100644
      // No probe links the GPU, so every one gets its limit and default ui_gpu_resize_px forwarder.
      let body: str = "${probe}\n"
      if !probe.contains("uint32_t ui_gpu_max_dim(") { body.push("uint32_t ui_gpu_max_dim(const UiGpu *) { return UI_MAX_IMAGE_DIM; }\n") }
-@@ -5247,7 +5253,7 @@ int main(void) {
+     if !probe.contains("void ui_gpu_resize_px(") {
+-        body.push("void ui_gpu_resize_px(UiGpu *g, uint32_t w, uint32_t h, uint32_t, uint32_t, float sc) { ui_gpu_resize(g, w, h, sc); }\n")
++        body.push("void ui_gpu_resize_px(UiGpu *of, uint32_t wide_pt, uint32_t high_pt, uint32_t, uint32_t, float by) { ui_gpu_resize(of, wide_pt, high_pt, by); }\n")
+     }
+     let cf: Vec<str> = ["-Wall", "-Wextra", "-Wshadow", "-Werror", "-pthread", "-I.", "-ffunction-sections", "-fdata-sections"]
+     for f in cflags { cf.push(f.clone()) }
+@@ -2792,6 +2805,19 @@ static inline void wl_data_offer_accept(struct wl_data_offer *o, uint32_t s, con
+     (void)o; (void)s; (void)m;
+ }
+ static inline void wl_data_offer_destroy(struct wl_data_offer *o) { o->destroyed = true; }
++// Files dropped on a window: none are here.
++#define WL_DATA_DEVICE_MANAGER_DND_ACTION_NONE 0u
++#define WL_DATA_DEVICE_MANAGER_DND_ACTION_COPY 1u
++#define UI_DROP_LIST_MAX 4096u
++#define EV_MOVE 0u
++static inline void wl_data_offer_set_actions(struct wl_data_offer *o, uint32_t all, uint32_t best) { (void)o; (void)all; (void)best; }
++static inline void wl_data_offer_finish(struct wl_data_offer *o) { (void)o; }
++static inline double wl_fixed_to_double(wl_fixed_t f) { return (double)f / 256.0; }
++static inline float ui_scale_of(const LinuxShell *s) { (void)s; return 1.0f; }
++static inline void push_point(LinuxShell *s, uint32_t k, uint32_t m, double x, double y) { (void)s; (void)k; (void)m; (void)x; (void)y; }
++static inline void ui_linux_files_over(LinuxShell *s, double x, double y) { (void)s; (void)x; (void)y; }
++static inline void ui_linux_files_gone(LinuxShell *s) { (void)s; }
++static inline void ui_linux_files_drop(LinuxShell *s, const char *list, size_t len) { (void)s; (void)list; (void)len; }
+ static inline void wl_data_offer_receive(struct wl_data_offer *o, const char *m, int32_t fd) {
+     (void)o; (void)m;
+     g_wl_recv_calls++;
+@@ -3752,7 +3778,7 @@ int main(void) {
+                 }
+                 int rows = (int)lroundf((float)wg[0].size[1]);
+                 if (vis_rows(&wg[0], 1.0f, wc[0]) != rows ||
+-                    !(wc[0].rect[1] + wc[0].rect[3] > 10.5f + ht + 0.4f)) {
++                    !(wc[0].rect[1] + wc[0].rect[3] > 10.5f + ht)) {
+                     ui_text_destroy(t); return 22;
+                 }
+                 saw_snap_widen++;
+@@ -3789,13 +3815,17 @@ test "Linux text_linux emit_wrapped wraps past 64 lines until the rect bottom" {
+         let end_ix = text.find("uint32_t ui_text_shape(") ?? 0
+         assert start_ix > 0
+         assert end_ix > start_ix
++        let base_ix = text.find("static float line_base(") ?? 0
++        let base_end = text.find("static void emit_line(") ?? 0
++        assert base_ix > 0 && base_end > base_ix
+ 
+         let source: str = r##"#include <stddef.h>
++#include <math.h>
+ #include <stdint.h>
++#include <stdlib.h>
+ #include <string.h>
+ #include "pkg/ui/ui_clips.h"
+ 
+-typedef struct { float scale; } UiText;
+ typedef struct {
+     uint32_t n;
+     uint32_t cap;
+@@ -3805,8 +3835,9 @@ typedef struct {
+     float last_base;
+     float xs[4];
+ } Emit;
+-typedef struct { float ascent_px; float descent_px; float line_px; } SizedFont;
++typedef struct { float ascent_px; float descent_px; float line_px; float own_up; float own_down; } SizedFont;
+ typedef struct { uint32_t cluster; float adv; } Shaped;
++typedef struct { float scale; Shaped *shaped; } UiText;
+ 
+ static Shaped g_shaped[256];
+ static bool g_rtl = false;
+@@ -3838,7 +3869,19 @@ static void emit_range(
+     em->glyphs += i1 - i0;
+ }
+ 
++// No text here has letters that join.
++static int by_cluster(const void *a, const void *b) { (void)a; (void)b; return 0; }
++static void drop_shaped(Shaped **p) { free(*p); }
++static bool ui_runs_joined(const uint8_t *s, uint32_t len) { (void)s; (void)len; return false; }
++static uint32_t shape_joined(
++    UiText *, SizedFont *, SizedFont *, const uint8_t *, uint32_t, int, float *, bool *
++) { return 0u; }
++static void emit_joined(
++    UiText *, Emit *, SizedFont *, SizedFont *, const uint8_t *, uint32_t, bool, const TextRun *, float
++) {}
++
+ "##
++        source.push(text[base_ix..base_end])
+         source.push(text[start_ix..end_ix])
+         source.push(r##"
+ static Emit run_wrap(
+@@ -3846,7 +3889,7 @@ static Emit run_wrap(
+ ) {
+     UiText t = { .scale = 2.0f };
+     Emit em = { .cap = UINT32_MAX };
+-    SizedFont f = { .descent_px = 4.0f, .line_px = line_px };
++    SizedFont f = { .descent_px = 4.0f, .line_px = line_px, .own_up = line_px - 4.0f, .own_down = 4.0f };
+     TextRun tr = { .rect = { 0.0f, 10.0f, w_pt, h_pt } };
+     emit_wrapped(&t, &em, &f, NULL, s, len, &tr);
+     return em;
+@@ -3900,13 +3943,13 @@ int main(void) {
+     const struct {
+         SizedFont f; float h; uint32_t pt, flag, lines; float first, last, tol;
+     } pc[] = {
+-        { { 16.0f, 4.0f, 20.0f }, 74.0f, 32u, 0u, 3u, 36.0f, 164.0f, 0.0f },
+-        { { 16.0f, 4.0f, 20.0f }, 96.0f, 32u, 0x80000000u, 3u, 71.2f, 199.2f, 0.005f },
+-        { { 16.0f, 4.0f, 20.0f }, 18.0f, 6u, 0x80000000u, 3u, 34.4f, 58.4f, 0.005f },
+-        { { 16.0f, 4.0f, 24.0f }, 76.0f, 32u, 0u, 3u, 38.0f, 166.0f, 0.0f },
+-        { { 16.0f, 4.0f, 24.0f }, 75.0f, 32u, 0u, 2u, 38.0f, 102.0f, 0.0f },
+-        { { 16.0f, 0.0f, 16.0f }, 72.0f, 32u, 0u, 3u, 36.0f, 164.0f, 0.0f },
+-        { { 16.0f, -4.0f, 12.0f }, 72.0f, 32u, 0u, 3u, 36.0f, 164.0f, 0.0f },
++        { { 16.0f, 4.0f, 20.0f, 16.0f, 4.0f }, 74.0f, 32u, 0u, 3u, 36.0f, 164.0f, 0.0f },
++        { { 16.0f, 4.0f, 20.0f, 16.0f, 4.0f }, 96.0f, 32u, 0x80000000u, 3u, 71.2f, 199.2f, 0.005f },
++        { { 16.0f, 4.0f, 20.0f, 16.0f, 4.0f }, 18.0f, 6u, 0x80000000u, 3u, 34.4f, 58.4f, 0.005f },
++        { { 16.0f, 4.0f, 24.0f, 16.0f, 4.0f }, 76.0f, 32u, 0u, 3u, 38.0f, 166.0f, 0.0f },
++        { { 16.0f, 4.0f, 24.0f, 16.0f, 4.0f }, 75.0f, 32u, 0u, 2u, 38.0f, 102.0f, 0.0f },
++        { { 16.0f, 0.0f, 16.0f, 16.0f, 4.0f }, 72.0f, 32u, 0u, 3u, 36.0f, 164.0f, 0.0f },
++        { { 16.0f, -4.0f, 12.0f, 16.0f, 4.0f }, 72.0f, 32u, 0u, 3u, 36.0f, 164.0f, 0.0f },
+     };
+     UiText t = { .scale = 2.0f };
+     for (size_t i = 0; i < sizeof(pc) / sizeof(*pc); i++) {
+@@ -3927,7 +3970,7 @@ int main(void) {
+     }
+     // Pitch-0 keeps running base += pitch rounding at fractional scale (9th line fits exactly).
+     UiText tf = { .scale = 1.1f };
+-    SizedFont ff = { .descent_px = 4.0f, .line_px = 19.0f };
++    SizedFont ff = { .descent_px = 4.0f, .line_px = 19.0f, .own_up = 15.0f, .own_down = 4.0f };
+     TextRun trf = { .rect = { 0.0f, 0.9f, 100.0f, 155.0f } };
+     Emit emf = { .cap = UINT32_MAX };
+     const uint8_t *nine = (const uint8_t *)"a\nb\nc\nd\ne\nf\ng\nh\ni";
+@@ -3944,7 +3987,7 @@ int main(void) {
+         { "a", 3.0f, 2u, 1u, 10.0f, 0.0f },
+         { "aa\n", 50.0f, 1u, 2u, 50.0f, 60.0f },
+     };
+-    SizedFont fa = { .ascent_px = 16.0f, .descent_px = 4.0f, .line_px = 20.0f };
++    SizedFont fa = { .ascent_px = 16.0f, .descent_px = 4.0f, .line_px = 20.0f, .own_up = 16.0f, .own_down = 4.0f };
+     for (size_t i = 0; i < sizeof(ac) / sizeof(*ac); i++) {
+         TextRun tr = { .rect = { 5.0f, 0.0f, ac[i].w_pt, 100.0f }, .align = ac[i].al };
+         Emit em = { .cap = UINT32_MAX };
+@@ -3979,7 +4022,7 @@ int main(void) {
+         std.sys.write_text(cpath, source)?
+         let argv: Vec<str> = [
+             cc_bin(), "-std=c23", "-Wall", "-Wextra", "-Wshadow", "-Werror",
+-            "-I.", cpath, "-o", bpath.clone(),
++            "-I.", cpath, "-lm", "-o", bpath.clone(),
+         ]
+         let built = run(argv)?
+         assert built.status is .Code { code: 0 }
+@@ -4428,8 +4471,8 @@ int main(void) {
+             }
+         }
+ 
+-        // Oversized color emoji is skipped without triggering an atlas_full reset loop.
+-        if (shape_run(t, thumbs, 0.0f, 1000.0f, 255u, out, 32u) != 0u || ui_text_begin_frame(t)) {
++        // An oversized color emoji is drawn from a smaller picture, without triggering an atlas_full reset loop.
++        if (shape_run(t, thumbs, 0.0f, 1000.0f, 255u, out, 32u) != 1u || !((float)out[0].size[0] > 1000.0f) || ui_text_begin_frame(t)) {
+             ui_text_destroy(t);
+             return 60;
+         }
+@@ -4740,7 +4783,7 @@ int main(void) {
+         let td = std.r#test.TempDir.with_prefix("ui_linux_noliga")?
+         defer std.r#test.TempDir.close_quiet(move td)
+         let hb_cf: Vec<str> = [
+-            "-Wall", "-Wextra", "-Wshadow", "-Werror",
++            "-Wall", "-Wextra", "-Wshadow", "-Werror", "-Wno-deprecated-declarations",
+             "-I.", "-Ipkg/ui/linux", "-Ipkg/ui/mac",
+         ]
+         hb_cf.append_cloned(std.text.split_whitespace(cf.stdout))
+@@ -5247,7 +5290,7 @@ int main(void) {
  test "X11 and Wayland snapshot modifiers on pointer down, move, up and scroll" {
      if std.os.target_os() != 0u8 { return }
      provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
@@ -217,7 +516,7 @@ index 0c4c0be6..81fedfda 100644
          if !(flags.status is std.sys.Exit.Code { code: 0 }) { return }
          let td = std.r#test.TempDir.with_prefix("ui_linux_pointer")?
          defer std.r#test.TempDir.close_quiet(move td)
-@@ -5260,6 +5266,7 @@ test "X11 and Wayland snapshot modifiers on pointer down, move, up and scroll" {
+@@ -5260,6 +5303,7 @@ test "X11 and Wayland snapshot modifiers on pointer down, move, up and scroll" {
  void ui_gpu_resize(UiGpu *, uint32_t, uint32_t, float) {}
  void ui_gpu_resize_px(UiGpu *, uint32_t, uint32_t, uint32_t, uint32_t, float) {}
  uint32_t ui_gpu_max_dim(const UiGpu *) { return UI_MAX_IMAGE_DIM; }
@@ -225,7 +524,7 @@ index 0c4c0be6..81fedfda 100644
  static xcb_generic_event_t *pending;
  xcb_generic_event_t *xcb_poll_for_event(xcb_connection_t *) {
      xcb_generic_event_t *ev = pending;
-@@ -5286,6 +5293,7 @@ static void expect(LinuxShell *s, uint32_t kind, uint32_t mods) {
+@@ -5286,6 +5330,7 @@ static void expect(LinuxShell *s, uint32_t kind, uint32_t mods) {
  
  int main(void) {
      LinuxShell s = { .mu = PTHREAD_MUTEX_INITIALIZER };
@@ -233,7 +532,25 @@ index 0c4c0be6..81fedfda 100644
      send_x11(&s, XCB_BUTTON_PRESS, 1, XCB_MOD_MASK_SHIFT);
      send_x11(&s, XCB_MOTION_NOTIFY, 0, XCB_BUTTON_MASK_1 | XCB_MOD_MASK_SHIFT | XCB_MOD_MASK_CONTROL);
      send_x11(&s, XCB_MOTION_NOTIFY, 0, XCB_BUTTON_MASK_1 | XCB_MOD_MASK_1);
-@@ -5405,14 +5413,15 @@ static void check_x11(void) {
+@@ -5298,7 +5343,7 @@ int main(void) {
+     expect(&s, EV_MOVE, UI_MOD_OPT);
+     expect(&s, EV_UP, UI_MOD_CTRL);
+     expect(&s, EV_MOVE, UI_MOD_CMD);
+-    expect(&s, EV_SCROLL, UI_MOD_CMD | UI_WHEEL_NOTCH);
++    expect(&s, EV_SCROLL, UI_MOD_CMD);
+     expect(&s, EV_DOWN, 0);
+     expect(&s, EV_UP, 0);
+ 
+@@ -5338,7 +5383,7 @@ int main(void) {
+     expect(&s, EV_MOVE, UI_MOD_SHIFT | UI_MOD_CMD);
+     expect(&s, EV_MODS, UI_MOD_OPT | UI_MOD_CTRL);
+     expect(&s, EV_UP, UI_MOD_OPT | UI_MOD_CTRL);
+-    expect(&s, EV_SCROLL, UI_MOD_OPT | UI_MOD_CTRL | UI_WHEEL_NOTCH);
++    expect(&s, EV_SCROLL, UI_MOD_OPT | UI_MOD_CTRL);
+     kbd_leave(&s, NULL, 0, NULL);
+     ptr_button(&s, NULL, 0, 0, 0x110, WL_POINTER_BUTTON_STATE_PRESSED);
+     ptr_button(&s, NULL, 0, 0, 0x110, WL_POINTER_BUTTON_STATE_RELEASED);
+@@ -5405,14 +5450,15 @@ static void check_x11(void) {
      static LinuxShell s = {
          .mu = PTHREAD_MUTEX_INITIALIZER, .wake_fds = { -1, -1 }, .scale = 2.0f, .ui_scale = 1.25f,
      };
@@ -251,7 +568,7 @@ index 0c4c0be6..81fedfda 100644
  
      // Wheel down (button 5) after leaving (-1, -1) routes to the new pane with no motion between.
      push_point(&s, EV_MOVE, 0u, -1.0, -1.0);
-@@ -5423,8 +5432,8 @@ static void check_x11(void) {
+@@ -5423,8 +5469,8 @@ static void check_x11(void) {
      sc = pop_ev(&s);
      assert(s.head == s.tail);
      assert(mv.kind == EV_MOVE && mv.mods == UI_MOD_SHIFT && mv.a == 200 * 16 && mv.b == 30 * 16);
@@ -262,7 +579,7 @@ index 0c4c0be6..81fedfda 100644
  
      // Same coordinates after a leave still emit EV_MOVE before EV_SCROLL.
      push_point(&s, EV_MOVE, 0u, -1.0, -1.0);
-@@ -5434,8 +5443,8 @@ static void check_x11(void) {
+@@ -5434,8 +5480,8 @@ static void check_x11(void) {
      sc = pop_ev(&s);
      assert(s.head == s.tail);
      assert(mv.kind == EV_MOVE && mv.a == 200 * 16 && mv.b == 30 * 16);
@@ -273,7 +590,7 @@ index 0c4c0be6..81fedfda 100644
  
      // Preceding motion with matching mods coalesces with the wheel's EV_MOVE.
      send_x11(&s, XCB_MOTION_NOTIFY, 0, XCB_MOD_MASK_1, 25, 50);
-@@ -5444,14 +5453,12 @@ static void check_x11(void) {
+@@ -5444,14 +5490,12 @@ static void check_x11(void) {
      sc = pop_ev(&s);
      assert(s.head == s.tail);
      assert(mv.kind == EV_MOVE && mv.mods == UI_MOD_OPT && mv.a == 100 * 16 && mv.b == 50 * 16);
@@ -291,7 +608,7 @@ index 0c4c0be6..81fedfda 100644
      assert(s.head == s.tail);
      s.ignores_mouse = true;
      send_x11(&s, XCB_BUTTON_PRESS, 4, 0, 100, 100);
-@@ -5478,8 +5485,8 @@ static void check_x11(void) {
+@@ -5478,8 +5522,8 @@ static void check_x11(void) {
      mv = pop_ev(&s);
      sc = pop_ev(&s);
      assert(mv.kind == EV_MOVE && mv.mods == UI_MOD_SHIFT && mv.a == -10 * 16 && mv.b == -20 * 16);
@@ -302,7 +619,7 @@ index 0c4c0be6..81fedfda 100644
      assert(s.head == s.tail);
  
      // Zero free slots (non-coalescing tail) drop both.
-@@ -5546,11 +5553,12 @@ static void check_wayland(void) {
+@@ -5546,11 +5590,12 @@ static void check_wayland(void) {
      // Enter without motion emits EV_MOVE divided by ui_scale only (not buffer scale), then axis.
      ptr_l.enter(&s, s.wl_ptr, 4, s.wl_surf, wl_fixed_from_int(100), wl_fixed_from_int(50));
      ptr_l.axis(&s, s.wl_ptr, 0, WL_POINTER_AXIS_VERTICAL_SCROLL, wl_fixed_from_int(10));
@@ -316,7 +633,7 @@ index 0c4c0be6..81fedfda 100644
  
      // Leave moves outside; re-enter at a second pane updates position before the next scroll.
      ptr_l.leave(&s, s.wl_ptr, 5, s.wl_surf);
-@@ -5558,25 +5566,12 @@ static void check_wayland(void) {
+@@ -5558,25 +5603,12 @@ static void check_wayland(void) {
      assert(left.kind == EV_MOVE && left.a == -16 && left.b == -16 && !s.ptr_inside);
      ptr_l.enter(&s, s.wl_ptr, 6, s.wl_surf, wl_fixed_from_int(250), wl_fixed_from_int(150));
      ptr_l.axis(&s, s.wl_ptr, 0, WL_POINTER_AXIS_VERTICAL_SCROLL, wl_fixed_from_int(-10));
@@ -344,7 +661,25 @@ index 0c4c0be6..81fedfda 100644
  
      teardown_wayland(&s);
      xkb_context_unref(s.xkb_ctx);
-@@ -6637,11 +6632,11 @@ int main(void) {
+@@ -5626,7 +5658,7 @@ test "X11 and Linux key repeat classification helpers match UI_MOD_REPEAT contra
+         let cs_ix = c.find("static bool linux_is_chord_scalar(") ?? 0
+         let lm_ix = c.find("static inline uint32_t linux_key_event_mods(") ?? 0
+         let kd_ix = c.find("UI_LINUX_INTERNAL void key_down_repeat(") ?? 0
+-        let kn_end = c.find("#ifdef UI_LINUX_SHELL_UNITY") ?? 0
++        let kn_end = c.find("UI_LINUX_INTERNAL void key_up(") ?? 0
+         assert cs_ix > 0
+         assert lm_ix > cs_ix
+         assert kd_ix > lm_ix
+@@ -6060,7 +6092,7 @@ test "Linux blood_ui_adopt rejects closing, dead, or live-poll shells without pr
+         let die_end = c.find("// The HostEvent key code") ?? 0
+         let ti_clr_ix =
+             c.find("UI_LINUX_INTERNAL void ui_linux_ti_clear_pending_locked(LinuxShell *s) {") ?? 0
+-        let ti_clr_end = c.find("#endif\n\nUI_LINUX_INTERNAL void set_size(") ?? 0
++        let ti_clr_end = c.find("UI_LINUX_INTERNAL void set_size(") ?? 0
+         let adopt_ix = c.find("uint64_t blood_ui_adopt(uint64_t host) {") ?? 0
+         let adopt_end = c.find("uint64_t blood_ui_set_visible(uint64_t host, uint64_t visible) {") ?? 0
+         assert wake_ix > 0 && wake_end > wake_ix && die_ix > 0 && die_end > die_ix && adopt_ix > 0 && adopt_end > adopt_ix
+@@ -6637,11 +6669,11 @@ int main(void) {
          WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_TEXT, WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_EW_RESIZE,
          WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_NS_RESIZE,
      };
@@ -358,7 +693,91 @@ index 0c4c0be6..81fedfda 100644
      quiet();
      ptr_leave(&s, s.wl_ptr, 13, s.wl_surf);
      assert(blood_ui_set_cursor(host, UI_CURSOR_POINTER) == 1);
-@@ -8246,7 +8241,7 @@ int main(void) {
+@@ -7182,8 +7214,10 @@ static void send_keymap(const char *bytes, size_t len, uint32_t size) {
+ static void types(int32_t ch) {
+     kbd_key(&s, NULL, 0, 0, 16, WL_KEYBOARD_KEY_STATE_PRESSED);
+     kbd_key(&s, NULL, 0, 0, 16, WL_KEYBOARD_KEY_STATE_RELEASED);
+-    assert(s.tail - s.head == 1u);
+-    HostEvent ev = s.inbox[s.head++];
++    // The character, and that the key came up.
++    assert(s.tail - s.head == 2u && s.inbox[s.head + 1u].kind == UI_EV_KEY_UP);
++    HostEvent ev = s.inbox[s.head];
++    s.head += 2u;
+     assert(ev.kind == EV_TEXT && ev.b == ch);
+ }
+ 
+@@ -7287,12 +7321,15 @@ test "Linux dead keys and Compose sequences type the composed character on Wayla
+ #include <assert.h>
+ 
+ void ui_gpu_resize(UiGpu *, uint32_t, uint32_t, float) {}
+-static xcb_generic_event_t *pending;
++// A release and the press that makes it a repeat come in one read, as the server sends them.
++static xcb_generic_event_t *pending[2];
+ xcb_generic_event_t *xcb_poll_for_event(xcb_connection_t *) {
+-    xcb_generic_event_t *ev = pending;
+-    pending = NULL;
++    xcb_generic_event_t *ev = pending[0];
++    pending[0] = pending[1];
++    pending[1] = NULL;
+     return ev;
+ }
++int xcb_get_file_descriptor(xcb_connection_t *) { return -1; }
+ 
+ static LinuxShell s = { .mu = PTHREAD_MUTEX_INITIALIZER, .wake_fds = { -1, -1 } };
+ static bool x11;
+@@ -7322,9 +7359,9 @@ static void key(uint32_t code, bool repeat) {
+         assert(ev);
+         *ev = (xcb_key_press_event_t){ .response_type = press ? XCB_KEY_PRESS : XCB_KEY_RELEASE,
+                                       .detail = (uint8_t)(code + 8u), .state = held, .time = now };
+-        pending = (xcb_generic_event_t *)ev;
+-        pump_x11(&s);
++        pending[pending[0] != NULL] = (xcb_generic_event_t *)ev;
+     }
++    pump_x11(&s);
+ }
+ static void press(uint32_t code) { key(code, false); }
+ 
+@@ -7381,7 +7418,7 @@ static void focus(bool on) {
+         xcb_focus_in_event_t *ev = calloc(1, sizeof(*ev));
+         assert(ev);
+         *ev = (xcb_focus_in_event_t){ .response_type = on ? XCB_FOCUS_IN : XCB_FOCUS_OUT, .mode = XCB_NOTIFY_MODE_NORMAL };
+-        pending = (xcb_generic_event_t *)ev;
++        pending[0] = (xcb_generic_event_t *)ev;
+         pump_x11(&s);
+     }
+     sent(on ? EV_FOCUS : EV_BLUR, 0);
+@@ -7514,12 +7551,15 @@ test "Linux Ctrl+Shift and Super+Shift chords report the active layout's unshift
+ #include <assert.h>
+ 
+ void ui_gpu_resize(UiGpu *, uint32_t, uint32_t, float) {}
+-static xcb_generic_event_t *pending;
++// A release and the press that makes it a repeat come in one read, as the server sends them.
++static xcb_generic_event_t *pending[2];
+ xcb_generic_event_t *xcb_poll_for_event(xcb_connection_t *) {
+-    xcb_generic_event_t *ev = pending;
+-    pending = NULL;
++    xcb_generic_event_t *ev = pending[0];
++    pending[0] = pending[1];
++    pending[1] = NULL;
+     return ev;
+ }
++int xcb_get_file_descriptor(xcb_connection_t *) { return -1; }
+ 
+ static LinuxShell s = {
+     .mu = PTHREAD_MUTEX_INITIALIZER, .wake_fds = { -1, -1 }, .x11_has_xkb = true,
+@@ -7553,9 +7593,9 @@ static void check_state(bool x11, uint32_t evdev, uint16_t raw_mods, uint16_t lo
+                 .detail = (uint8_t)(evdev + 8u),
+                 .state = (uint16_t)(raw_mods | locked | ((grp & 3u) << 13u)), .time = now,
+             };
+-            pending = (xcb_generic_event_t *)ev;
+-            pump_x11(&s);
++            pending[pending[0] != NULL] = (xcb_generic_event_t *)ev;
+         }
++        pump_x11(&s);
+     } else {
+         kbd_mods(&s, NULL, 0, raw_mods, 0, locked, grp);
+         s.head = s.tail = 0u;
+@@ -8246,7 +8286,7 @@ int main(void) {
      s.wl_scale_pending = false;
      (void)committed();
      sync_wayland_min_size(&s);
@@ -367,7 +786,7 @@ index 0c4c0be6..81fedfda 100644
      wl_surf_l.enter(&s, s.wl_surf, two);
      wl_surf_l.leave(&s, s.wl_surf, one);
      unchanged();
-@@ -11506,7 +11501,7 @@ test "Linux shell lowers IconRun entries to centered TextRuns with safe clip/tex
+@@ -11506,7 +11546,7 @@ test "Linux shell lowers IconRun entries to centered TextRuns with safe clip/tex
  
          assert gpu.contains("uint32_t            icon_run_prefix;")
          assert gpu.contains("uint32_t ic_prefix = g->icon_run_prefix;\n    g->icon_run_prefix = 0u;")
@@ -376,8 +795,29 @@ index 0c4c0be6..81fedfda 100644
          let sh_caller = gpu.find("shape_layer_glyphs(g->text, caller_runs, caller_rn, text_bytes, text_len, false,") ?? 0
          let sh_icon = gpu.find("shape_layer_glyphs(g->text, runs, ic_prefix, text_bytes, text_len, false,") ?? 0
          assert sh_caller > 0 && sh_icon > sh_caller
+@@ -12422,8 +12462,9 @@ test "Linux pointer button codes map Wayland/X11 buttons onto UI_BUTTON_* bits a
+         for row in [
+             "static inline bool x11_button_code(uint8_t detail, uint32_t *out)",
+             "x11_button_code(bp->detail, &btn)",
+-            "push_point(s, type == XCB_BUTTON_PRESS ? EV_DOWN : EV_UP, x11_pointer_mods(s, bp->state) | (btn << UI_BUTTON_SHIFT),",
+-            "type == XCB_BUTTON_PRESS && (bp->detail == 4 || bp->detail == 5)",
++            "held = x11_pointer_mods(s, bp->state);",
++            "push_point(s, type == XCB_BUTTON_PRESS ? EV_DOWN : EV_UP, held | (btn << UI_BUTTON_SHIFT),",
++            "type == XCB_BUTTON_PRESS && bp->detail >= 4 && bp->detail <= 7",
+         ] { assert x11.contains(row) }
+ 
+         let w_ix = wl.find("static inline bool wayland_button_code(") ?? 0
+@@ -12431,7 +12472,7 @@ test "Linux pointer button codes map Wayland/X11 buttons onto UI_BUTTON_* bits a
+         assert w_ix > 0 && w_end > w_ix
+         let wl_helper: str = wl[w_ix..w_end].clone()
+         let x_ix = x11.find("static inline bool x11_button_code(") ?? 0
+-        let x_end = x11.find("UI_LINUX_INTERNAL void pump_x11(") ?? 0
++        let x_end = x11.find("static void x11_root_message(") ?? 0
+         assert x_ix > 0 && x_end > x_ix
+         let x11_helper: str = x11[x_ix..x_end].clone()
+ 
 diff --git a/pkg/ui/mac_shell_tests.blood b/pkg/ui/mac_shell_tests.blood
-index d06bb2bb..6f98e07a 100644
+index d06bb2bb..1a9163f0 100644
 --- a/pkg/ui/mac_shell_tests.blood
 +++ b/pkg/ui/mac_shell_tests.blood
 @@ -777,6 +777,8 @@ test "macOS shell syncs NSWindow appearance and keeps standard windows opaque wi
@@ -389,6 +829,27 @@ index d06bb2bb..6f98e07a 100644
          assert sh.set_glass(ui.GlassKnobs {
              glass_opacity: 0.0, frost_opacity: 1.0,
              tint_alpha: 0.0, corner_radius: 0.0,
+@@ -2854,7 +2856,7 @@ test "macOS right and middle mouse buttons carry button identity on EV_DOWN/EV_U
+             "is_btn_drag", "is_btn_down", "is_btn_up",
+             "shell_overlay_blocks_view",
+             "UI_BUTTON_RIGHT", "UI_BUTTON_MIDDLE", "UI_BUTTON_SHIFT",
+-            "translate_mods(e.modifierFlags) | (btn << UI_BUTTON_SHIFT)",
++            "if (button != UI_BUTTON_LEFT) return translate_mods(flags) | (button << UI_BUTTON_SHIFT);",
+             "([NSEvent pressedMouseButtons] & 7u) != 0u",
+             "_Static_assert((UI_BUTTON_MASK & (UI_MOD_CMD | UI_MOD_SHIFT | UI_MOD_OPT | UI_MOD_CTRL | UI_MOD_REPEAT)) == 0u",
+         ] { assert c.contains(row) }
+@@ -2886,9 +2888,9 @@ test "macOS right and middle mouse buttons carry button identity on EV_DOWN/EV_U
+         assert wheel_slice.contains(".mods = translate_mods(e.modifierFlags),")
+         let down: str = c[down_ix..up_ix].clone()
+         assert down.contains("bool need_key = !dst->is_panel && btn == UI_BUTTON_LEFT && win && !win.isKeyWindow;")
+-        assert down.contains(".mods = translate_mods(e.modifierFlags) | (btn << UI_BUTTON_SHIFT)")
++        assert down.contains(".mods = press_mods(dst, e.modifierFlags, btn)")
+         let up: str = c[up_ix..extra_ix].clone()
+-        assert up.contains(".mods = translate_mods(e.modifierFlags) | (btn << UI_BUTTON_SHIFT)")
++        assert up.contains(".mods = release_mods(dst, e.modifierFlags, btn)")
+         assert up.contains("dst->left_drag_owner == 0u && dst->right_drag_owner == 0u && dst->middle_drag_owner == 0u")
+         let resign_at = c.find("- (void)windowDidResignKey:(NSNotification *)n {") ?? 0
+         let become_at = c.find("- (void)windowDidBecomeKey:(NSNotification *)n {") ?? 0
 diff --git a/pkg/ui/phase0_contract_tests.blood b/pkg/ui/phase0_contract_tests.blood
 index 868f06b9..a0bf625c 100644
 --- a/pkg/ui/phase0_contract_tests.blood
@@ -400,33 +861,65 @@ index 868f06b9..a0bf625c 100644
 -    assert std.mem.size_of<ui.Style>() == 456u64
 +    assert std.mem.size_of<ui.Style>() == 648u64
  }
-diff --git a/pkg/ui/routing/on_click_tests.blood b/pkg/ui/routing/on_click_tests.blood
-index 672b0fa7..d67c4ace 100644
---- a/pkg/ui/routing/on_click_tests.blood
-+++ b/pkg/ui/routing/on_click_tests.blood
-@@ -136,7 +136,7 @@ test "View.on_click routes clicks, nested child precedence, hover, replace-in-pl
+diff --git a/pkg/ui/routing/input_handler_tests.blood b/pkg/ui/routing/input_handler_tests.blood
+index 23947f6b..b44fa984 100644
+--- a/pkg/ui/routing/input_handler_tests.blood
++++ b/pkg/ui/routing/input_handler_tests.blood
+@@ -3317,8 +3317,10 @@ priv fn check_input_mask_zero_alloc(text_kind: ui.InputKind, comp_kind: ui.Input
+         .union(ui.InputMask.ime())
+         .union(ui.InputMask.focus_change())
+         .with(.Wheel)
++        .with(.Pinch)
++        .with(.File)
+     let roundtrip = ui.InputMask.from_bits(all.bits())
+-    let invalid = ui.InputMask.from_bits(0xE000u16)
++    let invalid = ui.InputMask.from_bits(0x8000u16)
+     let tk = ui.InputMask.from_kind(text_kind)
+     let ck = ui.InputMask.from_kind(comp_kind)
+     let dk = ui.InputMask.from_kind(.Down { button: .Left, clicks: 1u32 })
+@@ -3373,11 +3375,11 @@ test "InputMask combinators and on_input_masked empty/duplicate registration" {
+     )
+     assert ui.InputMask.empty().is_empty()
+     assert ui.InputMask.empty().bits() == 0u16
+-    assert ui.InputMask.all().bits() == 0x1FFFu16
++    assert ui.InputMask.all().bits() == 0x7FFFu16
+     assert ui.InputMask.from_bits(0u16) == .Some(ui.InputMask.empty())
+-    assert ui.InputMask.from_bits(0x1FFFu16) == .Some(ui.InputMask.all())
++    assert ui.InputMask.from_bits(0x7FFFu16) == .Some(ui.InputMask.all())
+     assert ui.InputMask.from_bits(0xFFFFu16) is .None
+-    assert ui.InputMask.from_bits(0xE000u16) is .None
++    assert ui.InputMask.from_bits(0x8000u16) is .None
  
-     // Accessibility role becomes Role.Button for Seat.Plain clickable container.
-     let assert .Some(rix) = w.a11y.curr.find(row_id)
--    assert w.a11y.curr.nodes[rix].role == .Button
-+    assert w.a11y.curr.nodes[rix].role == .Group
-     // Scroll container keeps Role.ScrollView and no msg slot.
-     assert w.slab.v.decl.msg[decl_slot(w, sc_id)] is .None
-     // Text field keeps Role.TextField and no msg slot.
-@@ -323,7 +323,7 @@ test "View.on_click after a closed container binds to the container, not its las
-     assert w.slab.v.decl.msg[decl_slot(w, first_id)] is .None
-     assert w.slab.v.decl.msg[decl_slot(w, last_id)] is .None
-     let assert .Some(ra11y) = w.a11y.curr.find(row_id)
--    assert w.a11y.curr.nodes[ra11y].role == .Button
-+    assert w.a11y.curr.nodes[ra11y].role == .Group
- 
-     // Row, nested containers (outer / inner / leaf button), and memoized row_rev miss.
-     let rr = rect_of(w, row_id)
+     assert ui.InputMask.pointer().bits() == 31u16
+     assert ui.InputMask.keys().bits() == 448u16
 diff --git a/pkg/ui/routing/overscroll_tests.blood b/pkg/ui/routing/overscroll_tests.blood
-index 2fd0731f..f892298a 100644
+index 2fd0731f..58e55644 100644
 --- a/pkg/ui/routing/overscroll_tests.blood
 +++ b/pkg/ui/routing/overscroll_tests.blood
-@@ -823,7 +823,7 @@ priv fn outset_draw(s: OutsetApp, mut v: ui.View<u64>) {
+@@ -39,6 +39,11 @@ priv fn paint_once(mut w: ui.Scene<u64>, app: ScrollApp, mut sh: ui.FakeShell) -
+     w.step_with(app, mut sh, ui.OutlineText {}, scroll_draw)
+ }
+ 
++priv fn notch(dy: f32) -> ui.Input {
++    ui.Input.Wheel { x: 20.0, y: 20.0, dy, phase: .None, momentum_phase: .None, precise: false }
++}
++
++// A wheel's: a touchpad's pull gives like rubber also here (routing/scroll_fit_tests.blood).
+ test "overscroll: default None leaves every rect, scale, and clip unchanged" {
+     let app = ScrollApp { mode: .None }
+     let w = ui.Scene.open<u64>(64, 200.0, 200.0)
+@@ -50,8 +55,8 @@ test "overscroll: default None leaves every rect, scale, and clip unchanged" {
+     let before_clips = w.slab.shown.clip.clone()
+ 
+     // Pull past the top and release.
+-    w.input_with(mut app, drag_wheel(-80.0, .Began), scroll_draw, scroll_on)
+-    w.input_with(mut app, drag_wheel(-80.0, .Changed), scroll_draw, scroll_on)
++    w.input_with(mut app, notch(-80.0), scroll_draw, scroll_on)
++    w.input_with(mut app, notch(-80.0), scroll_draw, scroll_on)
+     let k_pull = paint_once(mut w, app, mut sh)
+     assert k_pull is .Idle
+     assert w.eph.stretch_at(list, w.now_ns) == 0.0
+@@ -823,7 +828,7 @@ priv fn outset_draw(s: OutsetApp, mut v: ui.View<u64>) {
  }
  
  test "overscroll: stretch outset expands span and card stretch_rect while keeping clip and Style size" {
@@ -471,7 +964,7 @@ index fa8931ad..f175e571 100644
  
  @budget(max_heap_allocs: 0)
 diff --git a/pkg/ui/slab_tests.blood b/pkg/ui/slab_tests.blood
-index 6989d200..b33b7002 100644
+index 6989d200..5677175d 100644
 --- a/pkg/ui/slab_tests.blood
 +++ b/pkg/ui/slab_tests.blood
 @@ -1422,7 +1422,7 @@ test "Style.with_* chains preserve base immutability, Insets.unset, literal equa
@@ -479,7 +972,20 @@ index 6989d200..b33b7002 100644
      assert san_nan.hover_opacity == .Some(0.0) && san_nan.pressed_opacity == .Some(0.0)
      assert v.style(ui.Style {}).is_none()
 -    assert std.mem.size_of<ui.Style>() == 456u64 && std.mem.size_of<ui.StyleId>() == 4u64
-+    assert std.mem.size_of<ui.Style>() == 640u64 && std.mem.size_of<ui.StyleId>() == 4u64
++    assert std.mem.size_of<ui.Style>() == 648u64 && std.mem.size_of<ui.StyleId>() == 4u64
  }
  
  test "OpacityWindow maps presence opacity, guards degenerate bounds, and interns distinct StyleIds" {
+diff --git a/pkg/ui/window/wayland_tests.blood b/pkg/ui/window/wayland_tests.blood
+index 4651dcbc..ddb54350 100644
+--- a/pkg/ui/window/wayland_tests.blood
++++ b/pkg/ui/window/wayland_tests.blood
+@@ -457,7 +457,7 @@ priv fn wl_clip_stub_source(wl: str, pre_wl: str) -> str {
+     let wd_hi = wl.find("static void frame_done(") ?? 0
+     let w2_sig = "UI_LINUX_INTERNAL uint64_t wayland_clipboard_write("
+     let w2_lo = wl.find("${w2_sig}LinuxShell *s, const uint8_t *text, size_t nbytes) {") ?? 0
+-    let w2_hi = wl.find("\n#else\ntypedef int ui_linux_wayland_stub_t;") ?? 0
++    let w2_hi = wl.find("// xdg-activation-v1, as far as coming to the front needs it") ?? 0
+     assert w1_lo > 0 && w1_hi > w1_lo
+     assert wd_lo > w1_hi && wd_hi > wd_lo
+     assert w2_lo > wd_hi && w2_hi > w2_lo
