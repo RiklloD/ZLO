@@ -60,7 +60,7 @@ def folders():
     secret = re.compile(r"626f6f6b[0-9a-f]{40}|Ym9va[A-Za-z0-9+/]{40}")
     handed = lambda: re.findall(r"folder grants from the app.*?sent\D*(\d+).*?opened\D*(\d+)", re.sub(r"\x1b\[[0-9;]*m", "", logs()))
 
-    app = launch("sleep:4", f"folder:{GIVEN}", "sleep:1", f"shot:{ROOT}/added.png", "click:1165,510", "sleep:1", f"shot:{ROOT}/restarting.png", "sleep:60", page="permissions", apart=False)
+    app = launch("sleep:4", f"folder:{GIVEN}", "sleep:1", f"shot:{ROOT}/added.png", "click:1017,510", "sleep:1", f"shot:{ROOT}/restarting.png", "sleep:60", page="permissions", apart=False)
     first = until(serving, 25)
     if not say(bool(first) and "--folder-grants-stdin" not in seen(first), "without folders nothing is handed over"): return
     pid = until(lambda: (n := serving()) and n != first and n, 25)
