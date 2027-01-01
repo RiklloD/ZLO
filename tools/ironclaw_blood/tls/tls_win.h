@@ -7,6 +7,7 @@
 #include <security.h>
 #include <schannel.h>
 #include <wincrypt.h>
+#include <stddef.h>
 #include <stdbool.h>
 #include <stdlib.h>
 

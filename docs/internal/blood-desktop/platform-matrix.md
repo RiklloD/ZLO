@@ -20,11 +20,17 @@
   elsewhere and reads the versions from it. `windows/stamp.ps1` writes what Blood's linker does not: the icon, the version and
   that the program has no console. `assets/make_ico.py` makes the icon.
 - **Cross-building on Linux** shows that it compiles and links: `blood build zlo.main --target windows-x64 -o ZLO.exe`, with `INCLUDE`
-  and `LIB` naming the SDK and C runtime that `cargo xwin` unpacks. Wine starts the result but cannot run its Direct3D 12 shaders.
+  and `LIB` naming the SDK and C runtime that `cargo xwin` unpacks. Without Microsoft's files: `--emit ir` writes the program and its
+  C sources with a `MANIFEST.txt` of their flags; clang compiles both for `x86_64-w64-windows-gnu` with mingw-w64's headers and
+  mingw's gcc links them (`dwmapi` before `dcomp`, and `--defsym` for the two names of `/alternatename`).
+- **In Wine** (11.23, 2027-01-01, Blood 0.0.29) that program draws every scene through Direct3D 12, opens its window, and closes when
+  it is asked to. 23 of the 26 tests in Blood's `win_shell_tests.blood` pass there with our patches, and the same 23 without them.
+  Wine sets letters less evenly than Windows, and what is in the window does not follow a new size; 0.0.23 is the same there.
 - **At run time** `vcruntime140.dll` stands beside the program. It is written for Windows 10 and 11 and was only run on Server 2022.
   Where there is no graphics chip it asks for WARP, Windows' own software renderer.
-- **https:** `dev/tls-check` runs in `.github/workflows/windows.yml`. Under Wine two of its cases fail, for reasons of Wine's: a good
-  certificate reached by an IP address, and a server with TLS 1.3 only.
+- **https:** `dev/tls-check` runs in `.github/workflows/windows.yml`. Under Wine a server with TLS 1.3 only
+  fails, and one with TLS 1.1 only is refused in other words. Wine 11.23 trusts the test's authority only from its own store
+  (`CertAddEncodedCertificateToSystemStoreW` in `probe/anchor.c`, for that run alone).
 - **The seams:** `host/*_win.c` behind `host/win.blood` and the same `Window` service, `tls/tls_win.h`, `client/keychain_win.c`
   (Credential Manager, `ZLO/<account>`) and `client/paths.blood` (a path has `/` inside the app and is turned at the edges).
 - **Ending it from outside:** the named event `Local\zlo-stop-<pid>`, the one the backend listens to as well.
