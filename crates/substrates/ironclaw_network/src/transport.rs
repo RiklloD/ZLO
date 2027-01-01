@@ -574,12 +574,7 @@ mod tests {
             ("no_proxy", std::env::var_os("no_proxy")),
         ]);
         unsafe {
-            for key in [
-                "HTTP_PROXY",
-                "http_proxy",
-                "ALL_PROXY",
-                "all_proxy",
-            ] {
+            for key in ["HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"] {
                 std::env::set_var(key, "http://127.0.0.1:1");
             }
             std::env::set_var("NO_PROXY", "");
