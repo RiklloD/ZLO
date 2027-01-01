@@ -18,7 +18,7 @@ use serde_json::Value;
 
 use crate::engine::{CallContext, Engine, Result};
 use crate::model::{Millis, now_ms};
-use crate::peer::{caller_key, peer_error};
+use crate::peer::{LinkOrigin, caller_key, peer_error};
 
 /// How long a linked computer's last answer (or silence) is trusted.
 const LIVENESS_TTL_MS: Millis = 30_000;
@@ -56,8 +56,9 @@ impl Liveness {
 }
 
 /// Whether `tool` with `input` only reads there. A read reaches as far as
-/// the link itself allows; everything else is also capped by the calling
-/// agent's own mode. Matches the receiver's fence (`crate::peer_receiver`).
+/// the link itself allows, and so does a message (`t3_thread` send);
+/// everything else is also capped by the calling agent's own mode. Matches
+/// the receiver's fence (`crate::peer_receiver`).
 pub(crate) fn read_only_call(tool: &str, input: &Value) -> bool {
     let action = input["action"].as_str().unwrap_or_default();
     match tool {
@@ -76,17 +77,59 @@ pub(crate) fn read_only_call(tool: &str, input: &Value) -> bool {
 }
 
 impl Engine {
-    /// How far a read by `thread` reaches: the link's own access, unless
-    /// the thread is linked work here (never further than its link).
+    /// The link `thread`'s work came over, when it did: a link's child, or
+    /// that child's subagent.
+    pub(crate) async fn linked_from(&self, thread: &ThreadId) -> Result<Option<LinkOrigin>> {
+        if let Some(origin) = self.store.link_origin(thread).await? {
+            return Ok(Some(origin));
+        }
+        match self.store.task_for_child(thread).await? {
+            Some(task) => self.store.link_origin(&task.root_thread).await,
+            None => Ok(None),
+        }
+    }
+
+    /// How far a read or a message by `thread` reaches: the link's own
+    /// access, unless the thread is linked work here (never further than its
+    /// link).
     async fn read_mode(&self, thread: &ThreadId) -> PeerLinkAccess {
-        match self.store.link_origin(thread).await {
+        match self.linked_from(thread).await {
             Ok(Some(origin)) => origin.access,
             Ok(None) => PeerLinkAccess::Full,
             Err(error) => {
-                tracing::debug!(%error, "link origin unreadable; read capped by the caller's mode");
+                tracing::debug!(%error, "link origin unreadable; call capped by the caller's mode");
                 self.caller_mode(thread).await
             }
         }
+    }
+
+    /// `input` of a `t3_thread` send to another computer, its message headed
+    /// by who wrote it and how to answer. A task's own child there gets the
+    /// plain message: it knows its caller, and its reply is followed back.
+    pub(crate) async fn signed_message(
+        &self,
+        ctx: &CallContext,
+        environment_id: &str,
+        mut input: Value,
+    ) -> Result<Value> {
+        let text = input["message"].as_str().unwrap_or_default().trim();
+        let child = input["thread"].as_str().unwrap_or_default();
+        if text.is_empty() || self.has_remote_child(environment_id, child).await? {
+            return Ok(input);
+        }
+        let (id, label) = self
+            .peers()?
+            .local_environment()
+            .await
+            .map_err(peer_error)?;
+        let signed = format!(
+            "Message from an agent on {label}. To answer: `t3_thread` `send`, `environment` \
+             \"{}\", `thread` \"{}\".\n\n{text}",
+            id.as_str(),
+            ctx.thread_id.as_str(),
+        );
+        input["message"] = Value::String(signed);
+        Ok(input)
     }
 
     /// The request carrying `ctx`'s `tool` call to another computer.
@@ -100,7 +143,10 @@ impl Engine {
             Ok((_, label)) => label,
             Err(_) => "another machine".to_string(), // silent-ok: a label only
         };
-        let mode_limit = if read_only_call(tool, &input) {
+        // A message reaches as far as the link, as one between two threads
+        // here does; the thread it goes to keeps its own permissions.
+        let message = tool == "t3_thread" && input["action"] == "send";
+        let mode_limit = if message || read_only_call(tool, &input) {
             self.read_mode(&ctx.thread_id).await
         } else {
             self.caller_mode(&ctx.thread_id).await

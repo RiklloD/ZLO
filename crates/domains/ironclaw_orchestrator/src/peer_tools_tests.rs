@@ -377,7 +377,7 @@ async fn schedules_are_listed_at_read_only_but_not_changed() {
 }
 
 #[tokio::test]
-async fn an_ordinary_thread_reads_a_full_link_unfenced_but_changes_stay_capped() {
+async fn an_ordinary_thread_reads_and_messages_over_a_full_link_but_changes_stay_capped() {
     let (here, there) = linked(PeerLinkAccess::Full).await;
     titled(&there, "there-gamma", "gamma on fedora").await;
     // No "Full access" here: the caller's own mode is operate.
@@ -426,7 +426,60 @@ async fn an_ordinary_thread_reads_a_full_link_unfenced_but_changes_stay_capped()
         json!({"action": "send", "thread": "there-gamma", "message": "hi", "environment": "vps"}),
     )
     .await;
-    assert_eq!(sent["ok"], false, "{sent}");
+    assert_eq!(sent["status"], "started", "{sent}");
+    let (thread, text) = last_turn(&there);
+    assert_eq!(thread.as_str(), "there-gamma");
+    assert!(text.ends_with("\n\nhi"), "{text}");
+    assert!(
+        text.contains("an agent on laptop") && text.contains("\"plain-reader\""),
+        "says who wrote it and how to answer: {text}"
+    );
+}
+
+/// Below full access a message reaches only the link's own work and the
+/// thread that delegated the caller's.
+#[tokio::test]
+async fn linked_work_writes_back_to_the_thread_that_delegated_it_and_to_no_other() {
+    let (here, there) = linked(PeerLinkAccess::Operate).await;
+    let (boss, other) = ("there-boss", "there-other");
+    titled(&there, boss, "boss").await;
+    titled(&there, other, "other").await;
+    // `there` delegated to the thread `worker` on this side.
+    there.engine.set_peer_links(Arc::new(Links {
+        links: vec![link("vps", "operate", false, "2099-01-01T00:00:00Z")],
+        receiver: Some(PeerReceiver::new(Arc::clone(&here.engine), scope())),
+        access: PeerLinkAccess::Operate,
+        carried: Default::default(),
+    }));
+    let started = there
+        .engine
+        .call_tool(
+            "t3_delegate",
+            &ctx(boss),
+            &json!({"task": "check it", "environment": "vps"}),
+        )
+        .await;
+    assert_ne!(started["ok"], false, "{started}");
+    let (worker, _) = last_turn(&here);
+    let send = |from: String, to: &'static str| {
+        let here = &here;
+        async move {
+            here.engine
+                .call_tool(
+                    "t3_thread",
+                    &ctx(&from),
+                    &json!({"action": "send", "thread": to, "message": "done",
+                            "environment": "vps"}),
+                )
+                .await
+        }
+    };
+    let back = send(worker.as_str().to_string(), boss).await;
+    assert_eq!(back["ok"], true, "{back}");
+    let refused = send(worker.as_str().to_string(), other).await;
+    assert_eq!(refused["error"], "peer_refused", "{refused}");
+    let stranger = send("stranger".to_string(), boss).await;
+    assert_eq!(stranger["error"], "peer_refused", "{stranger}");
 }
 
 #[tokio::test]
@@ -680,4 +733,9 @@ async fn a_remote_move_needs_a_full_link() {
         *links.carried.lock().unwrap(),
         vec![("theirs".to_string(), "vps".to_string())]
     );
+}
+
+/// The thread and text of the turn `h` started last.
+fn last_turn(h: &Harness) -> (ironclaw_host_api::ids::ThreadId, String) {
+    h.rt.started.lock().unwrap().last().unwrap().clone()
 }

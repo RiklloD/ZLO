@@ -15,6 +15,7 @@
 //!   answers `workspace_unsupported`; the task is sent again without the
 //!   folder and its result says so.
 
+use ironclaw_host_api::ids::ThreadId;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -175,6 +176,26 @@ impl Engine {
                 .await?;
         }
         Ok(())
+    }
+
+    /// Whether `remote` on `environment` is the child of a task from here.
+    pub(crate) async fn has_remote_child(&self, environment: &str, remote: &str) -> Result<bool> {
+        let tasks = self.store.remote_tasks_for(environment, remote).await?;
+        Ok(!tasks.is_empty())
+    }
+
+    /// Whether `parent` here delegated the work the calling thread behind
+    /// `key` ([`crate::peer::caller_key`]) does on another computer.
+    pub(crate) async fn delegated_to(&self, parent: &ThreadId, key: &str) -> Result<bool> {
+        for task in self.store.tasks_for_parent(parent, false).await? {
+            if let Some(record) = self.store.remote_task(&task.id).await?
+                && let Some(child) = &record.remote_thread_id
+                && crate::peer::caller_key(&ThreadId::new(child)?) == key
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// A message went to `remote` (a thread on `environment`): arm the

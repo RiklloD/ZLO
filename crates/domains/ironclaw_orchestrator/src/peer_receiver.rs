@@ -191,7 +191,13 @@ impl PeerReceiver {
                     ));
                 };
                 let thread = ThreadId::new(thread)?;
-                if !full && !engine.under_link(&thread, &link_thread).await? {
+                // Linked work may always write back to the thread it works for.
+                let fenced = !full
+                    && !engine.under_link(&thread, &link_thread).await?
+                    && !(tool == "t3_thread"
+                        && action == "send"
+                        && engine.delegated_to(&thread, &caller.caller_key).await?);
+                if fenced {
                     return refuse("threads it did not start");
                 }
                 engine.call_tool_checked(tool, &ctx, &input).await

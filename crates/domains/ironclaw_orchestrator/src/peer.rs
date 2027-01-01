@@ -14,7 +14,7 @@
 //! here. Each link gets one hidden parent thread (`peer-link-<device>`), so a
 //! link's tasks are its children and `t3_task` already sees only those. Below
 //! full access every thread-targeting call is fenced to threads the link
-//! started, schedules are refused, and children never run on "Full access"
+//! started (linked work may also message the thread that delegated it), schedules are refused, and children never run on "Full access"
 //! (`orch_link_origins`, read by [`Engine::link_origin`]).
 
 use std::sync::Arc;
@@ -624,8 +624,12 @@ impl Engine {
             // A task id from here that follows a remote child: answer locally.
             return Ok(local);
         }
+        let mut sent = without_environment(input);
+        if name == "t3_thread" && input["action"] == "send" {
+            sent = self.signed_message(ctx, &link.environment_id, sent).await?;
+        }
         let mut value = self
-            .call_peer(ctx, &link.environment_id, name, without_environment(input))
+            .call_peer(ctx, &link.environment_id, name, sent)
             .await?;
         if name == "t3_thread" && input["action"] == "send" && value["ok"] != Value::Bool(false) {
             // A message to a child there whose task already ended here: its
