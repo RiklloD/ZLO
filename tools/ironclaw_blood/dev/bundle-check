@@ -71,8 +71,8 @@ def by_itself():
 
 def login():
     item = PERSON / "Library/LaunchAgents/com.numoh.desktop.plist"
-    # The switch is where dev/bundle-check last saw it: the picture tells when the page has moved.
-    app = launch("sleep:4", "click:1210,223", "sleep:1.5", f"shot:{ROOT}/login-on.png", "sleep:3", "click:1210,223", "sleep:1.5", f"shot:{ROOT}/login-off.png", "sleep:60", page="settings")
+    # The switch is where dev/bundle-check last saw it, with the bar folded as setup leaves it in a new home: the picture tells when the page has moved.
+    app = launch("sleep:4", "click:1062,223", "sleep:1.5", f"shot:{ROOT}/login-on.png", "sleep:3", "click:1062,223", "sleep:1.5", f"shot:{ROOT}/login-off.png", "sleep:60", page="settings")
     on = until(lambda: item.is_file() and (ROOT / "login-on.png").exists() and plistlib.loads(item.read_bytes()), 30)
     say(bool(on) and on == {"Label": "com.numoh.desktop", "ProgramArguments": ["/usr/bin/open", "-a", str(APP)], "RunAtLoad": True}, "\"Open at login\" writes the login item ZLO always had, for this app")
     say(bool(until(lambda: (ROOT / "login-off.png").exists(), 20)) and not item.exists(), "switched off, it is gone")
