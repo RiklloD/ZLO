@@ -177,7 +177,15 @@ pub fn open_past(mut s: zlo.State, past: zlo.client.mission.MissionLedgerRow) {
     show(mut s, past.thread_id, past.title, .Some(past.clone()))
 }
 
+/// The person goes from the sheet: what Nova gave back to them there is read. Not before: her
+/// words stand in it while they read.
+fn leave_word(mut s: zlo.State) {
+    let .Some(thread) = thread(s) else { return }
+    if s.mission.store.read_word(thread) is .Some(r) { zlo.mission.live.send(mut s, .MarkRead(r)) }
+}
+
 priv fn show(mut s: zlo.State, thread_id: str, title: str, past: Option<zlo.client.mission.MissionLedgerRow>) {
+    if thread(s) != .Some(thread_id.clone()) { leave_word(mut s) }
     leave_draft(mut s)
     let _ = zlo.mission.reader.close(mut s)
     s.mission.drawer = .None
@@ -194,6 +202,7 @@ priv fn show(mut s: zlo.State, thread_id: str, title: str, past: Option<zlo.clie
 pub fn close(mut s: zlo.State) -> bool {
     leave_draft(mut s)
     if s.mission.sheet.open is .None { return false }
+    leave_word(mut s)
     s.mission.sheet.open = .None
     s.mission.selected = .None
     true
