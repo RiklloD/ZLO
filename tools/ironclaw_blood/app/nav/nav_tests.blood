@@ -93,10 +93,9 @@ test "escape clears the search, then leads back to the garden" {
 test "up and down go through the pages while the list has the keyboard" {
     provide { std.sys.Random.Fixed } {
         let s = zlo.testing.live()
-        zlo.frame.show(mut s, .Settings)
+        zlo.frame.show(mut s, groups()[0].pages[0].page)
         let w = zlo.hand.window(mut s)
         let first = groups()[0].pages[0]
-        assert first.page == .Settings
         zlo.hand.act(mut s, mut w, [.Focus { id: list(s).child("p-${first.label}").child("row").child("hit") }])
         assert s.frame.in_list
         zlo.hand.act(mut s, mut w, [.Key { key: .Down }])
@@ -104,7 +103,7 @@ test "up and down go through the pages while the list has the keyboard" {
         assert s.page == second.page
         // The keyboard went along.
         zlo.hand.act(mut s, mut w, [.Key { key: .Down }, .Key { key: .Up }, .Key { key: .Up }, .Key { key: .Up }])
-        assert s.page == .Settings
+        assert s.page == first.page
     }
 }
 
@@ -163,12 +162,17 @@ test "a page is in the section of whom its settings are for" {
     } }
 }
 
+priv fn pages(s: zlo.State, query: str) -> Vec<zlo.Page> {
+    let out: Vec<zlo.Page> = []
+    for (_, hits) in listed(s, query) { for h in hits { out.push(h.entry.page) } }
+    out
+}
+
 test "a press on a computer turns the second section to it, and the window's own pages wait for this one" {
     provide { std.sys.Random.Fixed } {
         let s = zlo.testing.state()
         assert zlo.scenes.computers.set(mut s, "settings-there")
         assert title(s, SINGLE) == SINGLE
-        let pages = { s: zlo.State, q: str => [h.entry.page for g in listed(s, q) for h in g.1] }
         assert !pages(s, "").contains(.Appearance) && pages(s, "").contains(.Providers) && pages(s, "").contains(.Profiles)
         assert pages(s, "wallpaper").contains(.Appearance)
         // From a page that is the same everywhere, the press shows what it was for.

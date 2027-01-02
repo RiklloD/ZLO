@@ -169,7 +169,7 @@ pub fn suggested(all: [zlo.client.mission.NovaModelOption], most: u64) -> Vec<zl
 pub fn page(s: zlo.State, mut v: ui.View<zlo.Msg>, main: f32) {
     let l = s.l
     zlo.pages.page(mut v, "nova", main) { mut v =>
-        zlo.pages.header(mut v, l, "Nova", "", { mut v => })
+        zlo.pages.header(mut v, l, "Nova", "", { _ => })
         let away = zlo.computers.devices.nova_away(s)
         if s.providers.nova.now is .Some(_) { card(s, mut v, zlo.providers.view.inside(zlo.pages.column(main))) }
         else if !away.is_empty() { zlo.pages.empty(mut v, l, "$away isn't answering, and Nova runs there. Her model shows once it is back.") }

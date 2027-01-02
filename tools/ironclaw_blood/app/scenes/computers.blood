@@ -49,7 +49,7 @@ pub fn set(mut s: zlo.State, name: str) -> bool {
                 ]
             })
         }
-        "settings-there" => {
+        "settings-there" | "settings-there-light" => {
             let _ = zlo.scenes.providers.set(mut s, "providers")
             both(mut s)
             s.page = .Providers
@@ -58,6 +58,7 @@ pub fn set(mut s: zlo.State, name: str) -> bool {
             s.computers.focus.key = STUDIO.clone()
             s.computers.focus.label = "Studio"
             zlo.computers.focus.name_link(mut s)
+            if name == "settings-there-light" { s.prefs.scheme = "light"; s.l = s.look_now() }
         }
         "computers-sync" => synced(mut s, [])
         "computers-sync-restart" => synced(mut s, ["budget", "llm"])
