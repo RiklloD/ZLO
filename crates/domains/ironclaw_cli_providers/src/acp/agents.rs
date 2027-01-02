@@ -217,10 +217,7 @@ mod tests {
             (&rules["*"], &rules["task"]),
             (&json!("ask"), &json!("deny"))
         );
-        assert_eq!(
-            AGENTS[0].environment(&Reach::Folder)[0].1,
-            OPENCODE_ASKS
-        );
+        assert_eq!(AGENTS[0].environment(&Reach::Folder)[0].1, OPENCODE_ASKS);
     }
 
     #[test]

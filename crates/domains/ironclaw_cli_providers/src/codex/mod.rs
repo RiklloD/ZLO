@@ -1284,15 +1284,14 @@ impl Turn {
             return;
         }
         if plan::answer_question(
-                self.bridge.as_ref(),
-                client,
-                &self.thread_id,
-                &self.run_id,
-                &id,
-                method,
-                params,
-            )
-        {
+            self.bridge.as_ref(),
+            client,
+            &self.thread_id,
+            &self.run_id,
+            &id,
+            method,
+            params,
+        ) {
             return;
         }
         let approval = match method {
@@ -1704,20 +1703,12 @@ impl TurnRuntime for CodexRuntime {
             .await;
         // The preamble goes once per session (this process); the skills this
         // message asks for and the goal go with every turn that has them.
-        let closed = thread.host_tools_only().then(|| {
-            crate::closed_session(
-                listed.profile.as_ref(),
-                CODEX_ROUTE_NAME,
-            )
-        });
+        let closed = thread
+            .host_tools_only()
+            .then(|| crate::closed_session(listed.profile.as_ref(), CODEX_ROUTE_NAME));
         let session = match &closed {
-            Some(notes) => self
-                .primed
-                .first(&thread.thread_id)
-                .then(|| notes.clone()),
-            None => self
-                .primed
-                .take(&thread.thread_id, listed.profile.as_ref()),
+            Some(notes) => self.primed.first(&thread.thread_id).then(|| notes.clone()),
+            None => self.primed.take(&thread.thread_id, listed.profile.as_ref()),
         };
         let turn = crate::context_meter::Notes::default()
             .instructions(listed.requested)

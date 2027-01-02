@@ -68,7 +68,9 @@ pub(crate) async fn answer_permission(
     claim: CallClaim,
 ) -> (Value, Option<DenialFeedback>, Receipt) {
     if !scope.closed
-        && let (Some(bridge), Some(form)) = (&scope.bridge, interaction::acp_interaction_form(params)) {
+        && let (Some(bridge), Some(form)) =
+            (&scope.bridge, interaction::acp_interaction_form(params))
+    {
         // ACP's interaction reply carries no free text: a steer that
         // answered it sends its words as the steer (the receipt drops).
         let (outcome, receipt) = bridge

@@ -32,7 +32,9 @@ impl CliTaskRuntime {
 pub fn answers(id: &str) -> bool {
     let agent = id == "antigravity"
         || id == "muse"
-        || crate::acp::agents::AGENTS.iter().any(|agent| agent.id == id);
+        || crate::acp::agents::AGENTS
+            .iter()
+            .any(|agent| agent.id == id);
     CliTaskRuntime::from_runtime_id(id).is_some() || !agent
 }
 

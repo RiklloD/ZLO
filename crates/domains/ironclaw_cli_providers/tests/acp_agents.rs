@@ -478,7 +478,10 @@ async fn a_closed_opencode_has_only_zlos_server() {
         json!({"permission": {"*": "deny", format!("{server}_*"): "allow"}})
     );
     let prompt = rig.prompt(1);
-    assert!(prompt.contains(server) && !prompt.contains("t3_delegate"), "{prompt}");
+    assert!(
+        prompt.contains(server) && !prompt.contains("t3_delegate"),
+        "{prompt}"
+    );
     let live = rig.bridge.snapshot(&rig.thread.thread_id);
     assert!(live.is_none_or(|live| live.gates.is_empty()));
 }

@@ -247,12 +247,8 @@ impl Turn {
             agent = self.config.agent.id,
             "acp: starting over without the session"
         );
-        let again = Host::start(
-            &self.config,
-            &self.work_dir,
-            &self.reach,
-        )
-        .map_err(|error| failure::ended(error.to_string()))?;
+        let again = Host::start(&self.config, &self.work_dir, &self.reach)
+            .map_err(|error| failure::ended(error.to_string()))?;
         self.pgid.store(again.pgid, Ordering::SeqCst);
         std::mem::replace(host, again).close().await;
         if self.stopped() {

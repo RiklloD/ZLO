@@ -1090,8 +1090,14 @@ async fn a_closed_thread_runs_with_none_of_codexs_own_tools() {
     let fake = std::fs::read_to_string(dir.path().join("codex")).unwrap();
     let asks = r#"printf '{"jsonrpc":"2.0","id":901,"method":"item/fileChange/requestApproval","params":{"itemId":"x"}}\n'"#;
     let fake = fake
-        .replace(r#"{"config":{}}"#, r#"{"config":{"mcp_servers":{"mine":{}}}}"#)
-        .replace("      sleep 0.6\n", &format!("      {asks}\n      sleep 0.6\n"));
+        .replace(
+            r#"{"config":{}}"#,
+            r#"{"config":{"mcp_servers":{"mine":{}}}}"#,
+        )
+        .replace(
+            "      sleep 0.6\n",
+            &format!("      {asks}\n      sleep 0.6\n"),
+        );
     std::fs::write(dir.path().join("codex"), fake).unwrap();
     let ordinary = thread(&rt).await;
     let mut nova = thread(&rt).await;
