@@ -381,6 +381,39 @@ async fn an_answered_question_no_longer_waits_on_the_person() {
     assert_eq!(here.care(FLATS).await, Some(CareState::Looking));
 }
 
+/// What is left for the person to do outside waits until they read it; what
+/// she asks them waits for their answer, read or not.
+#[tokio::test]
+async fn what_is_left_to_do_waits_until_it_is_read() {
+    let here = house().await;
+    here.profile("lab", "Lab", |_| {}).await;
+    for (id, says, waits) in [
+        (FLATS, "Do: person\nSay: Upload the PDF to Canvas.", false),
+        (SLIDES, "Do: person\nSay: It costs 40 francs. Buy it?", true),
+    ] {
+        here.project(id, "lab", "The proposal").await;
+        here.writes(id, "Revise the proposal").await;
+        here.finished(id, "It is revised.").await;
+        // Read before she wrote: her word is still new.
+        let owner = ProfileOwner::from(&scope());
+        let before = now_ms() - 200_000;
+        let store = here.engine.store();
+        let (thread, visit) = (tid(id), InboxAction::Visit);
+        let read = store.inbox_mark(&owner, &thread, visit, None, before);
+        read.await.unwrap();
+        let (keeper, _model) = keeper(&here, &[says]);
+        keeper.pass().await;
+        let waiting = |map: MissionMap| map.attention.iter().any(|a| a.thread_id == id);
+        assert!(waiting(here.map().await));
+        here.mark(id, InboxAction::Visit).await;
+        assert_eq!(waiting(here.map().await), waits);
+        assert_eq!(here.care(id).await, Some(CareState::HandedBack));
+        if !waits {
+            assert_eq!(here.at(id).await.state, MapProjectState::CompleteRead);
+        }
+    }
+}
+
 /// What only the person can do comes to them, and so does a project no model
 /// answers for.
 #[tokio::test]

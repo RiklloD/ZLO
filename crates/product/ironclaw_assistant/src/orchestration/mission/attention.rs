@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet};
 use ironclaw_cli_providers::bridge::question_record;
 use ironclaw_host_api::agent_plan::{QuestionFieldKind, QuestionForm};
 use ironclaw_host_api::turn::{TurnActor, TurnRunId};
+use ironclaw_orchestrator::care::CareRecord;
 use ironclaw_orchestrator::engine::Engine;
 use ironclaw_orchestrator::inbox::{AwaitingKind, InboxRecord, InboxThread, classify};
 use ironclaw_orchestrator::mission_reads::{AwaitingRow, MissionTaskEdge};
@@ -94,6 +95,13 @@ const HANDED_BACK: &str = "care:";
 /// gate an agent waits at: whatever they write there answers it.
 pub(in crate::orchestration) fn is_handed_back(source_ref: &str) -> bool {
     source_ref.starts_with(HANDED_BACK)
+}
+
+/// Whether the person read what Nova gave back to them since she wrote it. What
+/// is to do is theirs from then on; what she asks waits for its answer.
+pub(super) fn was_taken_note_of(care: &CareRecord, visited_at: Option<Millis>) -> bool {
+    let asks = care.note.as_ref().is_some_and(|note| note.contains('?'));
+    !asks && visited_at.is_some_and(|at| at > care.updated_at)
 }
 
 /// A project Nova looked after and gave back, with what is to do. It is

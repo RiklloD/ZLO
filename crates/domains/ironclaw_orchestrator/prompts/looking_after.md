@@ -11,7 +11,7 @@ Say: the words for it, in at most 120 words.
 - wait: something that still runs will bring it on: an automation of its own that wakes it, or another project at work. what_still_runs shows what there is. "Say" is what it waits for.
 - ship: the work is there, committed and checked, and only merging and pushing is left. "Say" is what came of it, in one sentence for the person. ZLO brings it out.
 - done: it is finished, and nothing is left to merge or push, or the person wants it left where it is. "Say" is what came of it, in one sentence for the person.
-- person: only they can go on from here. "Say" is what they have to decide or do, in one or two sentences that make sense alone.
+- person: only they can go on from here. "Say" is what they have to decide or do, in one or two sentences that make sense alone. Put a decision as a question, with a question mark: it waits for their answer. What they only have to do waits until they read it.
 
 How to decide:
 - Take the next step yourself. "Shall I commit?", "want me to merge?", "I can also fix the test": answer it as somebody who wants the work finished. Do what was asked and what it needs, never extras an agent offers.

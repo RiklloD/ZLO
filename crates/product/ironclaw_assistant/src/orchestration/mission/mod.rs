@@ -436,7 +436,9 @@ pub(in crate::orchestration) async fn mission_map(
         let Some(note) = care.note.as_ref().filter(|_| {
             care.state == CareState::HandedBack
                 && attention.iter().all(|a| a.root_thread_id != *root)
-                && records.get(root).is_none_or(|r| r.settled_at.is_none())
+                && records.get(root).is_none_or(|r| {
+                    r.settled_at.is_none() && !attention::was_taken_note_of(care, r.visited_at)
+                })
                 && !moved.contains_key(root)
         }) else {
             continue;

@@ -203,6 +203,16 @@ pub fn Store.mark_read(mut st: Store, project_id: str, now_ms: i64) -> Option<zl
     .Some(zlo.client.mission.MissionMarkReadRequest { thread_id: st.map.profiles[at.profile].projects[at.project].lead_thread_id.clone() })
 }
 
+/// Begins the reference of Nova's own word that only the person can go on.
+priv const HANDED_BACK: str = "care:"
+
+/// The person read Nova's word in `thread`, a project she gave back. Its engine says whether it
+/// still waits: what she asked does, until it is answered.
+pub fn Store.read_word(st: Store, thread: str) -> Option<zlo.client.mission.MissionMarkReadRequest> {
+    if !st.map.attention.any({ a => a.thread_id == thread && a.source_ref.starts_with(HANDED_BACK) }) { return .None }
+    .Some(zlo.client.mission.MissionMarkReadRequest { thread_id: thread.clone() })
+}
+
 /// Pins a project to the map (or lets it go), and says which.
 pub fn Store.toggle_keep(mut st: Store, project_id: str) -> Option<bool> {
     st.touched()

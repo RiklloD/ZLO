@@ -722,3 +722,21 @@ test "a linked reply keeps the bytes and its destination through a retry" {
         assert zlo.mission.driving.last(s) is .Upload { id: again, .. } && again == id
     }
 }
+
+test "what nova gave back is read when its sheet is left and not while it stands" {
+    provide { std.sys.Random.Fixed } {
+        let item = zlo.scenes.data.day().attention[0].clone()
+        item.source_ref = "care:zlo-start:7"
+        item.thread_id = "zlo-start"
+        item.root_thread_id = "zlo-start"
+        let s = zlo.mission.driving.garden(zlo.mission.driving.waiting([item]))
+        zlo.mission.open_project(mut s, "zlo-start")
+        assert zlo.mission.sheet.thread(s) == .Some("zlo-start")
+        s.mission.live.sent.clear()
+        zlo.mission.driving.pass(mut s, 5_000)
+        zlo.mission.sheet.beheld(mut s)
+        assert !s.mission.live.sent.any({ r => r is .MarkRead(_) })
+        assert zlo.mission.sheet.close(mut s)
+        assert s.mission.live.sent.any({ r => r is .MarkRead(m) && m.thread_id == "zlo-start" })
+    }
+}

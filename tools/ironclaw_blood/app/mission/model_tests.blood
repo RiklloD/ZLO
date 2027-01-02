@@ -141,3 +141,11 @@ test "a frame that stands for several hints lands each of them" {
     later.from = .Some(9)
     assert st.apply_hint(later)
 }
+
+test "only what nova gave back is read as its sheet closes" {
+    let st = holding(zlo.client.mission.MissionMap { revision: 1, attention: [gate("a1", "p1", .None)] })
+    assert st.read_word("mob-push") is .None
+    st.map.attention[0].source_ref = "care:mob-push:7"
+    assert st.read_word("mob-push") is .Some(r) && r.thread_id == "mob-push"
+    assert st.read_word("p1") is .None
+}
