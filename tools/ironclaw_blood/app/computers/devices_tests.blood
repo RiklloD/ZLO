@@ -163,7 +163,7 @@ test "words for Nova wait while her computer is away, and one press brings her h
         assert zlo.computers.devices.nova_away(s) == "Studio"
         zlo.mission.talk.say(mut s, zlo.compose.inline.words("What is open?"))
         assert zlo.mission.held.all(s).len() == 1 && zlo.mission.held.all(s)[0].computer == STUDIO && zlo.mission.held.all(s)[0].thread == "nova-studio"
-        for r in s.mission.live.sent { assert !(r is .NovaMessage(_)) }
+        for r in s.mission.live.sent { assert !(r is .NovaMessage { .. }) }
         assert zlo.mission.talk.passages(s, "where")[0].text == "Nova runs on Studio, which isn't answering. What you write goes to her once it is back."
         // It is back: they go out, to her.
         zlo.mission.live.stand_in(mut s, STUDIO, "Studio", false, map_of(STUDIO, .Some(false), nova_on(STUDIO, 1), .Some("nova-studio")))
@@ -175,7 +175,7 @@ test "words for Nova wait while her computer is away, and one press brings her h
         assert zlo.mission.held.all(off).len() == 1
         zlo.mission.talk.on(mut off, .Run { id: HERE.clone() })
         // What waited for her goes with her, and not to the computer she left.
-        assert zlo.mission.held.all(off).is_empty() && zlo.mission.driving.last(off) is .NovaMessage(said) && said.text == "What waits?"
+        assert zlo.mission.held.all(off).is_empty() && zlo.mission.driving.last(off) is .NovaMessage { said, .. } && said.text == "What waits?"
         let r = zlo.computers.devices.roles(off)
         assert r.coo == .Some(HERE.clone()) && r.term == 2 && zlo.computers.devices.nova_away(off) == "" && zlo.mission.talk.thread(off) == "nova-laptop"
         // She cannot be moved to a computer that does not answer.
@@ -194,7 +194,7 @@ test "moved from another computer, she still gets what waits for her here" {
         zlo.mission.live.stand_in(mut s, STUDIO, "Studio", false, map_of(STUDIO, .Some(false), nova_on(STUDIO, 1), .Some("nova-studio")))
         assert zlo.mission.held.all(s).is_empty()
         for r in s.mission.live.sent { assert !(r is .Message { .. }) }
-        assert s.mission.live.sent.any({ r => r is .NovaMessage(said) && said.text == "What waits?" })
+        assert s.mission.live.sent.any({ r => r is .NovaMessage { said, .. } && said.text == "What waits?" })
     }
 }
 

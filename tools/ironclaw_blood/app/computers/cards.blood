@@ -396,22 +396,29 @@ pub fn bare_hit() -> ui.Style { ui.Style { bg: .Some(ui.Color.clear()), hover_bg
 
 /// Where Nova runs, and which computer is the person's own to work from.
 pub fn roles_rows(s: zlo.State, mut v: ui.View<zlo.Msg>) {
-    let d = s.computers.devices
-    // With her computer gone only one is left, and that is when she has to be moved.
-    if zlo.computers.devices.candidates(s).len() < 2 && zlo.computers.devices.nova_away(s).is_empty() { return }
+    if zlo.computers.devices.candidates(s).len() < 2 { return }
     let r = zlo.computers.devices.roles(s)
-    let nova = if r.coo is .Some(id) { zlo.computers.devices.name_of(s, id) } else { "Each computer has its own" }
     let shell = if r.shell is .Some(id) { zlo.computers.devices.name_of(s, id) } else { "None" }
     zlo.pages.rows(mut v, s.l, "roles") { mut v =>
-        zlo.pages.setting(mut v, s.l, "Nova runs on", nova_words(s)) { mut v =>
-            zlo.pages.select(mut v, s, "select-nova-computer", "Nova runs on", nova, .Computers(.NovaRunsOn), 200.0)
-        }
         zlo.pages.setting(mut v, s.l, "You work from", "It is spared: new work goes to the others, unless you pick it, only it has the profile, or they are all full.") { mut v =>
             zlo.pages.select(mut v, s, "select-shell-computer", "You work from", shell, .Computers(.WorksFrom), 200.0)
         }
     }
-    if !d.error.is_empty() { zlo.pages.error(mut v, s.l, d.error) }
+    if !s.computers.devices.error.is_empty() { zlo.pages.error(mut v, s.l, s.computers.devices.error) }
     zlo.kit.gap_h(mut v, "roles-gap", 8.0)
+}
+
+/// Which computer Nova runs on, for her own page.
+pub fn nova_row(s: zlo.State, mut v: ui.View<zlo.Msg>) {
+    // With her computer gone only one is left, and that is when she has to be moved.
+    if zlo.computers.devices.candidates(s).len() < 2 && zlo.computers.devices.nova_away(s).is_empty() { return }
+    let now = if zlo.computers.devices.roles(s).coo is .Some(id) { zlo.computers.devices.name_of(s, id) } else { "Each computer has its own" }
+    zlo.pages.rows(mut v, s.l, "where") { mut v =>
+        zlo.pages.setting(mut v, s.l, "Nova runs on", nova_words(s)) { mut v =>
+            zlo.pages.select(mut v, s, "select-nova-computer", "Nova runs on", now, .Computers(.NovaRunsOn), 200.0)
+        }
+    }
+    if !s.computers.devices.error.is_empty() { zlo.pages.error(mut v, s.l, s.computers.devices.error) }
 }
 
 /// What the row says of Nova's computer.

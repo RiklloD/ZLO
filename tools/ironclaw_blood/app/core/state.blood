@@ -6,7 +6,7 @@ namespace zlo
 @derive(Copy, Eq, Hash, Show)
 pub enum Page {
     Mission, Games, Notifications, Automations, Files, Projects, Profiles, Extensions, Skills, Settings, Threads,
-    Appearance, Permissions, Traces, Voice, Providers, Operator, Usage, Memory, Keys, Hooks, Computers,
+    Appearance, Permissions, Traces, Voice, Providers, Operator, Usage, Memory, Keys, Hooks, Computers, Nova,
 }
 
 pub fn Page.is_settings(p: Page) -> bool { !(p is .Mission | .Games) }

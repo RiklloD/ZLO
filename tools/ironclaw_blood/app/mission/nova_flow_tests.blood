@@ -40,7 +40,7 @@ fn read(s: zlo.State) -> Vec<str> {
 fn write(mut s: zlo.State, words: str) { s.mission.bar.input.set(words) }
 fn say(mut s: zlo.State, words: str) { zlo.mission.bar.focus(mut s, ""); write(mut s, words); zlo.mission.bar.submit(mut s) }
 /// The words last handed over to Nova.
-fn to_nova(s: zlo.State) -> str { if zlo.mission.driving.last(s) is .NovaMessage(said) { said.text.clone() } else { "" } }
+fn to_nova(s: zlo.State) -> str { if zlo.mission.driving.last(s) is .NovaMessage { said, .. } { said.text.clone() } else { "" } }
 fn sent(s: zlo.State) -> u64 { s.mission.live.sent.len() }
 fn answered(s: zlo.State) -> u64 {
     let n: u64 = 0
@@ -856,14 +856,14 @@ test "a picture pasted on the line goes to nova with the words round it" {
         assert s.mission.bar.input.text == "Look at Pasted image.png " && s.mission.bar.input.pills.len() == 1
         zlo.mission.bar.on(mut s, .Say(.Edit(.Insert { text: "please" })))
         zlo.mission.bar.submit(mut s)
-        let .NovaMessage(said) = zlo.mission.driving.last(s) else { assert false; return }
+        let .NovaMessage { said, .. } = zlo.mission.driving.last(s) else { assert false; return }
         let out = zlo.compose.inline.outgoing(said)
         assert out.text == "Look at {{attachment:0}} please" && out.files.len() == 1 && out.files[0].filename == "Pasted image.png"
         assert s.mission.bar.input.text.is_empty() && s.mission.bar.files.is_empty()
         // It did not get there: it waits whole, and goes again whole.
         zlo.mission.talk.unsaid(mut s, said, "No.")
         zlo.mission.talk.on(mut s, .Again { retry: .Send })
-        assert zlo.mission.driving.last(s) is .NovaMessage(again) && zlo.compose.inline.outgoing(again).files.len() == 1
+        assert zlo.mission.driving.last(s) is .NovaMessage { said: again, .. } && zlo.compose.inline.outgoing(again).files.len() == 1
     }
 }
 

@@ -445,6 +445,44 @@ async fn an_agent_without_mcp_servers_runs_without_the_tools() {
     assert!(prompt.ends_with("/etc/hosts is wrong"), "{prompt}");
 }
 
+/// Nova's thread on OpenCode: only ZLO's server is let through, a request
+/// for anything else is refused unasked, and she reads none of the rules
+/// for tools she does not have.
+#[tokio::test]
+async fn a_closed_opencode_has_only_zlos_server() {
+    let hooks = r#"printf '%s\n' "$OPENCODE_CONFIG_CONTENT" > "$DIR/config""#;
+    let hooks = hooks.replace("$DIR", "__DIR__");
+    let mut rig = Rig::new(agent("opencode-cli"), "").await;
+    let binary = rig.dir.path().join("agent");
+    let body = std::fs::read_to_string(&binary).unwrap();
+    let hooks = hooks.replace("__DIR__", &rig.dir.path().display().to_string());
+    std::fs::write(&binary, body.replacen('\n', &format!("\n{hooks}\n"), 1)).unwrap();
+    rig.thread.profile_id = Some(
+        ironclaw_orchestrator::model::ProfileId::new(
+            ironclaw_product_contracts::profiles::NOVA_PROFILE_ID,
+        )
+        .unwrap(),
+    );
+    assert!(rig.rt.runs_host_tools_only());
+    rig.play(
+        &[pending_shell(), ask_about_c1(), say("m1", "Hello")],
+        json!({"stopReason": "end_turn"}),
+    );
+    let outcome = rig.turn(1, "what waits?").await;
+    assert_eq!(outcome.status, TurnEndStatus::Completed, "{outcome:?}");
+    let server = rig.sent("session/new")[0]["params"]["mcpServers"][0]["name"].clone();
+    let server = server.as_str().unwrap();
+    let config = std::fs::read_to_string(rig.dir.path().join("config")).unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&config).unwrap(),
+        json!({"permission": {"*": "deny", format!("{server}_*"): "allow"}})
+    );
+    let prompt = rig.prompt(1);
+    assert!(prompt.contains(server) && !prompt.contains("t3_delegate"), "{prompt}");
+    let live = rig.bridge.snapshot(&rig.thread.thread_id);
+    assert!(live.is_none_or(|live| live.gates.is_empty()));
+}
+
 /// Cursor opens no session before its stored sign-in is picked up.
 #[tokio::test]
 async fn a_stored_sign_in_is_picked_up_once() {

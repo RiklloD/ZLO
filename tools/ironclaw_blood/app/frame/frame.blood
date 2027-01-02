@@ -95,6 +95,8 @@ pub enum Msg {
     Search { text: str }
     /// A page of the settings bar, at the setting it was found by.
     Found { page: zlo.Page, setting: Option<str> }
+    /// The settings of one computer: this one.
+    Turn { key: str }
     /// Escape on a settings page: the search clears first, then the settings close.
     Escape
     /// The window came to the front, or went to the back.
@@ -157,6 +159,7 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
         .Step { down } => zlo.nav.step(mut s, down)
         .Search { text } => s.frame.search = text
         .Found { page, setting } => zlo.nav.open(mut s, page, setting)
+        .Turn { key } => zlo.nav.turn(mut s, key)
         // A field that has the keyboard is left first, but for the search, which is cleared; the next one closes the
         // settings.
         .Escape => if !s.frame.search.is_empty() { s.frame.search = "" } else if s.frame.typing { s.frame.typing = false; s.focus = .Some(ui.Id.none()) } else if !zlo.profiles.stay(mut s) { show(mut s, .Mission) }

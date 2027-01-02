@@ -26,6 +26,7 @@ use std::sync::{Arc, Mutex as StdMutex, PoisonError, Weak};
 use std::time::Duration;
 
 use ironclaw_cli_providers::bridge::question_record;
+use ironclaw_cli_providers::task_completion::answers;
 use ironclaw_host_api::agent_plan::{QuestionFieldKind, QuestionForm};
 use ironclaw_host_api::ids::ThreadId;
 use ironclaw_orchestrator::care::{
@@ -1145,13 +1146,19 @@ async fn ask(call: &Call<'_>, prompt: String) -> Option<Verdict> {
     None
 }
 
-/// The model Nova speaks with, else the one ZLO runs on.
+/// The model Nova speaks with, or the first other one she could, when hers
+/// takes no single questions (`task_completion::answers`); else the one ZLO
+/// runs on.
 async fn her_model(call: &Call<'_>) -> TaskRoute {
     let hers = call.engine.novas_judgement(&call.scope).await;
     let hers = hers.unwrap_or_else(|error| {
         tracing::debug!(%error, "what Nova runs on not read");
         None // silent-ok: ZLO's own model decides then
     });
+    let hers = match hers {
+        Some(hers) if !answers(&hers.provider) => stands_in(call).await,
+        hers => hers,
+    };
     match hers {
         Some(NovaModelChoice {
             provider,
@@ -1164,6 +1171,18 @@ async fn her_model(call: &Call<'_>) -> TaskRoute {
         }),
         _ => TaskRoute::Active,
     }
+}
+
+async fn stands_in(call: &Call<'_>) -> Option<NovaModelChoice> {
+    let view = call.engine.nova_model_view(&call.scope).await;
+    let view = view
+        .inspect_err(|error| tracing::debug!(%error, "what Nova can run on not read"))
+        .ok()?; // silent-ok: ZLO's own model decides then
+    let other = view.options.into_iter().find(|o| answers(&o.provider))?;
+    Some(NovaModelChoice {
+        model: other.models.first().cloned(),
+        provider: other.provider,
+    })
 }
 
 /// A turn ended somewhere: look whether it is one of hers.

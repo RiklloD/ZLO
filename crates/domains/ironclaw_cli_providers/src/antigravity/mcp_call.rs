@@ -40,10 +40,43 @@ pub(super) fn by_name(call: &Value, server: &str) -> Option<Value> {
     Some(call)
 }
 
+/// Whether `update` starts a call that an agent with only the tools of
+/// `server` cannot make: then it is not that agent.
+pub(super) fn strays(update: &Value, server: Option<&str>) -> bool {
+    if update["sessionUpdate"] != "tool_call" {
+        return false;
+    }
+    if let Some(called) = update["rawInput"]["ServerName"].as_str() {
+        return server != Some(called);
+    }
+    // What agy gives every agent: its MCP plumbing and its own task list.
+    !matches!(
+        update["name"].as_str(),
+        Some("call_mcp_tool" | "list_resources" | "read_resource" | "manage_task")
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::antigravity::live::proxied_mcp;
+
+    #[test]
+    fn a_closed_agent_calls_our_server_and_nothing_else() {
+        let call = |name: &str, input: Value| json!({"sessionUpdate": "tool_call", "name": name, "title": name, "rawInput": input});
+        let ours = json!({"ServerName": "zlo_1", "ToolName": "look"});
+        let other = json!({"ServerName": "mine", "ToolName": "look"});
+        for (update, stray) in [
+            (call("call_mcp_tool", ours), false),
+            (call("call_mcp_tool", other), true),
+            (call("manage_task", json!({})), false),
+            (call("read_file", json!({"path": "/etc/hosts"})), true),
+            (json!({"sessionUpdate": "tool_call", "title": "ls"}), true),
+            (json!({"sessionUpdate": "agent_message_chunk"}), false),
+        ] {
+            assert_eq!(strays(&update, Some("zlo_1")), stray, "{update}");
+        }
+    }
 
     #[test]
     fn only_a_call_agy_titled_after_our_server_is_ours() {

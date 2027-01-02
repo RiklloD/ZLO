@@ -1,10 +1,10 @@
 /// The settings pages: their groups, what can be found on each, and the bar that lists them
 /// with a search over every single setting ("worktree" finds Threads, "wallpaper" Appearance).
 ///
-/// The groups answer one question each. App: this window on this computer. Agent: who answers,
-/// on which model, how threads run, what it remembers. Capabilities: what the agent can use.
-/// Security: what it may do without asking, and the keys it holds. Work: what it works on.
-/// System: where ZLO runs and how it is doing.
+/// Two sections, by whom a change is for. All computers: what ZLO keeps the same on every linked computer
+/// (`zlo.computers.syncing`) or shows of all of them at once. One computer: what belongs to one, its sign-ins, its
+/// plugins, its engine; the computers stand over these pages, and a press on one turns all of them to it. The window's
+/// own pages (`zlo.target.of_the_app`) are only there for the computer the app runs on.
 ///
 /// When a setting moves or a page gains one, its `finds` here changes with it.
 namespace zlo.nav
@@ -19,61 +19,64 @@ pub struct Entry {
 
 pub struct Group { pub name: str, pub pages: Vec<Entry> }
 
+/// The two sections, as the bar names them where ZLO is on several computers (`title`).
+pub const SHARED: str = "All computers"
+pub const SINGLE: str = "One computer"
+
 pub fn groups() -> Vec<Group> {
     [
-        Group { name: "App", pages: [
-            Entry { page: .Settings, icon: zlo.kit.glyphs.SETTINGS.clone(), label: "General"
-                finds: ["Open at login", "Sign in automatically", "Check for updates", "Update all machines", "SnapShots", "Include app text", "SnapShot shortcut", "Screen Recording"] },
-            Entry { page: .Appearance, icon: zlo.kit.glyphs.PALETTE.clone(), label: "Appearance"
-                finds: ["Color scheme", "Dark mode", "Tone", "Warm light", "Light theme", "Dark theme", "Accent color", "Wallpaper", "Wallpaper effect", "Show wallpaper on", "Wallpaper opacity", "Wallpaper size", "Next picture", "Paper texture", "Translucent window", "Frosted menus", "Reduce motion", "Interface size", "Font size", "Conversation width", "Status bar"] },
-            Entry { page: .Voice, icon: zlo.kit.glyphs.MIC.clone(), label: "Voice"
-                finds: ["Dictation", "Microphone", "Speech recognition", "Dictation key", "Send on release", zlo.client.os_words.mac_or("On this Mac only", "On this computer only"), "Read replies aloud", "Spoken replies", "Reading pace", "Talk mode", "Pause before sending", "Wake word", "Hey ZLO", "Wake phrase"] },
-            Entry { page: .Notifications, icon: zlo.kit.glyphs.BELL.clone(), label: "Notifications"
-                finds: ["Notification inbox", "Approvals waiting", "Failed runs", "Delivery channels"] },
-        ] },
-        Group { name: "Agent", pages: [
-            Entry { page: .Providers, icon: zlo.kit.glyphs.BOT.clone(), label: "Providers"
-                finds: ["Add a provider", "Models in the picker", "Hide a model", "API key", "ChatGPT sign-in", "Local models", "CLI agents", "Claude Code", "Codex", "Antigravity", "Background tasks", "Thread title model"] },
+        Group { name: SHARED, pages: [
+            Entry { page: .Nova, icon: zlo.kit.glyphs.ORBIT.clone(), label: "Nova"
+                finds: ["Nova's model", "Nova runs on", "Assistant model"] },
+            Entry { page: .Computers, icon: zlo.kit.glyphs.MONITOR.clone(), label: "Computers"
+                finds: [zlo.client.os_words.mac_or("This Mac", "This computer"), zlo.client.os_words.mac_or("Run ZLO on this Mac", "Run ZLO on this computer"), zlo.client.os_words.mac_or("Let my other devices use this Mac", "Let my other devices use this computer"), "Add a computer", "Tailscale", "You work from", "Sync settings", "Pair a device", "Linked environments", "Paired devices"] },
             Entry { page: .Profiles, icon: zlo.kit.glyphs.USER.clone(), label: "Profiles"
                 finds: ["New profile", "SOUL.md", "Copy SOUL.md from another profile", "Display name", "Profile section", "Default model", "Working folder", "Profile approvals", "Supermemory container", "Profile tools", "Profile skills", "Profile MCP servers", "Import from Hermes"] },
             Entry { page: .Threads, icon: zlo.kit.glyphs.MESSAGES_SQUARE.clone(), label: "Threads"
                 finds: ["Follow-ups", "Steer or queue", "Signal Matrix model picker", "Model picker", "Mission Control", "Settle read work after", "Park idle work after", "Worktrees", "New projects in their own worktree", "Clean up worktrees", "Compact idle Claude threads", "Import terminal sessions", "Keep imports up to date", "Import now", "Rescan for new terminal sessions", "Claude Code sessions", "Codex sessions"] },
             Entry { page: .Memory, icon: zlo.kit.glyphs.FILE_TEXT.clone(), label: "Memory"
                 finds: ["Local memory", "MEMORY.md", "USER.md", "Daily log", "Knowledge wiki", "Supermemory", "Search memory", "Forget a memory"] },
-        ] },
-        Group { name: "Capabilities", pages: [
             Entry { page: .Skills, icon: zlo.kit.glyphs.BOOK_OPEN.clone(), label: "Skills"
                 finds: ["Install a skill", "Skill catalog", "Auto-activation", "Edit a skill"] },
-            Entry { page: .Extensions, icon: zlo.kit.glyphs.PUZZLE.clone(), label: "Plugins"
-                finds: ["Install a plugin", "Plugin catalog", "MCP servers", "Custom MCP server", "Channels", "Slack", "Telegram", "Computer Use"] },
-            Entry { page: .Hooks, icon: zlo.kit.glyphs.REPLACE.clone(), label: "Hooks"
-                finds: ["Memory curation", "PR guard", "Audit log"] },
-        ] },
-        Group { name: "Security", pages: [
             Entry { page: .Permissions, icon: zlo.kit.glyphs.CIRCLE_CHECK.clone(), label: "Permissions"
                 finds: ["Approve tools automatically", "Auto-approve", "Tool permissions", "Per tool", zlo.client.os_words.mac_or("Folders on this Mac", "Folders on this computer"), "Folder access", "Add a folder", "Allow all my files", "Full Disk Access"] },
+            Entry { page: .Notifications, icon: zlo.kit.glyphs.BELL.clone(), label: "Notifications"
+                finds: ["Notification inbox", "Approvals waiting", "Failed runs", "Delivery channels"] },
+            Entry { page: .Usage, icon: zlo.kit.glyphs.CHART_PIE.clone(), label: "Usage"
+                finds: ["Limits", "Cost", "Tokens", "Compactions", "Rate limits"] },
+        ] },
+        Group { name: SINGLE, pages: [
+            Entry { page: .Settings, icon: zlo.kit.glyphs.SETTINGS.clone(), label: "General"
+                finds: ["Open at login", "Sign in automatically", "Check for updates", "Update all machines", "SnapShots", "Include app text", "SnapShot shortcut", "Screen Recording"] },
+            Entry { page: .Appearance, icon: zlo.kit.glyphs.PALETTE.clone(), label: "Appearance"
+                finds: ["Color scheme", "Dark mode", "Tone", "Warm light", "Light theme", "Dark theme", "Accent color", "Wallpaper", "Wallpaper effect", "Show wallpaper on", "Wallpaper opacity", "Wallpaper size", "Next picture", "Paper texture", "Translucent window", "Frosted menus", "Reduce motion", "Interface size", "Font size", "Conversation width", "Status bar"] },
+            Entry { page: .Voice, icon: zlo.kit.glyphs.MIC.clone(), label: "Voice"
+                finds: ["Dictation", "Microphone", "Speech recognition", "Dictation key", "Send on release", zlo.client.os_words.mac_or("On this Mac only", "On this computer only"), "Read replies aloud", "Spoken replies", "Reading pace", "Talk mode", "Pause before sending", "Wake word", "Hey ZLO", "Wake phrase"] },
+            Entry { page: .Providers, icon: zlo.kit.glyphs.BOT.clone(), label: "Providers"
+                finds: ["Add a provider", "Models in the picker", "Hide a model", "API key", "ChatGPT sign-in", "Local models", "CLI agents", "Claude Code", "Codex", "Antigravity", "Background tasks", "Thread title model"] },
+            Entry { page: .Extensions, icon: zlo.kit.glyphs.PUZZLE.clone(), label: "Plugins"
+                finds: ["Install a plugin", "Plugin catalog", "MCP servers", "Custom MCP server", "Channels", "Slack", "Telegram", "Computer Use"] },
             Entry { page: .Keys, icon: zlo.kit.glyphs.KEY_ROUND.clone(), label: "Keys"
                 finds: ["Supermemory key", "Plugin tokens", "Provider keys", "Secrets"] },
-        ] },
-        Group { name: "Work", pages: [
+            Entry { page: .Hooks, icon: zlo.kit.glyphs.REPLACE.clone(), label: "Hooks"
+                finds: ["Memory curation", "PR guard", "Audit log"] },
             Entry { page: .Automations, icon: zlo.kit.glyphs.CALENDAR.clone(), label: "Automations"
                 finds: ["New schedule", "Routines", "Webhook", "Cron", "Run now"] },
             Entry { page: .Projects, icon: zlo.kit.glyphs.LAYOUT_DASHBOARD.clone(), label: "Projects"
                 finds: [] },
             Entry { page: .Files, icon: zlo.kit.glyphs.FOLDER.clone(), label: "Files"
                 finds: ["Workspace files", "Memory files", "Skill files"] },
-        ] },
-        Group { name: "System", pages: [
-            Entry { page: .Computers, icon: zlo.kit.glyphs.MONITOR.clone(), label: "Computers"
-                finds: [zlo.client.os_words.mac_or("This Mac", "This computer"), zlo.client.os_words.mac_or("Run ZLO on this Mac", "Run ZLO on this computer"), zlo.client.os_words.mac_or("Let my other devices use this Mac", "Let my other devices use this computer"), "Add a computer", "Tailscale", "Default computer", "Pair a device", "Linked environments", "Paired devices"] },
-            Entry { page: .Usage, icon: zlo.kit.glyphs.CHART_PIE.clone(), label: "Usage"
-                finds: ["Limits", "Cost", "Tokens", "Compactions", "Rate limits"] },
             Entry { page: .Traces, icon: zlo.kit.glyphs.NETWORK.clone(), label: "Trace Commons"
                 finds: ["Contributions", "Credits", "Traces"] },
             Entry { page: .Operator, icon: zlo.kit.glyphs.SQUARE_TERMINAL.clone(), label: "Operator"
                 finds: ["Backend status", "Diagnostics", "Setup", "Config", "Logs", "Run inspector", "Extension credentials"] },
         ] },
     ]
+}
+
+/// What the bar writes over a section. With one computer there is none to tell apart.
+fn title(s: zlo.State, name: str) -> str {
+    if name == SINGLE && zlo.target.targets(s).len() < 2 { zlo.client.os_words.mac_or("This Mac", "This computer") } else { name.clone() }
 }
 
 /// Settings on pages every computer has, that only macOS has a row for.
@@ -176,8 +179,35 @@ fn heading_of(setting: str) -> str {
 
 /// Opens a page the search found, at the setting it was found by.
 pub fn open(mut s: zlo.State, page: zlo.Page, setting: Option<str>) {
+    // The window's own settings are this computer's: the visit to another one is over.
+    if zlo.target.of_the_app(page) { zlo.computers.devices.homeward(mut s) }
     zlo.frame.show(mut s, page)
     s.frame.seek = if setting is .Some(name) { .Some(zlo.frame.Seek { name: heading_of(name), until_ns: s.now_ns + zlo.frame.SEEK_NS }) } else { .None }
+}
+
+/// What the bar lists. While another computer's settings are open, the window's own pages are left out; a search finds
+/// them all the same.
+fn listed(s: zlo.State, query: str) -> Vec<(str, Vec<Hit>)> {
+    let all = search(s, query)
+    if !query.is_empty() || !zlo.computers.focus.remote(s) { return all }
+    let out: Vec<(str, Vec<Hit>)> = []
+    for (name, hits) in all {
+        let kept: Vec<Hit> = [Hit { entry: h.entry.clone() } for h in hits if !zlo.target.of_the_app(h.entry.page)]
+        out.push((name.clone(), kept))
+    }
+    out
+}
+
+/// A press on a computer over the second section: its pages are about that one from now on.
+pub fn turn(mut s: zlo.State, key: str) {
+    let away = key != zlo.peers.THIS
+    // A page of the other section, or one that computer has none of, would show nothing of the press.
+    if !zlo.target.machine_scoped(s.page) && (away || !zlo.target.of_the_app(s.page)) {
+        zlo.frame.show(mut s, .Providers)
+        // A profile with unsaved changes asks first.
+        if s.page != .Providers { return }
+    }
+    zlo.computers.focus.go(mut s, key)
 }
 
 /// Where the list of pages is: docked, or in the bar that is out over the page.
@@ -190,7 +220,7 @@ pub fn list(s: zlo.State) -> ui.Id {
 /// Opens the page under (or over) the open one, as the bar lists them now; the keyboard goes along.
 pub fn step(mut s: zlo.State, down: bool) {
     let all: Vec<Entry> = []
-    for (_, hits) in search(s, s.frame.search.trim()) { for h in hits { all.push(h.entry.clone()) } }
+    for (_, hits) in listed(s, s.frame.search.trim()) { for h in hits { all.push(h.entry.clone()) } }
     let page = s.page
     let .Some(at) = all.find_index({ e => e.page == page }) else { return }
     if if down { at + 1 >= all.len() } else { at == 0 } { return }
@@ -202,7 +232,7 @@ pub fn step(mut s: zlo.State, down: bool) {
 pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>) {
     let p = s.l.p
     let query = s.frame.search.trim()
-    let found = search(s, query)
+    let found = listed(s, query)
     v.row("search", ui.Box { h: .Fixed { pt: 36.0 }, align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
         let first: Option<zlo.Msg> = if query.is_empty() || found.is_empty() { .None } else {
             let hit = found[0].1[0].clone()
@@ -215,12 +245,44 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>) {
             v.col("none", ui.Box { pad: ui.Insets.all(8.0) }) { mut v => zlo.kit.para(mut v, s.l, "t", "No setting matches \u{201c}$query\u{201d}.", s.l.sm().tint(p.muted)) }
         }
         for (name, hits) in found {
-            v.row("h-$name", ui.Box { h: .Fixed { pt: 28.0 }, align: .Center, pad: ui.Insets { left: 8.0 } }) { mut v => zlo.kit.line(mut v, s.l, "t", name, s.l.xs().medium()); v.describe(ui.HEADING, "") }
+            if name == SINGLE && query.is_empty() { zlo.kit.gap_h(mut v, "between", 12.0) }
+            v.row("h-$name", ui.Box { h: .Fixed { pt: 28.0 }, align: .Center, pad: ui.Insets { left: 8.0 } }) { mut v => zlo.kit.line(mut v, s.l, "t", title(s, name), s.l.xs().medium()); v.describe(ui.HEADING, "") }
+            if query.is_empty() { if name == SINGLE { computers(s, mut v) } else { apart(s, mut v) } }
             for hit in hits { page_row(s, mut v, hit) }
         }
     }
     v.row("foot", ui.Box { h: .Hug, pad: ui.Insets { left: 11.0, top: 9.0, bottom: 7.0 } }) { mut v =>
         zlo.pages.button(mut v, s.l, "back", zlo.pages.Press { label: "Back", icon: zlo.kit.glyphs.ARROW_LEFT.clone(), look: .Ghost, small: true, on: .Some(p.surface) }, .Frame(.Back))
+    }
+}
+
+/// The computers the second section can be about, the one it is about lit.
+priv fn computers(s: zlo.State, mut v: ui.View<zlo.Msg>) {
+    let p = s.l.p
+    let all = zlo.target.targets(s)
+    if all.len() < 2 { return }
+    let well = v.style(ui.Style { bg: .Some(p.wash(p.bg, 0.045, 0.045)), radius: 10.0, corners: .Squircle })
+    v.col("computers", ui.Box { style: well, w: .Fill, h: .Hug, gap: 2.0, pad: ui.Insets.all(3.0) }) { mut v =>
+        for t in all {
+            let ink = if t.used { p.text } else if t.ready { p.muted } else { p.faint }
+            let tip = if t.used { "These settings are ${t.label}'s" } else if t.ready { "Settings of ${t.label}" } else { "${t.label} isn't answering" }
+            zlo.kit.row(mut v, s.l, "on-${t.key}", zlo.kit.Row { label: t.label.clone(), active: t.used, h: 30.0, gap: 6.0, pad: 6.0, radius: 7.0, glides: "nav-computer", tip, disabled: !t.used && !t.ready }, .Frame(.Turn { key: t.key.clone() })) { mut v =>
+                zlo.kit.icon(mut v, "i", zlo.kit.glyphs.MONITOR, 14.0, if t.used { p.accent } else { ink })
+                zlo.kit.line_fill(mut v, s.l, "t", t.label, s.l.sm().sized(13.0).tint(ink).lit(p.text))
+                if !t.used && !t.ready { zlo.kit.line(mut v, s.l, "away", "Away", zlo.kit.Type { pt: 11.0, ink: p.faint, line: 16.0 }) }
+            }
+        }
+    }
+    zlo.kit.gap_h(mut v, "under-computers", 6.0)
+}
+
+/// Said under the first section while a computer does not take part in it: a change there does not reach that one.
+priv fn apart(s: zlo.State, mut v: ui.View<zlo.Msg>) {
+    let out = zlo.computers.syncing.apart(s)
+    if out.is_empty() { return }
+    let words = "${std.text.join(out, " and ")} ${if out.len() == 1 { "keeps its" } else { "keep their" }} own: sync is off or failed."
+    v.col("apart", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 8.0, right: 8.0, bottom: 6.0 } }) { mut v =>
+        zlo.kit.para(mut v, s.l, "t", words, zlo.kit.Type { pt: 11.0, ink: s.l.p.muted, line: 16.0 })
     }
 }
 

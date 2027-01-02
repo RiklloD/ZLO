@@ -108,6 +108,7 @@ pub(super) async fn run_compaction(
             model,
             policy: session_policy(bridged, false),
             mcp: None,
+            closed: false,
             start_over: false,
         };
         let opened = tokio::select! {

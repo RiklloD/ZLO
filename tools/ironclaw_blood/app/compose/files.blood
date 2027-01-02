@@ -59,6 +59,12 @@ priv fn session_limits(session: Option<zlo.client.wire.SessionInfo>) -> zlo.clie
 /// Whether the engine in use is on another computer, which cannot see this disk.
 fn backend(s: zlo.State, on: str = "") -> zlo.client.attachments.Backend { if on.is_empty() && zlo.compose.scope(s) == zlo.client.environments.THIS_MAC { .Local } else { .Remote } }
 
+/// What the engine of `thread` takes, when it is on another computer.
+fn away(s: zlo.State, thread: str) -> Option<zlo.client.attachments.AttachmentLimits> {
+    let on = zlo.chat.on_of(s, thread)
+    if backend(s, on) is .Remote { .Some(limits(s, on)) } else { .None }
+}
+
 // ── the thread's folder ──────────────────────────────────────────────────
 
 /// The folder `thread` works in on this computer: its own worktree, the one picked for it, its

@@ -6,7 +6,7 @@
 //! `session/request_permission`) before it changes something: that request
 //! is what becomes a ZLO approval. Pi, which never asks, does not.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
@@ -41,18 +41,43 @@ pub struct AcpAgent {
 }
 
 impl AcpAgent {
-    /// The variables it is started with. OpenCode asks before it reads
-    /// anything outside its folder: a thread's own attachments are let
-    /// through (`attached`), other threads' are not.
-    pub(crate) fn environment(&self, attached: Option<&Path>) -> Vec<(&'static str, String)> {
+    /// The variables it is started with, for what its session may reach.
+    pub(crate) fn environment(&self, reach: &Reach) -> Vec<(&'static str, String)> {
         self.env
             .iter()
-            .map(|(key, value)| match attached {
-                Some(dir) if *key == OPENCODE_CONFIG => (*key, with_attachments(value, dir)),
+            .map(|(key, value)| match reach {
+                Reach::Attached(dir) if *key == OPENCODE_CONFIG => {
+                    (*key, with_attachments(value, dir))
+                }
+                Reach::Only(server) if *key == OPENCODE_CONFIG => (*key, only_server(server)),
                 _ => (*key, value.to_string()),
             })
             .collect()
     }
+
+    /// Whether it can be started with no tool but ZLO's. The others have no
+    /// setting for it that was seen to hold.
+    pub(crate) fn closes(&self) -> bool {
+        self.env.iter().any(|(key, _)| *key == OPENCODE_CONFIG)
+    }
+}
+
+/// What a session may reach without asking.
+#[derive(Debug, Clone, Default)]
+pub(crate) enum Reach {
+    #[default]
+    Folder,
+    /// Also this folder, the thread's own attachments: OpenCode asks before
+    /// it reads anything else outside its folder, other threads' included.
+    Attached(PathBuf),
+    /// The tools of this MCP server (ZLO's) and nothing else at all: the
+    /// agent's own are not even offered to the model.
+    Only(String),
+}
+
+/// OpenCode names an MCP tool `<server>_<tool>`.
+fn only_server(server: &str) -> String {
+    json!({"permission": {"*": "deny", format!("{server}_*"): "allow"}}).to_string()
 }
 
 const OPENCODE_CONFIG: &str = "OPENCODE_CONFIG_CONTENT";
@@ -181,7 +206,7 @@ mod tests {
 
     #[test]
     fn opencode_reads_the_threads_attachments_and_asks_for_the_rest() {
-        let env = AGENTS[0].environment(Some(Path::new("/a/t1")));
+        let env = AGENTS[0].environment(&Reach::Attached("/a/t1".into()));
         let config: Value = serde_json::from_str(&env[0].1).unwrap();
         let rules = &config["permission"];
         assert_eq!(
@@ -192,6 +217,20 @@ mod tests {
             (&rules["*"], &rules["task"]),
             (&json!("ask"), &json!("deny"))
         );
-        assert_eq!(AGENTS[0].environment(None)[0].1, OPENCODE_ASKS);
+        assert_eq!(
+            AGENTS[0].environment(&Reach::Folder)[0].1,
+            OPENCODE_ASKS
+        );
+    }
+
+    #[test]
+    fn a_closed_opencode_has_zlos_server_and_nothing_of_its_own() {
+        let env = AGENTS[0].environment(&Reach::Only("ironclaw_ab12".into()));
+        assert_eq!(
+            env[0].1,
+            r#"{"permission":{"*":"deny","ironclaw_ab12_*":"allow"}}"#
+        );
+        let closing: Vec<&str> = AGENTS.iter().filter(|a| a.closes()).map(|a| a.id).collect();
+        assert_eq!(closing, ["opencode-cli"]);
     }
 }

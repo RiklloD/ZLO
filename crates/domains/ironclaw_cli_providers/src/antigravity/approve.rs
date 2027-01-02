@@ -35,6 +35,9 @@ pub(crate) struct PermissionScope {
     /// The name of the turn's own MCP server (ZLO's route), when the turn
     /// was given one.
     pub(crate) own_server: Option<String>,
+    /// The agent has only ZLO's own tools: a request for anything else is
+    /// refused without asking.
+    pub(crate) closed: bool,
 }
 
 impl PermissionScope {
@@ -64,7 +67,8 @@ pub(crate) async fn answer_permission(
     params: &Value,
     claim: CallClaim,
 ) -> (Value, Option<DenialFeedback>, Receipt) {
-    if let (Some(bridge), Some(form)) = (&scope.bridge, interaction::acp_interaction_form(params)) {
+    if !scope.closed
+        && let (Some(bridge), Some(form)) = (&scope.bridge, interaction::acp_interaction_form(params)) {
         // ACP's interaction reply carries no free text: a steer that
         // answered it sends its words as the steer (the receipt drops).
         let (outcome, receipt) = bridge
@@ -139,6 +143,11 @@ pub(crate) async fn permission_answer(
     } else {
         None
     };
+    let decided = decided.or_else(|| {
+        scope
+            .closed
+            .then_some(PermissionDecision::Deny { feedback: None })
+    });
     let (decision, receipt) = match decided {
         Some(decision) => (decision, Receipt::none()),
         None => {
@@ -239,6 +248,32 @@ mod tests {
             run: "r1".into(),
             runtime: "antigravity".into(),
             own_server: Some(OWN.into()),
+            closed: false,
+        }
+    }
+
+    /// Nova's thread: ZLO's own route answers, and nobody is asked about
+    /// anything else.
+    #[tokio::test]
+    async fn a_closed_thread_gets_zlos_route_and_nothing_else() {
+        let bridge = CliBridge::new(std::time::Duration::from_secs(5));
+        bridge.add_tool_provider(Arc::new(Tools));
+        let thread = ThreadId::new("t").unwrap();
+        let scope = PermissionScope {
+            closed: true,
+            ..scope(Some(&bridge), &thread)
+        };
+        let mut shell = mcp_call(OWN, "cu_read");
+        shell["toolCall"] = json!({"toolCallId": "c", "name": "run_command", "title": "ls"});
+        for (params, option) in [
+            (mcp_call(OWN, "cu_read"), "yes"),
+            (mcp_call(OWN, "cu_other"), "no"),
+            (mcp_call("ironclaw", "cu_read"), "no"),
+            (shell, "no"),
+        ] {
+            let claim = bridge.claim_call(&thread, "r1");
+            let (answer, ..) = answer_permission(&scope, &params, claim).await;
+            assert_eq!(answer["outcome"]["optionId"], option, "{params}");
         }
     }
 

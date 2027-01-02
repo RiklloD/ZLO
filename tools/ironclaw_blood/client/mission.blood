@@ -426,7 +426,7 @@ pub enum MissionPlace { Activity, Agents, Browser, Routines, Computers }
 @derive(std.Json, Copy, Eq, Show)
 pub enum SettingsPage {
     General, Appearance, Voice, Notifications, Providers, Profiles, Threads, Memory, Skills, Plugins, Hooks, Permissions,
-    Keys, Automations, Projects, Files, Computers, Usage, Traces, Operator
+    Keys, Automations, Projects, Files, Computers, Usage, Traces, Operator, Nova
 }
 
 @derive(std.Json, std.Eq)

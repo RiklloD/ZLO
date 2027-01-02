@@ -441,14 +441,14 @@ pub fn dismiss(mut s: zlo.State) {
     s.mission.bar.dismissed = true
 }
 
-/// Why the files in `said` cannot go where the line is addressed. It keeps them, and its words.
-fn cannot_take(s: zlo.State, to: Address, at: Option<zlo.mission.live.Place>, said: zlo.compose.inline.Held) -> Option<str> {
+/// Why files cannot go where the line is addressed. It keeps them, and its words.
+fn cannot_take(s: zlo.State, to: Address, at: Option<zlo.mission.live.Place>) -> Option<str> {
     match to {
         .Answer { .. } => .Some("This question takes a text answer.")
         .Task { .. } => .Some("Files for this work go in its own reply field.")
         .Profile { .. } => if at is .Some(p) && p.away { .Some("${p.label} is away, and files can't wait for it. Send this once it is back, or choose another computer.") } else { .None }
-        // Staged for another engine than the one in use now.
-        .Nova => if zlo.compose.files.backend(s) is .Remote && (try zlo.client.attachments.local_paths_for_remote(said.files)) is .Err(e) { .Some(e.message.clone()) } else { .None }
+        // She may be on another computer: what was added by its path is sent there with the message.
+        .Nova => .None
     }
 }
 
@@ -470,7 +470,7 @@ pub fn submit(mut s: zlo.State) {
     let at = place(s)
     let own_worktree: Option<bool> = if worktree(s).is_some() { s.mission.bar.own_worktree } else { .None }
     let said = held(s)
-    if !said.files.is_empty() && cannot_take(s, to, at, said) is .Some(why) { zlo.mission.notice(mut s, why); return }
+    if !said.files.is_empty() && cannot_take(s, to, at) is .Some(why) { zlo.mission.notice(mut s, why); return }
     if to is .Answer { source_ref } {
         zlo.mission.asking.written(mut s, source_ref, words)
         s.mission.queue.writing = .None

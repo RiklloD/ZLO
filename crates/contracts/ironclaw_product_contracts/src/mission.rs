@@ -652,10 +652,11 @@ pub enum SettingsPage {
     Usage,
     Traces,
     Operator,
+    Nova,
 }
 
 impl SettingsPage {
-    pub const NAMES: [&'static str; 20] = [
+    pub const NAMES: [&'static str; 21] = [
         "general",
         "appearance",
         "voice",
@@ -676,6 +677,7 @@ impl SettingsPage {
         "usage",
         "traces",
         "operator",
+        "nova",
     ];
 }
 

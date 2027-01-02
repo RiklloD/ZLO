@@ -239,7 +239,7 @@ pub fn heard(mut s: zlo.State) {
         s.computers.devices.tried = true
         let shell: Option<str> = if only(s, true) is .Some(c) { .Some(c.id) } else { .None }
         choose(mut s, .Some(coo.id), shell)
-        zlo.pop.tell(mut s, zlo.pop.Toast { text: "Nova runs on ${coo.label} now", detail: "One Nova for all your computers. Settings, Computers has the choice." })
+        zlo.pop.tell(mut s, zlo.pop.Toast { text: "Nova runs on ${coo.label} now", detail: "One Nova for all your computers. Settings, Nova has the choice." })
         return
     }
     spread(mut s)

@@ -95,6 +95,7 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::sync::{mpsc, watch};
 
 use crate::bridge::CliBridge;
+use crate::context_meter::Notes;
 use crate::interaction;
 use crate::journal;
 use crate::permissions;
@@ -388,6 +389,12 @@ impl AntigravityRuntime {
         // delivery) gets the browser stubs: a sign-in that needs a
         // browser fails the turn instead of opening one unattended.
         let mut command = launch::agent_command(&self.config, &work_dir);
+        let closed = thread.host_tools_only();
+        if closed {
+            launch::close(&mut command, &self.config)
+                .await
+                .map_err(|e| RuntimeError::Unavailable(format!("agent file: {}", e.kind())))?;
+        }
         if !matches!(origin, TurnOrigin::UserPrompt | TurnOrigin::QueueDrain) {
             let stubs = launch::browser_stubs(&self.config)
                 .await
@@ -459,6 +466,8 @@ impl AntigravityRuntime {
         );
         let turn = Turn {
             mcp,
+            closed,
+            strayed: AtomicBool::new(false),
             work_dir,
             delivery,
             config: Arc::clone(&self.config),
@@ -732,6 +741,10 @@ async fn settled_prompt(
 /// One turn's protocol work, owned by its task.
 struct Turn {
     config: Arc<AntigravityConfig>,
+    /// The agent has only ZLO's own tools.
+    closed: bool,
+    /// It called another all the same: the turn ends.
+    strayed: AtomicBool,
     key: String,
     model: Option<String>,
     effort: Option<String>,
@@ -906,6 +919,9 @@ impl Turn {
         // once per [`HOLD_SETTLE`]).
         let (mut wake_pending, mut next_wake_check) = (false, Instant::now());
         loop {
+            if self.strayed.load(Ordering::SeqCst) {
+                break;
+            }
             if prompt.is_some()
                 && self.permissions.load(Ordering::SeqCst) == 0
                 && quiet_since.elapsed() >= self.config.prompt_silence
@@ -1268,6 +1284,14 @@ impl Turn {
                 ..TurnOutcome::ended(TurnEndStatus::Interrupted, Some(error))
             };
         }
+        if self.strayed.load(Ordering::SeqCst) {
+            let error = "Antigravity could not be held to ZLO's own tools, so this was stopped. \
+                         Update agy, or choose another model.";
+            return (
+                TurnOutcome::ended(TurnEndStatus::Failed, Some(error.into())),
+                None,
+            );
+        }
         let stop = answer
             .as_ref()
             .ok()
@@ -1611,6 +1635,10 @@ impl Turn {
                     .as_ref()
                     .and_then(|mcp| mcp_call::by_name(update, mcp.name()));
                 let update = named.as_ref().unwrap_or(update);
+                if self.closed && mcp_call::strays(update, self.mcp.as_ref().map(McpToken::name)) {
+                    tracing::debug!(name = %update["name"], "antigravity: a closed agent has its own tools");
+                    self.strayed.store(true, Ordering::SeqCst);
+                }
                 if let Ok(mut reads) = self.skill_reads.lock() {
                     reads.push_acp(update);
                 }
@@ -1666,6 +1694,7 @@ impl Turn {
             run: self.run_id.clone(),
             runtime: self.config.runtime_id.clone(),
             own_server: self.mcp.as_ref().map(|m| m.name().to_string()),
+            closed: self.closed,
         };
         let steer = agent.steers.then(|| self.steer_tx.clone());
         let pending = Arc::clone(&self.permissions);
@@ -1844,6 +1873,11 @@ impl TurnRuntime for AntigravityRuntime {
         Some(self.config.work_dir.clone())
     }
 
+    /// Only the native CLI takes an agent file ([`launch::close`]).
+    fn runs_host_tools_only(&self) -> bool {
+        matches!(self.config.launch, AgentLaunch::Cli { .. })
+    }
+
     /// `/compact` sent as a turn is agy's own compaction (`Compact` sends
     /// the same on an idle thread); agy also compacts near the limit.
     fn compaction(&self) -> RuntimeCompaction {
@@ -1893,14 +1927,23 @@ impl TurnRuntime for AntigravityRuntime {
             .listed_profile(&thread.thread_id, input.profile.as_ref(), &input.text)
             .await;
         self.bind_work_dir(&thread.thread_id, &input);
-        let guidance = crate::turn_guidance(&input);
-        let mut context = TurnContext::new(
-            &self.primed,
-            (&thread.thread_id, &self.mcp_server),
-            listed.profile.as_ref(),
-            listed.requested.as_deref(),
-            (input.goal.as_deref(), guidance.as_deref()),
-        );
+        let mut context = if thread.host_tools_only() {
+            TurnContext::of(
+                &self.primed,
+                &thread.thread_id,
+                crate::closed_session(listed.profile.as_ref(), &self.mcp_server),
+                crate::thread_notes(&thread, &input),
+            )
+        } else {
+            let guidance = crate::turn_guidance(&input);
+            TurnContext::new(
+                &self.primed,
+                (&thread.thread_id, &self.mcp_server),
+                listed.profile.as_ref(),
+                listed.requested.as_deref(),
+                (input.goal.as_deref(), guidance.as_deref()),
+            )
+        };
         context.recalled = crate::recalled_block(&input);
         self.efforts
             .keep(&thread.thread_id, input.effort.as_deref());
@@ -1966,13 +2009,18 @@ impl TurnRuntime for AntigravityRuntime {
             return Ok(SteerOutcome::Rejected);
         };
         // The restarted turn is a new agent process: it needs the notes too.
-        let context = TurnContext::new(
-            &self.primed,
-            (&thread.thread_id, &self.mcp_server),
-            None,
-            None,
-            (None, None),
-        );
+        let context = if thread.host_tools_only() {
+            let notes = crate::closed_session(None, &self.mcp_server);
+            TurnContext::of(&self.primed, &thread.thread_id, notes, Notes::default())
+        } else {
+            TurnContext::new(
+                &self.primed,
+                (&thread.thread_id, &self.mcp_server),
+                None,
+                None,
+                (None, None),
+            )
+        };
         // A steer is the person's own message.
         let effort = self.efforts.of(&thread.thread_id);
         self.spawn_turn(claim, thread, text, effort, context, TurnOrigin::UserPrompt)

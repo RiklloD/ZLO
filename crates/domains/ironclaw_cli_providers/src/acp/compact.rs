@@ -13,6 +13,7 @@ use ironclaw_product_contracts::orchestration::ThreadActionOutcome;
 use serde_json::{Value, json};
 use tokio::sync::watch;
 
+use super::agents::Reach;
 use super::failure::{self, Stage};
 use super::host::Host;
 use super::open::{LATE_LIST, enter, initialize_params, resume_method};
@@ -50,7 +51,7 @@ impl AcpRuntime {
             return Ok(ThreadActionOutcome::Busy);
         }
         let work_dir = self.work_dir(&thread.thread_id);
-        let mut host = Host::start(&self.config, &work_dir, None)?;
+        let mut host = Host::start(&self.config, &work_dir, &Reach::Folder)?;
         let session = SharedSession::default();
         let (done_tx, done) = watch::channel(false);
         let (stop, _) = watch::channel(false);

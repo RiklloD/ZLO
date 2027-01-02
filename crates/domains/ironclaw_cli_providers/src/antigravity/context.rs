@@ -124,6 +124,21 @@ impl TurnContext {
         (goal, memory): (Option<&str>, Option<&str>),
     ) -> Self {
         let notes = crate::session_context(profile).instructions(Some(tools_prompt(server)));
+        // The skills this message asks for ride every turn that asks, beside
+        // (not inside) the stamped session notes.
+        let turn = Notes::default()
+            .instructions(requested.map(str::to_string))
+            .then(crate::turn_notes(goal, memory));
+        Self::of(primed, thread, notes, turn)
+    }
+
+    /// From a session's notes and this turn's own.
+    pub(super) fn of(
+        primed: &Arc<InlinePrimed>,
+        thread: &ThreadId,
+        notes: Notes,
+        turn: Notes,
+    ) -> Self {
         let ticket = notes.text().as_deref().map(stamp).and_then(|stamp| {
             (primed.delivered(thread) != Some(stamp)).then(|| PrimeTicket {
                 primed: Arc::clone(primed),
@@ -132,11 +147,6 @@ impl TurnContext {
             })
         });
         let inline_notes = ticket.as_ref().map(|_| notes.clone()).unwrap_or_default();
-        // The skills this message asks for ride every turn that asks, beside
-        // (not inside) the stamped session notes.
-        let turn = Notes::default()
-            .instructions(requested.map(str::to_string))
-            .then(crate::turn_notes(goal, memory));
         Self {
             system: notes.clone().then(turn.clone()).text(),
             inline: inline_notes.then(turn.clone()).text(),

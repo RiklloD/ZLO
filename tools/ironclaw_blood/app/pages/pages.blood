@@ -4,7 +4,7 @@ namespace zlo.pages
 /// Draws the page that is open. A page about one computer says which above its title.
 pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) {
     if !zlo.target.machine_scoped(s.page) { page_of(s, mut v, w, h); return }
-    let top = zlo.target.height(s)
+    let top = zlo.target.height()
     v.stack("aimed", ui.Box { w: .Fill, h: .Fill }) { mut v =>
         v.col("room", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { top } }) { mut v => page_of(s, mut v, w, h - top) }
         zlo.target.banner(s, mut v, w)
@@ -28,6 +28,7 @@ priv fn page_of(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) {
         .Projects => zlo.projects.draw(s, mut v, w, h)
         .Operator => zlo.operator.draw(s, mut v, w, h)
         .Computers => zlo.computers.draw(s, mut v, w, h)
+        .Nova => zlo.providers.nova.page(s, mut v, w)
         .Mission => zlo.mission.draw(s, mut v, w, h)
         .Games => zlo.games.draw(s, mut v, w, h)
         .Voice => zlo.voice.draw(s, mut v, w, h)
@@ -51,6 +52,7 @@ pub fn opened(mut s: zlo.State, page: zlo.Page) {
         .Projects => zlo.projects.opened(mut s, page)
         .Operator => zlo.operator.opened(mut s, page)
         .Computers => zlo.computers.opened(mut s, page)
+        .Nova => zlo.providers.nova.read(mut s)
         .Mission => zlo.mission.opened(mut s, page)
         .Games => zlo.games.opened(mut s, page)
         .Voice => zlo.voice.opened(mut s, page)

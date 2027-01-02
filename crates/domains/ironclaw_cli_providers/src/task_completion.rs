@@ -27,6 +27,15 @@ impl CliTaskRuntime {
     }
 }
 
+/// Whether one question can be put to the provider `id` outside a thread:
+/// not to a coding agent other than [`CliTaskRuntime`]'s.
+pub fn answers(id: &str) -> bool {
+    let agent = id == "antigravity"
+        || id == "muse"
+        || crate::acp::agents::AGENTS.iter().any(|agent| agent.id == id);
+    CliTaskRuntime::from_runtime_id(id).is_some() || !agent
+}
+
 /// What to ask.
 #[derive(Debug, Clone, Copy)]
 pub struct CliTaskRequest<'a> {

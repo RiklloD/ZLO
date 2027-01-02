@@ -1,5 +1,5 @@
 /// What Nova runs on: a setting of her own, which no profile's model and no default of ZLO's changes. It is
-/// asked of, and set on, the computer she runs on, whichever one that is. Settings → Providers, her
+/// asked of, and set on, the computer she runs on, whichever one that is. Settings → Nova, her
 /// conversation and setup show the same.
 namespace zlo.providers.nova
 
@@ -74,7 +74,7 @@ pub fn on(mut s: zlo.State, move m: Msg) {
             zlo.welcome.think.heard(mut s)
         }
         .Fold => { s.providers.nova.open = !s.providers.nova.open; s.providers.nova.error = ""; if s.providers.nova.open { read(mut s) } }
-        .Show => { zlo.frame.on(mut s, .Show { page: .Providers }); s.providers.nova.open = true; s.providers.nova.error = "" }
+        .Show => { zlo.frame.on(mut s, .Show { page: .Nova }); s.providers.nova.open = true; s.providers.nova.error = "" }
         .Choose { choice } => choose(mut s, choice)
         .Chosen { turn, got } => {
             if s.providers.nova.turn != turn { return }
@@ -163,7 +163,22 @@ pub fn suggested(all: [zlo.client.mission.NovaModelOption], most: u64) -> Vec<zl
     out
 }
 
-// ── on the page of providers ─────────────────────────────────────────────
+// ── her page ─────────────────────────────────────────────────────────────
+
+/// Settings → Nova: her model, and the computer she runs on.
+pub fn page(s: zlo.State, mut v: ui.View<zlo.Msg>, main: f32) {
+    let l = s.l
+    zlo.pages.page(mut v, "nova", main) { mut v =>
+        zlo.pages.header(mut v, l, "Nova", "", { mut v => })
+        let away = zlo.computers.devices.nova_away(s)
+        if s.providers.nova.now is .Some(_) { card(s, mut v, zlo.providers.view.inside(zlo.pages.column(main))) }
+        else if !away.is_empty() { zlo.pages.empty(mut v, l, "$away isn't answering, and Nova runs there. Her model shows once it is back.") }
+        else if s.providers.nova.asked { zlo.pages.empty(mut v, l, "The ZLO on Nova's computer is too old to choose a model for her. Update it under Computers.") }
+        else { zlo.kit.spinner(mut v, "reading", 16.0, l.p.muted) }
+        zlo.kit.gap_h(mut v, "where-gap", 8.0)
+        zlo.computers.cards.nova_row(s, mut v)
+    }
+}
 
 /// The setting's card, `room` wide inside.
 pub fn card(s: zlo.State, mut v: ui.View<zlo.Msg>, room: f32) {
@@ -171,7 +186,6 @@ pub fn card(s: zlo.State, mut v: ui.View<zlo.Msg>, room: f32) {
     let n = s.providers.nova
     let .Some(now) = n.now else { return }
     let on = zlo.pages.card_fill(l.p, l.p.bg)
-    zlo.kit.plain.section(mut v, l, "Nova", 24.0)
     zlo.pages.card(mut v, l, "nova", l.p.bg) { mut v =>
         v.row("line", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center }) { mut v =>
             v.col("words", ui.Box { w: .Fill, h: .Hug }) { mut v =>
@@ -185,7 +199,7 @@ pub fn card(s: zlo.State, mut v: ui.View<zlo.Msg>, room: f32) {
         if !n.error.is_empty() { zlo.pages.error(mut v, l, n.error) }
         if n.open {
             v.col("choices", ui.Box { w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets { top: 8.0 }, style: v.style(l.wipe(ui.Style {})) }) { mut v =>
-                if now.options.is_empty() { zlo.pages.muted(mut v, l, "none", "Nothing she can run on is signed in there. She runs on Claude Code, on your ChatGPT plan, or on an API key.") }
+                if now.options.is_empty() { zlo.pages.muted(mut v, l, "none", "Nothing she can run on is signed in there. Claude, Codex, Antigravity, OpenCode, a ChatGPT plan or an API key will do.") }
                 for o in now.options {
                     v.col("on-${o.provider}", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
                         zlo.kit.line_fill(mut v, l, "t", o.name, l.xs())
