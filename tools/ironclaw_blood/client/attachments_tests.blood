@@ -41,11 +41,15 @@ test "this computer's engine is given the path" {
         let file = stage(path, limits(2), .Local)?
         assert file.body == .Path { path: path.clone() } && file.size == 5 && file.filename == "notes.txt"
         assert std.json.encode(file.to_wire()) == "{\"mime_type\":\"text/plain\",\"filename\":\"notes.txt\",\"data_base64\":\"\",\"path\":${std.json.encode(path)}}"
-        let refused = "Attach notes.txt again: it was added for $THIS_COMPUTER's backend."
-        assert (try local_paths_for_remote([file.clone()])).err() is .Some(e) && e.message == refused
+        // For another computer after all: its bytes go, under the name it was given.
+        let sent = carry_over([StagedFile { filename: "Pasted image.txt", ..file.clone() }], limits(10))?
+        assert sent[0].is_upload() && sent[0].key == file.key && sent[0].filename == "Pasted image.txt"
+        assert sent[0].to_wire().data_base64 == "aGVsbG8=" && sent[0].to_wire().path is .None
+        assert (try carry_over([file.clone()], limits(2))).err() is .Some(big) && big.message.starts_with("notes.txt is 5 B;")
 
         let folder = stage(std.test.TempDir.path(dir), limits(2), .Local)?
         assert folder.mime_type == "inode/directory" && !folder.is_upload()
+        assert (try carry_over([folder.clone()], limits(2))).err() is .Some(away) && away.message.contains("is a folder")
         assert (try stage(std.test.TempDir.path(dir), limits(2), .Remote)).err() is .Some(f) && f.message.ends_with("is a folder; another computer can't open $THIS_COMPUTER's folders.")
         assert (try stage("$path.gone", limits(2), .Local)).err() is .Some(g) && g.message == "notes.txt.gone: No such file or directory"
     }
@@ -60,7 +64,7 @@ test "an engine on another computer is given the bytes, never the path" {
         let file = stage(path, limits(10), .Remote)?
         assert file.mime_type == "text/plain" && file.is_upload() && file.subtitle(.None) == "5 B"
         assert std.json.encode(file.to_wire()) == r#"{"mime_type":"text/plain","filename":"notes.txt","data_base64":"aGVsbG8="}"#
-        assert (try local_paths_for_remote([file.clone()])).is_ok()
+        assert carry_over([file.clone()], limits(10))? == [file.clone()]
 
         std.sys.write_text(path, "a".repeat(65_536))?
         let for_queue = stage(path, AttachmentLimits { chunk_bytes: CHUNK, accept: ["text/plain", ".txt"] }, .Remote)?
@@ -115,7 +119,7 @@ test "a paired computer gets raw file bytes before the message, no sending path"
         ]
         scope {
             let server = fork { zlo.client.loopback.serve(listener, replies) }
-            let result = try prepare(client, "t/1", [f.clone()], cancel.token())
+            let result = try prepare(client, "t/1", [f.clone()], .None, cancel.token())
             let asked = std.tasks.Task.join_ok(move server)
             let sent = result?
             let prefix = "POST /api/webchat/v2/threads/t%2F1/uploads/${f.key}"
@@ -127,6 +131,6 @@ test "a paired computer gets raw file bytes before the message, no sending path"
             assert !std.json.encode(sent).contains(path)
         }
         std.sys.write_text(path, "edited")?
-        assert (try prepare(client, "t/1", [f.clone()], cancel.token())).is_err()
+        assert (try prepare(client, "t/1", [f.clone()], .None, cancel.token())).is_err()
     }
 }

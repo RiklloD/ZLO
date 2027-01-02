@@ -33,8 +33,9 @@ pub enum Msg {
 }
 
 pub enum Job {
-    Send { sub: str, thread: str, channel: str, text: str, files: Vec<zlo.client.attachments.StagedFile>, roots: Vec<str> }
-    Queue { sub: str, thread: str, text: str, files: Vec<zlo.client.attachments.StagedFile>, roots: Vec<str> }
+    /// `away`: what the engine takes, when it is on another computer.
+    Send { sub: str, thread: str, channel: str, text: str, files: Vec<zlo.client.attachments.StagedFile>, away: Option<zlo.client.attachments.AttachmentLimits>, roots: Vec<str> }
+    Queue { sub: str, thread: str, text: str, files: Vec<zlo.client.attachments.StagedFile>, away: Option<zlo.client.attachments.AttachmentLimits>, roots: Vec<str> }
     Run { thread: str, line: str }
 }
 
@@ -112,12 +113,6 @@ fn send(mut s: zlo.State, thread: str, other: bool) {
     let claim = zlo.voice.take_submission(mut s, .Chat { thread: thread.clone() })
     let out = zlo.compose.inline.outgoing(zlo.compose.inline.held(s.compose.boxes[i].edit, s.compose.boxes[i].files))
     if out.text.is_empty() && out.files.is_empty() { zlo.voice.submission_refused(mut s, claim, "There was nothing to send."); return }
-    // A file added by its path is on this computer, not on the one in use.
-    if zlo.compose.files.backend(s, zlo.chat.on_of(s, thread)) is .Remote && (try zlo.client.attachments.local_paths_for_remote(out.files)) is .Err(e) {
-        zlo.voice.submission_refused(mut s, claim, e.message)
-        zlo.compose.set_error(mut s, thread, e.message)
-        return
-    }
     let gone = zlo.computers.moving.moved_away(s, thread)
     if !gone.is_empty() { zlo.voice.submission_refused(mut s, claim, gone); zlo.compose.set_error(mut s, thread, gone); return }
     if out.files.is_empty() && zlo.compose.goals.command(out.text) is .Some(what) { zlo.voice.submission_refused(mut s, claim, RAN); zlo.compose.goals.obey(mut s, thread, what); return }
@@ -169,7 +164,7 @@ priv fn deliver(mut s: zlo.State, thread: str, sub: str, running: bool) {
     s.compose.flying[n].row = row
     if !running { zlo.inbox.note_sent(mut s, thread) }
     let roots = zlo.compose.files.roots(mut s, thread, text)
-    zlo.compose.ask(mut s, thread, .Send(.Send { sub: sub.clone(), thread: thread.clone(), channel: channel(s, thread) ?? "", text, files, roots }))
+    zlo.compose.ask(mut s, thread, .Send(.Send { sub: sub.clone(), thread: thread.clone(), channel: channel(s, thread) ?? "", text, files, away: zlo.compose.files.away(s, thread), roots }))
 }
 
 priv fn queue(mut s: zlo.State, thread: str, i: u64, sub: str) {
@@ -177,7 +172,7 @@ priv fn queue(mut s: zlo.State, thread: str, i: u64, sub: str) {
     zlo.compose.queue.hold(mut s, thread, true)
     let text = s.compose.flying[n].text.clone()
     let roots = zlo.compose.files.roots(mut s, thread, text)
-    zlo.compose.ask(mut s, thread, .Send(.Queue { sub: sub.clone(), thread: thread.clone(), text, files: s.compose.flying[n].files.clone(), roots }))
+    zlo.compose.ask(mut s, thread, .Send(.Queue { sub: sub.clone(), thread: thread.clone(), text, files: s.compose.flying[n].files.clone(), away: zlo.compose.files.away(s, thread), roots }))
 }
 
 priv fn run_command(mut s: zlo.State, thread: str, line: str) {
@@ -288,13 +283,13 @@ priv fn rescue(mut s: zlo.State, out: Outbound, why: str) {
 
 fn run(move job: Job, c: zlo.client.Client, cancel: std.tasks.CancelToken) -> Msg needs { zlo.client.Wire, std.sys.Fs } {
     match move job {
-        .Send { sub, thread, channel, text, files, roots } => {
-            let answer: Result<zlo.client.wire.SubmitAck, zlo.client.Failure> = try { .Ok(zlo.client.threads.send_message_with_roots(c, channel, thread, text, zlo.client.attachments.prepare(c, thread, files, cancel)?, move roots)?) } catch { f => .Err(f) }
+        .Send { sub, thread, channel, text, files, away, roots } => {
+            let answer: Result<zlo.client.wire.SubmitAck, zlo.client.Failure> = try { .Ok(zlo.client.threads.send_message_with_roots(c, channel, thread, text, zlo.client.attachments.prepare(c, thread, files, away, cancel)?, move roots)?) } catch { f => .Err(f) }
             .Landed { sub, answer }
         }
-        .Queue { sub, thread, text, files, roots } => {
+        .Queue { sub, thread, text, files, away, roots } => {
             let answer: Result<zlo.client.orchestration.QueueDoc, zlo.client.Failure> = try {
-                let ready = zlo.client.attachments.prepare(c, thread, files, cancel)?
+                let ready = zlo.client.attachments.prepare(c, thread, files, away, cancel)?
                 let attachments = [zlo.client.Json { text: std.json.encode(f) } for f in ready]
                 .Ok(zlo.client.orchestration.mutate_queue(c, thread, .Add { text, attachments, mention_roots: roots })?)
             } catch { f => .Err(f) }

@@ -88,7 +88,7 @@ sleep 5
     std::fs::write(&binary, REPLAY).unwrap();
     std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
     let config = AcpConfig::new(dir.path(), agents::AGENTS[0], binary);
-    let mut host = Host::start(&config, dir.path(), None).unwrap();
+    let mut host = Host::start(&config, dir.path(), &Reach::Folder).unwrap();
     let mut session = Session::default();
     let patience = Duration::from_millis(400);
     let loaded = host

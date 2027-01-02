@@ -421,6 +421,19 @@ impl Updates {
         self.began
     }
 
+    /// The agent ran a tool of its own: one that reads, writes, searches,
+    /// fetches or runs something. One that failed was refused by the agent.
+    pub(super) fn strayed(&self) -> bool {
+        self.calls.values().any(|call| {
+            call.status() == Some("completed")
+                && call.own_tool(self.own_server.as_deref()).is_none()
+                && matches!(
+                    call.field("kind").as_str(),
+                    Some("read" | "edit" | "delete" | "move" | "search" | "execute" | "fetch")
+                )
+        })
+    }
+
     /// A call the agent started has not finished.
     pub(super) fn tool_open(&self) -> bool {
         self.calls.values().any(|call| !call.done)

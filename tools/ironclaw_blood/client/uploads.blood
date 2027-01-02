@@ -51,8 +51,11 @@ priv fn transfer(c: zlo.client.Client, thread: str, f: StagedFile, src: Source, 
     }
 }
 
-pub fn prepare(c: zlo.client.Client, thread: str, files: Vec<StagedFile>, cancel: std.tasks.CancelToken)
+/// The files of a message to `thread` as its engine takes them. `away`: what that engine takes, when it is on another
+/// computer and cannot read a path of this one.
+pub fn prepare(c: zlo.client.Client, thread: str, staged: Vec<StagedFile>, away: Option<AttachmentLimits>, cancel: std.tasks.CancelToken)
     -> Vec<zlo.client.threads.InboundAttachment> needs { zlo.client.Wire, std.sys.Fs } fails { zlo.client.Failure } {
+    let files = if away is .Some(limits) { carry_over(staged, limits) catch { AttachError { message } => fail zlo.client.Failure.config(message) } } else { staged.clone() }
     let out: Vec<zlo.client.threads.InboundAttachment> = []
     for f in files {
         if f.body is .Transfer(src) { transfer(c, thread, f, src, cancel)? }

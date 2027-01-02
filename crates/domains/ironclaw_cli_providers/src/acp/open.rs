@@ -144,12 +144,21 @@ impl Turn {
             Err(error) => return Err(self.failed(host, Stage::Opening, &error).await.into()),
         };
         let agent = &self.config.agent;
+        if self.closed() && agent.closing.too_old(&init) {
+            return Err(failure::ended(format!(
+                "This {} cannot be held to ZLO's own tools yet: update it, or choose another model",
+                agent.name
+            ))
+            .into());
+        }
         let http = init["agentCapabilities"]["mcpCapabilities"]["http"].as_bool() == Some(true);
         let own = self.mcp.iter().filter(|_| http);
         let mut servers: Vec<Value> = own.map(McpToken::server).collect();
         let base = json!({"cwd": self.work_dir});
 
-        let stored = store::read_session_id(&self.config.session_file(&self.key)).await;
+        let stored = store::read_session_id(&self.config.session_file(&self.key))
+            .await
+            .filter(|id| !self.closed() || !agent.closing.binds_session() || self.knows(id));
         let mut found = None;
         if let (Some(method), Some(id)) = (resume_method(&init).filter(|_| !anew), stored) {
             let mut params = base.clone();

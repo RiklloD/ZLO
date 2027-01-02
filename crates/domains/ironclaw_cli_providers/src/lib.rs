@@ -130,6 +130,27 @@ pub(crate) fn closed_note(profile: Option<&TurnProfile>, briefing: Option<&str>)
         .instructions(briefing.map(str::to_string))
 }
 
+/// [`closed_note`]'s standing half for an agent without a system prompt
+/// flag, sent once a session: who it is, and where its tools are
+/// (`server`, ZLO's MCP server as the agent knows it).
+pub(crate) fn closed_session(profile: Option<&TurnProfile>, server: &str) -> Notes {
+    Notes::default()
+        .system_prompt(soul(profile))
+        .instructions(Some(format!(
+            "Your only tools are those of the `{server}` MCP server. Their names may start with \
+             that server's name. You have no shell, files or web of your own."
+        )))
+}
+
+/// A turn's own notes: [`input_notes`], or for an agent with only ZLO's
+/// tools the state of things and nothing else.
+pub(crate) fn thread_notes(thread: &ThreadRecord, input: &TurnInput) -> Notes {
+    if thread.host_tools_only() {
+        return Notes::default().instructions(input.briefing.clone());
+    }
+    input_notes(input)
+}
+
 /// The profile's SOUL.md, when it has one.
 fn soul(profile: Option<&TurnProfile>) -> Option<String> {
     profile

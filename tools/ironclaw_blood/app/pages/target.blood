@@ -1,17 +1,20 @@
-/// Which computer a settings page is about. Plugins, providers, keys, automations, skills, hooks,
-/// permissions and the operator's page belong to one computer's engine; a line above each says
-/// which, with its operating system, and where there are several, switches between them.
+/// Which computer a settings page is about. Providers, plugins, keys, hooks, automations, projects,
+/// files, traces and the operator's page belong to one computer's engine; a line above each says
+/// which, with its operating system. The bar switches between them (`zlo.nav.turn`).
 namespace zlo.target
 
-/// How much of the page's top the line takes: the switch between computers is taller than the words.
-pub fn height(s: zlo.State) -> f32 { 12.0 + line_h(targets(s).len()) }
+priv const LINE_H: f32 = 20.0
 
-priv fn line_h(computers: u64) -> f32 { if computers > 1 { 24.0 } else { 20.0 } }
+/// How much of the page's top the line takes.
+pub fn height() -> f32 { 12.0 + LINE_H }
 
 /// Pages whose settings live on the engine this app is connected to.
 pub fn machine_scoped(page: zlo.Page) -> bool {
-    page is .Extensions | .Providers | .Keys | .Automations | .Skills | .Hooks | .Permissions | .Operator
+    page is .Extensions | .Providers | .Keys | .Automations | .Hooks | .Projects | .Files | .Traces | .Operator
 }
+
+/// Pages about this window on this computer, whichever engine is in use.
+pub fn of_the_app(page: zlo.Page) -> bool { page is .Settings | .Appearance | .Voice }
 
 /// Whether the engine this app is connected to runs on Windows.
 pub fn on_windows(s: zlo.State) -> bool {
@@ -56,23 +59,10 @@ pub fn heading(s: zlo.State) -> str { "Settings for ${zlo.computers.focus.label(
 /// The line, over the page's column.
 pub fn banner(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32) {
     let l = s.l
-    let all = targets(s)
     v.row("target", ui.Box { w: .Fill, h: .Hug, justify: .Center, pad: ui.Insets { top: zlo.frame.BAND + 12.0 } }) { mut v =>
-        v.row("line", ui.Box { w: .Fixed { pt: zlo.pages.column(w) }, h: .Fixed { pt: line_h(all.len()) }, gap: 8.0, align: .Center }) { mut v =>
+        v.row("line", ui.Box { w: .Fixed { pt: zlo.pages.column(w) }, h: .Fixed { pt: LINE_H }, gap: 8.0, align: .Center }) { mut v =>
             zlo.kit.line(mut v, l, "t", heading(s), l.xs().semibold().tint(l.p.text))
-            for t in all { if t.used && !t.os.is_empty() { zlo.pages.tag(mut v, l, "os", t.os, .Quiet) } }
-            // Switching is a press here, not a side effect of opening a thread there.
-            if all.len() > 1 {
-                zlo.kit.push(mut v, "p")
-                v.row("pick", ui.Box { w: .Hug, h: .Hug, gap: 2.0, align: .Center }) { mut v =>
-                    for t in all {
-                        zlo.pages.button(mut v, l, "target-${t.key}", zlo.pages.Press {
-                            label: if t.os.is_empty() { t.label.clone() } else { "${t.label} · ${t.os}" }
-                            look: if t.used { .Secondary } else { .Quiet }, still: t.used || !t.ready, on: .Some(l.p.bg)
-                        }, .Computers(.Focus(.To { key: t.key.clone() })))
-                    }
-                }
-            }
+            for t in targets(s) { if t.used && !t.os.is_empty() { zlo.pages.tag(mut v, l, "os", t.os, .Quiet) } }
         }
     }
 }

@@ -1,7 +1,7 @@
 //! One agent process and its connection: started for a turn, ended with it.
 
 use std::collections::VecDeque;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -15,6 +15,7 @@ use tokio::sync::mpsc;
 use tokio::time::Instant;
 
 use super::AcpConfig;
+use super::agents::Reach;
 use super::failure::Exit;
 use super::wire::Session;
 use crate::antigravity::store;
@@ -41,18 +42,23 @@ pub(super) struct Host {
 }
 
 impl Host {
-    /// `attached`: the thread's own attachments, readable without asking.
     pub(super) fn start(
         config: &AcpConfig,
         cwd: &Path,
-        attached: Option<PathBuf>,
+        reach: &Reach,
     ) -> Result<Self, RuntimeError> {
         let name = config.agent.id;
         let unavailable = |what: String| RuntimeError::Unavailable(format!("{name}: {what}"));
         let mut command = Command::new(&config.binary);
+        if let Reach::Only(server) = reach {
+            let closing = config.agent.closing;
+            command
+                .args(closing.args(&config.state_dir, server))
+                .envs(closing.env(&config.state_dir));
+        }
         command
             .args(config.agent.args)
-            .envs(config.agent.environment(attached.as_deref()))
+            .envs(config.agent.environment(reach))
             .current_dir(cwd)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

@@ -13,13 +13,14 @@ use serde_json::{Value, json};
 use tokio::sync::watch;
 use tokio::time::Instant;
 
+use super::agents::Reach;
 use super::failure::{self, Stage};
 use super::host::{Host, LAST_WORDS};
 use super::kimi::TurnLog;
 use super::open::{Blocked, Opened};
 use super::updates::{self, Updates};
 use super::wire::{self, Session};
-use super::{AcpConfig, PROMPT_TIMEOUT, SharedSession, forms};
+use super::{AcpConfig, PROMPT_TIMEOUT, SharedSession, closed, forms};
 use crate::antigravity::approve::{self, PermissionScope};
 use crate::antigravity::context::McpToken;
 use crate::antigravity::fold::{self, PromptFold};
@@ -65,6 +66,7 @@ pub(super) struct Turn {
     pub(super) text: String,
     pub(super) briefing: Briefing,
     pub(super) work_dir: PathBuf,
+    pub(super) reach: Reach,
     pub(super) mcp: Option<McpToken>,
     pub(super) sent: Arc<SentContexts>,
     pub(super) noted: Noted,
@@ -187,6 +189,11 @@ impl Turn {
         let telemetry = folds.fold.telemetry(agent.id, answer.as_ref().ok());
         let outcome = match &answer {
             _ if self.stopped() => TurnOutcome::ended(TurnEndStatus::Cancelled, None),
+            _ if self.closed() && folds.updates.strayed() => failure::ended(format!(
+                "{} could not be held to ZLO's own tools, so this was stopped. Update it, or \
+                 choose another model.",
+                agent.name
+            )),
             Err(error) => self.failed(host, Stage::Working, error).await,
             Ok(result) => {
                 let hidden = match log.filter(|_| result["stopReason"] == "end_turn") {
@@ -245,12 +252,8 @@ impl Turn {
             agent = self.config.agent.id,
             "acp: starting over without the session"
         );
-        let again = Host::start(
-            &self.config,
-            &self.work_dir,
-            self.config.attached(&self.thread_id),
-        )
-        .map_err(|error| failure::ended(error.to_string()))?;
+        let again = Host::start(&self.config, &self.work_dir, &self.reach)
+            .map_err(|error| failure::ended(error.to_string()))?;
         self.pgid.store(again.pgid, Ordering::SeqCst);
         std::mem::replace(host, again).close().await;
         if self.stopped() {
@@ -263,6 +266,18 @@ impl Turn {
         }
     }
 
+    /// The agent has only ZLO's own tools.
+    pub(super) fn closed(&self) -> bool {
+        matches!(self.reach, Reach::Only(_))
+    }
+
+    /// This ZLO already opened or briefed the session `id` for the thread.
+    pub(super) fn knows(&self, id: &str) -> bool {
+        self.noted
+            .lock()
+            .is_ok_and(|noted| noted.get(&self.thread_id).is_some_and(|known| known == id))
+    }
+
     pub(super) fn stopped(&self) -> bool {
         self.cancelled.load(Ordering::SeqCst)
     }
@@ -272,15 +287,13 @@ impl Turn {
     async fn send(&self, client: &RpcClient, opened: &Opened) -> Result<Option<Prompt>, RpcError> {
         // A native command must lead the prompt: it carries nothing else.
         let command = opened.session.is_command(&self.text);
-        let known = !opened.fresh
-            && self
-                .noted
-                .lock()
-                .is_ok_and(|noted| noted.get(&self.thread_id) == Some(&opened.id));
+        let known = !opened.fresh && self.knows(&opened.id);
         let noted = !command && !known;
         let server = self.mcp.as_ref().filter(|_| opened.tools);
-        let notes = noted
-            .then(|| session_notes(self.briefing.profile.as_ref(), server.map(McpToken::name)));
+        let notes = noted.then(|| match &self.reach {
+            Reach::Only(server) => crate::closed_session(self.briefing.profile.as_ref(), server),
+            _ => session_notes(self.briefing.profile.as_ref(), server.map(McpToken::name)),
+        });
         let none = Notes::default();
         let turn = if command { &none } else { &self.briefing.turn };
         let text = if command {
@@ -349,6 +362,9 @@ impl Turn {
                         taken = true;
                         self.took(&opened.id, keep, noted).await;
                     }
+                    if self.closed() && folds.updates.strayed() {
+                        break Err(RpcError::Closed);
+                    }
                 }
                 () = host.client.writer_failed(), if exited.is_none() => break Err(RpcError::Closed),
                 // A command the agent left behind can hold its output open.
@@ -384,7 +400,14 @@ impl Turn {
                 let updates = folds.updates.push(update);
                 self.feed(folds, updates);
             }
-            Inbound::Request { id, method, params } if method == "session/request_permission" => {
+            Inbound::Request {
+                id,
+                method,
+                mut params,
+            } if method == "session/request_permission" => {
+                if self.closed() {
+                    closed::name_call(self.config.agent.closing, &mut params);
+                }
                 let own = self.mcp.as_ref().map(McpToken::name);
                 let params = if params["sessionId"].as_str() == Some(&opened.id) {
                     let (rows, params) = folds.updates.asked(params);
@@ -437,6 +460,7 @@ impl Turn {
             run: self.run_id.clone(),
             runtime: self.config.agent.id.to_string(),
             own_server: self.mcp.as_ref().map(|m| m.name().to_string()),
+            closed: self.closed(),
         };
         let call_id = params["toolCall"]["toolCallId"]
             .as_str()
@@ -485,7 +509,8 @@ impl Turn {
         ask: Ask,
     ) {
         let asked = forms::read(self.config.agent.name, params);
-        let (Some(bridge), Some(asked)) = (self.bridge.clone(), asked) else {
+        let bridge = self.bridge.clone().filter(|_| !self.closed());
+        let (Some(bridge), Some(asked)) = (bridge, asked) else {
             return respond(client, &id, &method, json!({"action": "decline"}));
         };
         let client = client.clone();

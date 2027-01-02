@@ -193,12 +193,22 @@ priv fn too_big(filename: str, size: u64, max: u64) -> AttachError {
     no("$filename is ${format_bytes(size)}; a file sent to another computer can be at most ${format_bytes(max)}.")
 }
 
-/// Refuses files staged by their path for an engine on another computer (a draft
-/// from before the switch), instead of sending it this computer's paths.
-pub fn local_paths_for_remote(files: Vec<StagedFile>) fails { AttachError } {
-    let names: Vec<str> = [f.filename.clone() for f in files if !f.is_upload()]
-    if names.is_empty() { return }
-    fail no("Attach ${std.text.join(names, ", ")} again: it was added for $THIS_COMPUTER's backend.")
+/// The files of a message for an engine on another computer. One staged by its path, for this computer's engine (a
+/// paste on the garden's line before it was said whom it is for, a draft from before a switch), is read here and goes
+/// as an upload, under the name it was given.
+pub fn carry_over(files: Vec<StagedFile>, limits: AttachmentLimits) -> Vec<StagedFile> needs { std.sys.Fs, std.sys.Random } fails { AttachError } {
+    let out: Vec<StagedFile> = []
+    let used = Usage {}
+    for f in files {
+        let next = if f.body is .Path { path } {
+            let StagedFile { size, body, .. } = stage(path, limits, .Remote, .Some(limits.max_total_bytes.saturating_sub(used.total)))?
+            StagedFile { key: f.key.clone(), filename: f.filename.clone(), mime_type: f.mime_type.clone(), size, body }
+        } else { f.clone() }
+        used.check(next, limits)?
+        used.add(next)
+        out.push(move next)
+    }
+    out
 }
 
 priv const THIS_COMPUTER: str = if std.os.macos() { "this Mac" } else { "this computer" }

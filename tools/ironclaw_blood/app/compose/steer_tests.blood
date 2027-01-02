@@ -437,21 +437,18 @@ test "a send that gets no answer is one line with the computer's name, and goes 
     }
 }
 
-test "a file added by its path is not sent to another computer" {
-    let s = state(false)
-    let here = zlo.client.attachments.StagedFile { body: .Path { path: "/home/me/shot.png" }, ..file("shot.png") }
-    zlo.compose.inline.place(mut s.compose.boxes[0].edit, mut s.compose.boxes[0].files, [here])
-    zlo.compose.changed(mut s, ID)
-    s.computers.focus.key = "studio"
-    s.computers.focus.label = "Studio"
-    zlo.compose.send.send(mut s, ID, false)
-    assert error(s).starts_with("Attach shot.png again: it was added for ") && error(s).ends_with("'s backend.")
-    // Nothing went, and nothing is lost.
-    assert s.compose.flying.is_empty() && pending(s).is_empty() && s.compose.boxes[0].files.len() == 1 && text(s).contains("also check clippy")
-    // This computer's own engine reads the path.
-    s.computers.focus.key = zlo.peers.THIS
-    zlo.compose.send.send(mut s, ID, false)
-    assert s.compose.flying.len() == 1 && error(s).is_empty()
+test "a file added by its path goes to another computer as an upload" {
+    for (key, away) in [(zlo.peers.THIS.clone(), false), ("studio", true)] {
+        let s = state(false)
+        let here = zlo.client.attachments.StagedFile { body: .Path { path: "/home/me/shot.png" }, ..file("shot.png") }
+        zlo.compose.inline.place(mut s.compose.boxes[0].edit, mut s.compose.boxes[0].files, [here])
+        zlo.compose.changed(mut s, ID)
+        s.computers.focus.key = key.clone()
+        // The engine here reads the path; for another one the worker reads the file and uploads it.
+        assert zlo.compose.files.away(s, ID).is_some() == away
+        zlo.compose.send.send(mut s, ID, false)
+        assert s.compose.flying.len() == 1 && error(s).is_empty()
+    }
 }
 
 test "the approval pill stops turning once its save is over, whatever was read meanwhile" {

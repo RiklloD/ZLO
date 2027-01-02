@@ -24,11 +24,12 @@ fn page_of(p: zlo.client.mission.SettingsPage) -> zlo.Page {
         .Usage => .Usage
         .Traces => .Traces
         .Operator => .Operator
+        .Nova => .Nova
     }
 }
 
 /// The page is this app's own, whatever computer it is on.
-fn of_the_app(p: zlo.Page) -> bool { p is .Settings | .Appearance | .Voice | .Computers }
+fn of_the_app(p: zlo.Page) -> bool { zlo.target.of_the_app(p) || p is .Computers | .Nova }
 
 /// Opens what Nova on `who` named (empty: the computer in use). A page of the engine is the engine's she means: hers.
 pub fn open(mut s: zlo.State, who: str, d: zlo.client.mission.MissionPresentDirective) {

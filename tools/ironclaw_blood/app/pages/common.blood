@@ -79,8 +79,9 @@ pub fn blurb_of(title: str) -> str {
         "Appearance" => "Theme, wallpaper, motion, text size and the window's layout."
         "Voice" => "Dictation, spoken replies, talk mode and the wake word."
         "Notifications" => "Approvals, failed and finished runs, and where they are delivered."
+        "Nova" => "One assistant for all your computers: what she thinks with, and where she runs."
         "Providers" => "The accounts, API keys and CLI agents that run your threads, and the models the picker shows."
-        "Profiles" => "Who the agent is: each profile's soul, default model, folder and tools."
+        "Profiles" => "Who the agent is: each profile's soul, default model, folder and tools. The same on all your computers."
         "Threads" => "How threads run: follow-ups, the model picker, Mission Control, worktrees, compaction and imports."
         "Memory" => if mac { "What ZLO remembers, on this Mac and in Supermemory." } else { "What ZLO remembers, on this computer and in Supermemory." }
         "Skills" => "Instructions the agent loads when they fit, and a catalog to install more."

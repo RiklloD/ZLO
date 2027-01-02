@@ -1217,6 +1217,46 @@ async fn antigravity_cli_gets_the_zlo_mcp_server_and_notes_without_a_profile() {
     }
 }
 
+/// Nova's thread on agy: started as the agent without tools, told only who
+/// she is and how things stand.
+#[tokio::test]
+async fn a_closed_antigravity_is_an_agent_without_tools() {
+    let dir = tempfile::tempdir().unwrap();
+    let recorder = Arc::new(Recorder::default());
+    let bridge = CliBridge::new(DEFAULT_APPROVAL_TIMEOUT);
+    bridge.set_mcp_url("http://127.0.0.1:9/api/cli-bridge/mcp".into());
+    let rt = antigravity_cli(dir.path(), "pong", &recorder, Some(bridge));
+    assert!(rt.runs_host_tools_only());
+    let mut nova = thread(&rt, "default").await;
+    nova.profile_id = Some(
+        ironclaw_orchestrator::model::ProfileId::new(
+            ironclaw_product_contracts::profiles::NOVA_PROFILE_ID,
+        )
+        .unwrap(),
+    );
+    let mut turn = input();
+    turn.briefing = Some("THREE THINGS WAIT".into());
+    rt.start_turn(&nova, turn).await.unwrap();
+    wait_for(|| recorder.finished.lock().unwrap().len() == 1).await;
+    let log = agy_log(dir.path());
+    let opened = &frames(&log, "session/new")[0];
+    let append = opened["params"]["_meta"]["antigravity"]["systemPrompt"]["append"]
+        .as_str()
+        .unwrap();
+    assert!(append.contains("THREE THINGS WAIT"), "{append}");
+    assert!(!append.contains("t3_delegate"), "{append}");
+    let mut files = vec![dir.path().to_path_buf()];
+    let mut found = None;
+    while let Some(at) = files.pop() {
+        if at.ends_with("config/agents/zlo-closed.md") {
+            found = std::fs::read_to_string(&at).ok();
+        } else if at.is_dir() {
+            files.extend(std::fs::read_dir(&at).unwrap().flatten().map(|e| e.path()));
+        }
+    }
+    assert!(found.is_some_and(|agent| agent.contains("tools: []")));
+}
+
 /// Without a bridge there is nobody to approve a call, so no MCP server is
 /// offered at all.
 #[tokio::test]

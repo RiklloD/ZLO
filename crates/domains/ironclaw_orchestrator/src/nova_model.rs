@@ -20,6 +20,18 @@ use crate::runtime::CatalogProvider;
 use crate::standin_route::StartRoute;
 use crate::store::Store;
 
+/// The agents ZLO runs that Nova cannot run on: no switch of theirs for
+/// their own tools is known to hold (`ironclaw_cli_providers` checks the
+/// list against its agents).
+pub const CANNOT_HOLD_HER: [&str; 6] = [
+    "Copilot CLI",
+    "Cursor",
+    "Grok Build",
+    "Kiro",
+    "Muse Code",
+    "Qwen Code",
+];
+
 fn key(owner: &ProfileOwner) -> String {
     format!(
         "nova_model:{}:{}",
@@ -134,6 +146,7 @@ impl Engine {
             chosen,
             standing_in,
             options,
+            left_out: CANNOT_HOLD_HER.map(str::to_string).to_vec(),
         })
     }
 

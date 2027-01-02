@@ -379,6 +379,7 @@ async fn image_generator_opens_an_approval_while_other_subagents_stay_refused() 
         run: "r1".into(),
         runtime: "antigravity".into(),
         own_server: None,
+        closed: false,
     };
     for call in refused {
         let (answer, feedback, _) = super::super::approve::permission_answer(
@@ -409,6 +410,7 @@ async fn image_generator_opens_an_approval_while_other_subagents_stay_refused() 
                 run: "r1".into(),
                 runtime: "antigravity".into(),
                 own_server: None,
+                closed: false,
             };
             let params = permission(call);
             tokio::spawn(async move {
@@ -447,6 +449,7 @@ async fn image_generator_opens_an_approval_while_other_subagents_stay_refused() 
         run: "r1".into(),
         runtime: "antigravity".into(),
         own_server: None,
+        closed: false,
     };
     let (answer, _, _) = super::super::approve::permission_answer(
         &no_bridge,

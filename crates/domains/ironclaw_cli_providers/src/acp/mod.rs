@@ -21,6 +21,7 @@
 //! without a prompt. A message sent while a turn runs is queued.
 
 pub mod agents;
+mod closed;
 mod compact;
 mod failure;
 mod forms;
@@ -51,7 +52,7 @@ use crate::context_meter::Notes;
 use crate::journal;
 use crate::rpc::{self, RpcClient, RpcError};
 use crate::slot::{ReportGuard, Slots};
-use agents::AcpAgent;
+use agents::{AcpAgent, Reach};
 use host::Host;
 use turn::{Briefing, Levels, Noted, Turn, session_notes};
 use wire::Session;
@@ -81,6 +82,8 @@ pub struct AcpConfig {
     pub home: PathBuf,
     /// How long a turn may stand still before it is ended.
     pub quiet_limit: Duration,
+    /// Where Gemini CLI keeps an administrator's settings.
+    pub system_settings: PathBuf,
 }
 
 impl AcpConfig {
@@ -94,6 +97,7 @@ impl AcpConfig {
             attachments_root: Some(home.join(".ironclaw").join("attachments")),
             home: home.to_path_buf(),
             quiet_limit: QUIET_LIMIT,
+            system_settings: closed::gemini_system_settings(),
         }
     }
 
@@ -201,7 +205,7 @@ impl AcpRuntime {
             tokio::fs::create_dir_all(&self.config.work_dir)
                 .await
                 .ok()?; // silent-ok: the spawn below fails on the missing folder
-            Host::start(&self.config, &self.config.work_dir, None)
+            Host::start(&self.config, &self.config.work_dir, &Reach::Folder)
                 .inspect_err(|error| tracing::debug!(%error, "acp: model probe not started"))
                 .ok() // silent-ok: logged; reported as closed
         };
@@ -344,6 +348,10 @@ impl TurnRuntime for AcpRuntime {
         })
     }
 
+    fn runs_host_tools_only(&self) -> bool {
+        self.config.agent.closes()
+    }
+
     fn compaction(&self) -> RuntimeCompaction {
         let command = self.config.agent.compact;
         RuntimeCompaction {
@@ -393,7 +401,7 @@ impl TurnRuntime for AcpRuntime {
         let briefing = Briefing {
             turn: Notes::default()
                 .instructions(listed.requested)
-                .then(crate::input_notes(&input)),
+                .then(crate::thread_notes(thread, &input)),
             profile: listed.profile,
             recalled: crate::recalled_block(&input),
         };
@@ -420,7 +428,15 @@ impl TurnRuntime for AcpRuntime {
             crate::slot::report_cancelled(claim, self.sink.clone(), thread_id, run_id);
             return Ok(started);
         }
-        let mut host = Host::start(&self.config, &work_dir, self.config.attached(&thread_id))?;
+        let reach = match (thread.host_tools_only(), self.config.attached(&thread_id)) {
+            (true, _) => Reach::Only(self.mcp_server.to_string()),
+            (false, Some(dir)) => Reach::Attached(dir),
+            (false, None) => Reach::Folder,
+        };
+        if let Reach::Only(server) = &reach {
+            closed::prepare(&self.config, server).await?;
+        }
+        let mut host = Host::start(&self.config, &work_dir, &reach)?;
         let session = SharedSession::default();
         let (done_tx, done) = watch::channel(false);
         let (stop, stopping) = watch::channel(false);
@@ -453,6 +469,7 @@ impl TurnRuntime for AcpRuntime {
             noted: Arc::clone(&self.noted),
             levels: Arc::clone(&self.levels),
             work_dir,
+            reach,
             mcp,
             cancelled,
             stopping,

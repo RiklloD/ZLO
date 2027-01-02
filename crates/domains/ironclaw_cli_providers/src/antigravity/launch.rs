@@ -240,6 +240,26 @@ pub(super) async fn prepare_dirs(config: &AntigravityConfig) -> std::io::Result<
     Ok(())
 }
 
+/// The agent file of a thread with only ZLO's own tools
+/// (`ThreadRecord::host_tools_only`): an agent of agy's with none of its own.
+const CLOSED_AGENT: &str = include_str!("../../prompts/antigravity_closed_agent.md");
+const CLOSED_AGENT_NAME: &str = "zlo-closed";
+
+/// Start `cmd` as that agent. agy falls back to its ordinary one without a
+/// word when it cannot find the file, so the turn also watches what is
+/// called ([`super::mcp_call::strays`]).
+pub(super) async fn close(cmd: &mut Command, c: &AntigravityConfig) -> std::io::Result<()> {
+    let dir = c.profile_dir.join("config").join("agents");
+    private_dir_all(&dir).await?;
+    let file = dir.join(format!("{CLOSED_AGENT_NAME}.md"));
+    let there = tokio::fs::read(&file).await;
+    if !there.is_ok_and(|text| text == CLOSED_AGENT.as_bytes()) {
+        tokio::fs::write(&file, CLOSED_AGENT).await?;
+    }
+    cmd.arg("--agent").arg(CLOSED_AGENT_NAME);
+    Ok(())
+}
+
 /// `create_dir_all`, with every folder it creates 0700.
 pub(super) async fn private_dir_all(path: &Path) -> std::io::Result<()> {
     let mut builder = tokio::fs::DirBuilder::new();
@@ -426,7 +446,7 @@ pub(super) fn takes_eager_servers(initialize: &Value) -> bool {
     at_least(initialize, FIRST_LAZY_MCP_CLI)
 }
 
-fn at_least(initialize: &Value, version: (u64, u64, u64)) -> bool {
+pub(crate) fn at_least(initialize: &Value, version: (u64, u64, u64)) -> bool {
     initialize["agentInfo"]["version"]
         .as_str()
         .and_then(parse_version)

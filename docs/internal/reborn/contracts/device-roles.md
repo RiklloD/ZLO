@@ -73,7 +73,7 @@ An engine that knows nothing of roles has no `devices` in its map and no
    (`MapDevices.manages`). Otherwise the person says: on the last screen of setup
    where a new computer just joined (the other one is picked, for she is there
    already), else in Nova's pane, with the computers as buttons. The computer a first choice is made at becomes the shell.
-3. Later: Settings → Computers, "Nova runs on" and "You work from". A portable
+3. Later: Settings → Nova, "Nova runs on", and Settings → Computers, "You work from". A portable
    COO is allowed and says that Nova rests while it sleeps.
 
 ## What the COO does, and what the others do not
@@ -130,8 +130,21 @@ theirs. The app reads and sets it on the COO; agents through the setting `nova.m
   from before the setting keeps the one she ran on, fixed within a minute of the first start.
 - Her chat follows it before each message. When it cannot run (signed out, removed) something stands in; the choice
   stays, and she is back on it as soon as it can.
-- Only runtimes that can hold her to ZLO's own tools are offered (`runs_host_tools_only`): Claude Code and ZLO's own
-  loop, on the ChatGPT plan or an API key.
+- Only runtimes that can hold her to ZLO's own tools are offered (`runs_host_tools_only`): ZLO's own loop (the ChatGPT
+  plan, an API key), Claude Code (`--tools ""`), Codex (each source of its own tools off for the thread,
+  `codex/closed.rs`), Antigravity (an agent file without tools; the turn ends if it calls one all the same) and, in
+  `acp/closed.rs`, OpenCode (`permission: {"*": "deny"}` but for ZLO's server), Kimi Code from 2.12 (an agent file
+  whose `tools` names only ZLO's server; a new session after each start of ZLO) and Gemini CLI from 0.74.1 (a system
+  settings file without core tools, skills and hooks, no extensions, no other server; refused where an administrator
+  has a settings file of their own). Kimi and Gemini CLI were read in their source, not yet run live.
+- An ACP agent of hers that completes a call of its own all the same has its turn ended.
+- Not offered, and named in the picker (`NovaModelView.left_out`), as of January 2027: Cursor (permission rules only),
+  Copilot CLI (`--available-tools` does not say how it names an MCP server's tools), Grok Build (a model can bring its
+  own toolset over the profile's list), Qwen Code (an empty list is ignored, and some tools pass a full one), Kiro (V3
+  takes no agent at launch, and its docs do not say what a list leaves), Muse Code (its switches leave reading, search
+  and web).
+- Her background decisions are single questions. Antigravity and OpenCode take none, so there the first other provider
+  she could run on answers them.
 - It is no part of configuration sync. It goes with her chat (`ThreadMoveHeader.nova_model`).
 
 ## Moving Nova
@@ -177,8 +190,11 @@ takes with it, and are not run on A.
 - **Home.** The app talks to the engine of the computer it runs on. Without one
   (ZLO Light, engine switched off) it talks to the COO, else to the first saved
   computer. A pick saved by an older version is dropped.
-- **Settings** pages about one computer keep their line of computers. Looking at
-  another one's settings is a visit: back in the garden the app is home again.
+- **Settings** have two sections. *All computers*: what sync keeps the same or what shows all of them (Nova,
+  Computers, Profiles, Threads, Memory, Skills, Permissions, Notifications, Usage). *One computer*: what belongs to
+  one (Providers, Plugins, Keys, Hooks, Automations, Projects, Files, traces, Operator), with the computers over it; a press
+  on one turns the whole section to it. Looking at another one's settings is a visit: back in the garden the app is
+  home again.
 - **Nova's chat** is a conversation with `Talk.on` = the COO, the same way a side
   chat on a linked computer is shown. Her directives (`present`, held words,
   proposed starts) are taken from the COO's hint stream and from no other.
@@ -186,6 +202,9 @@ takes with it, and are not run on A.
   computer it is on (`GardenPlace.computer`).
 - **New work** from the writing line goes to the COO when the profile is there,
   unless a computer is picked.
+
+- **Files** for a message to another computer may have been added before it was known where it goes. The path stays on
+  this computer and the file is uploaded when the message is sent (`attachments.carry_over`).
 
 ## Not covered
 

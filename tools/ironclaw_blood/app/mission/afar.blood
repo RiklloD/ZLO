@@ -144,7 +144,6 @@ struct Retry { id: str, text: str, pills: Vec<zlo.kit.Pill> }
 
 pub fn upload(mut s: zlo.State, on: str, thread: str, move h: zlo.compose.inline.Held) -> bool {
     if !here(s) || on.is_empty() || zlo.mission.live.runs_on(s, thread) != on { return false }
-    if (try zlo.client.attachments.local_paths_for_remote(h.files)) is .Err(e) { zlo.mission.notice(mut s, e.message); return false }
     let k = key(on, thread)
     let prev = s.mission.afar.retries.remove(k)
     let id = if prev is .Some(r) && r.text == h.text && r.pills == h.pills { r.id.clone() } else { zlo.mission.next_action(mut s) }
@@ -155,7 +154,7 @@ pub fn upload(mut s: zlo.State, on: str, thread: str, move h: zlo.compose.inline
     // A missing connection can return the draft synchronously.
     s.mission.sheet.reply.clear()
     s.mission.sheet.files.clear()
-    zlo.mission.live.send(mut s, .Upload { on: on.clone(), id, thread_id: thread.clone(), draft: move h, row })
+    zlo.mission.live.send(mut s, .Upload { on: on.clone(), id, thread_id: thread.clone(), draft: move h, row, away: zlo.compose.files.limits(s, on) })
     true
 }
 

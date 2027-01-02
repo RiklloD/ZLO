@@ -1076,3 +1076,73 @@ async fn a_turn_runs_in_the_threads_worktree_else_the_profile_folder() {
     assert_eq!(opened[0]["params"]["cwd"], worktree.as_str(), "{log}");
     assert_eq!(opened[1]["params"]["cwd"], folder.as_str(), "{log}");
 }
+
+/// Nova's thread on Codex: none of its own tools, none of the person's MCP
+/// servers, ZLO's route, and nobody asked. An ordinary thread keeps them.
+#[tokio::test]
+async fn a_closed_thread_runs_with_none_of_codexs_own_tools() {
+    let dir = tempfile::tempdir().unwrap();
+    let recorder = Arc::new(Recorder::default());
+    let bridge = CliBridge::new(DEFAULT_APPROVAL_TIMEOUT);
+    bridge.set_mcp_url("http://127.0.0.1:9/mcp".into());
+    let rt = runtime(dir.path(), &recorder, Arc::clone(&bridge));
+    assert!(rt.runs_host_tools_only());
+    let fake = std::fs::read_to_string(dir.path().join("codex")).unwrap();
+    let asks = r#"printf '{"jsonrpc":"2.0","id":901,"method":"item/fileChange/requestApproval","params":{"itemId":"x"}}\n'"#;
+    let fake = fake
+        .replace(
+            r#"{"config":{}}"#,
+            r#"{"config":{"mcp_servers":{"mine":{}}}}"#,
+        )
+        .replace(
+            "      sleep 0.6\n",
+            &format!("      {asks}\n      sleep 0.6\n"),
+        );
+    std::fs::write(dir.path().join("codex"), fake).unwrap();
+    let ordinary = thread(&rt).await;
+    let mut nova = thread(&rt).await;
+    nova.profile_id = Some(
+        ironclaw_orchestrator::model::ProfileId::new(
+            ironclaw_product_contracts::profiles::NOVA_PROFILE_ID,
+        )
+        .unwrap(),
+    );
+    let mut rx = bridge.subscribe();
+    let mut turn = input();
+    turn.briefing = Some("THREE THINGS WAIT".into());
+    rt.start_turn(&nova, turn).await.unwrap();
+    events_until_end(&mut rx).await;
+    let closed = log(dir.path());
+    let start = closed
+        .lines()
+        .find(|line| line.contains(r#""method":"thread/start""#))
+        .and_then(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .unwrap();
+    let config = &start["params"]["config"];
+    for key in [
+        "features.shell_tool",
+        "features.unified_exec",
+        "features.plugins",
+        "features.view_image",
+        "agents.enabled",
+        "mcp_servers.mine.enabled",
+    ] {
+        assert_eq!(config[key], false, "{key}: {config}");
+    }
+    assert_eq!(config["web_search"], "disabled");
+    assert!(config["mcp_servers.zlo_bridge"]["url"].is_string());
+    assert_eq!(start["params"]["sandbox"], "read-only");
+    assert!(closed.contains("THREE THINGS WAIT"), "{closed}");
+    assert!(!closed.contains("t3_delegate"), "{closed}");
+    assert!(
+        closed.contains(r#""id":901,"#) && closed.contains(r#"{"decision":"decline"}"#),
+        "{closed}"
+    );
+
+    // An ordinary thread asks the person, whom nobody plays here: stopped.
+    rt.start_turn(&ordinary, input()).await.unwrap();
+    wait_for_log(dir.path(), r#""sandbox":"workspace-write""#).await;
+    rt.cancel(&ordinary, "done").await.unwrap();
+    let open = log(dir.path())[closed.len()..].to_string();
+    assert!(!open.contains("features.shell_tool"), "{open}");
+}

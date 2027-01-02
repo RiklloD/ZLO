@@ -145,6 +145,7 @@ async fn a_nova_from_before_keeps_what_she_runs_on() {
     let view = h.engine.nova_model_view(&scope()).await.unwrap();
     assert!(view.standing_in);
     assert_eq!(view.chosen, Some(choice("acme", "m1")));
+    assert!(view.left_out.iter().any(|name| name == "Cursor"));
 
     *h.rt.brand.lock().unwrap() = Some("acme");
     says(&h, &hers).await;

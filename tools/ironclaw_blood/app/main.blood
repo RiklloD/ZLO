@@ -13,9 +13,9 @@ namespace zlo
 priv const USAGE: str = "usage: zlo [--page NAME] [--size WxH] [--thread ID] [--voice]\n       zlo --scene NAME [--snap OUT.png] [--size WxH] [--turns N] [--retina]\n       zlo --drive OUT.png [--size WxH] -- STEP...\nA build that is not installed needs ZLO_HOME=<a data folder>, or --mine to open your own."
 
 /// The settings pages `--page` can open on.
-priv const ALL: [Page; 20] = [
+priv const ALL: [Page; 21] = [
     .Notifications, .Automations, .Files, .Projects, .Profiles, .Extensions, .Skills, .Settings, .Threads, .Appearance
-    .Permissions, .Traces, .Voice, .Providers, .Operator, .Usage, .Memory, .Keys, .Hooks, .Computers
+    .Permissions, .Traces, .Voice, .Providers, .Operator, .Usage, .Memory, .Keys, .Hooks, .Computers, .Nova
 ]
 
 fn start() -> u8 needs { ui.WindowHost, zlo.client.Wire, zlo.client.keychain.Login, std.sys.Env, std.sys.Fs, zlo.client.file_index.Names, zlo.host.Pipe, zlo.host.Window, zlo.host.Mac, zlo.host.Shader, zlo.host.Pictures, zlo.host.Win, zlo.speech.Native, std.sys.Process, std.sys.Stdio, std.sys.Signals, std.sys.Unix, std.sys.Net, std.sys.Clock } fails { std.os.Errno } {

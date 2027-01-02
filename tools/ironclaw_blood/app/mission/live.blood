@@ -44,7 +44,8 @@ pub enum Request {
     /// The person turned to Nova from here: what "this" is to her.
     TurnedToNova(zlo.client.mission.GardenPlace)
     /// A message to Nova (its thread is made first if need be).
-    NovaMessage(zlo.compose.inline.Held)
+    /// `away`: what her engine takes, when it is on another computer.
+    NovaMessage { said: zlo.compose.inline.Held, away: Option<zlo.client.attachments.AttachmentLimits> }
     /// A page of the settled work one computer holds; `asked` numbers the query.
     Ledger { on: str, request: zlo.client.mission.MissionLedgerRequest, asked: u64 }
     /// An approval (native or CLI) or a sign-in, through the gate's command.
@@ -64,7 +65,7 @@ pub enum Request {
     Continue { thread_id: str, run_id: Option<str> }
     /// A message into a thread. The engine takes one id once, however often it is sent.
     Message { id: str, thread_id: str, text: str }
-    Upload { on: str, id: str, thread_id: str, draft: zlo.compose.inline.Held, row: u64 }
+    Upload { on: str, id: str, thread_id: str, draft: zlo.compose.inline.Held, row: u64, away: zlo.client.attachments.AttachmentLimits }
 }
 
 /// The thread the request is about, which decides the computer asked.
@@ -774,7 +775,7 @@ pub fn asked_of(s: zlo.State, request: Request) -> str {
         .Ledger { on, .. } | .Upload { on, .. } => on.clone()
         .Start { on, .. } => on.clone()
         .Kept { on, .. } => on.clone()
-        .NovaThread | .TurnedToNova(_) | .NovaMessage(_) => zlo.computers.devices.nova_key(s)
+        .NovaThread | .TurnedToNova(_) | .NovaMessage { .. } => zlo.computers.devices.nova_key(s)
         .DeclineAgentAsk { request_id } => of_item(s, request_id, "")
         .MarkAttention(m) => of_item(s, m.source_ref, "")
         other => {
@@ -873,7 +874,7 @@ fn answered(mut s: zlo.State, who: str, move request: Request, move got: Result<
             (_, .Some(f)) => zlo.mission.talk.unreachable(mut s, zlo.mission.phrase.refusal(f))
             _ => {}
         }
-        .NovaMessage(said) => if failed is .Some(f) { zlo.mission.talk.unsaid(mut s, said, zlo.mission.phrase.refusal(f)) }
+        .NovaMessage { said, .. } => if failed is .Some(f) { zlo.mission.talk.unsaid(mut s, said, zlo.mission.phrase.refusal(f)) }
         .Ledger { request: asked_for, asked, .. } => {
             let page: Result<zlo.client.mission.MissionLedgerPage, str> = match (reply, failed) {
                 (.Some(.Page(p)), _) => .Ok(p.clone())
@@ -887,7 +888,7 @@ fn answered(mut s: zlo.State, who: str, move request: Request, move got: Result<
             // The gate refused (the form changed, or was answered elsewhere): its sheet has the whole form.
             if !settled(mut s, move again, failed) && s.mission.store.task(thread_id) is .Some(_) { zlo.mission.open_node(mut s, .Task(thread_id.clone())) }
         }
-        .Upload { on, id, thread_id, draft, row } => {
+        .Upload { on, id, thread_id, draft, row, .. } => {
             let ack: Option<zlo.client.wire.SubmitAck> = if reply is .Some(.Sent(a)) && !(a.landed() is .Refused) { .Some(a.clone()) } else { .None }
             zlo.mission.afar.uploaded(mut s, on, thread_id, id, row, draft, ack)
             if ack is .None {
@@ -931,10 +932,10 @@ fn ask(c: zlo.client.Client, channel: str, request: Request, cancel: std.tasks.C
         .Start { start, files, near, .. } => return .Started(zlo.client.mission.start_with(c, start, zlo.client.attachments.carried(files, near)?)?)
         .NovaThread => return .Nova { thread_id: zlo.client.mission.nova_thread(c)?.thread_id }
         .TurnedToNova(place) => { let _ = zlo.client.mission.nova_thread(c, .Some(place.clone()))? }
-        .NovaMessage(said) => {
+        .NovaMessage { said, away } => {
             let nova = zlo.client.mission.nova_thread(c)?
             let out = zlo.compose.inline.outgoing(said)
-            let _ = zlo.client.threads.send_message(c, channel, nova.thread_id, out.text, zlo.client.attachments.prepare(c, nova.thread_id, out.files, cancel)?)?
+            let _ = zlo.client.threads.send_message(c, channel, nova.thread_id, out.text, zlo.client.attachments.prepare(c, nova.thread_id, out.files, away, cancel)?)?
         }
         .Ledger { request, .. } => return .Page(zlo.client.mission.ledger(c, request)?)
         .ResolveGate { gate, decision } => zlo.client.threads.resolve_gate(c, gate, decision)?
@@ -953,9 +954,9 @@ fn ask(c: zlo.client.Client, channel: str, request: Request, cancel: std.tasks.C
             // No run to retry (a restart cut it): the thread goes on from where it stopped.
             .None => { let _ = zlo.client.threads.send_message(c, channel, thread_id, CONTINUE, [])? }
         }
-        .Upload { id, thread_id, draft, .. } => {
+        .Upload { id, thread_id, draft, away, .. } => {
             let out = zlo.compose.inline.outgoing(draft)
-            return .Sent(zlo.client.threads.send_words(c, channel, thread_id, zlo.client.threads.Outgoing { id: id.clone(), words: out.text.clone() }, zlo.client.attachments.prepare(c, thread_id, out.files, cancel)?)?)
+            return .Sent(zlo.client.threads.send_words(c, channel, thread_id, zlo.client.threads.Outgoing { id: id.clone(), words: out.text.clone() }, zlo.client.attachments.prepare(c, thread_id, out.files, .Some(away.clone()), cancel)?)?)
         }
         .Message { id, thread_id, text } => return .Sent(zlo.client.threads.send_words(c, channel, thread_id, zlo.client.threads.Outgoing { id: id.clone(), words: text.clone() })?)
     }

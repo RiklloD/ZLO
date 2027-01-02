@@ -20,6 +20,8 @@
 //! use tools) through a per-turn `config` override and token; Codex's ask
 //! before each of those calls is answered yes. Codex's own subagents (`multi_agent`)
 //! are disabled: subagents are orchestrator threads (`t3_delegate`).
+//! A thread with only ZLO's own tools (`ThreadRecord::host_tools_only`) runs
+//! without any of Codex's ([`closed`]).
 //!
 //! While a turn runs, reply and reasoning-summary deltas, tool rows with
 //! their streaming output and the turn's diff go to the bridge's live
@@ -29,6 +31,7 @@
 
 mod actions;
 mod asks;
+mod closed;
 mod command;
 mod compact;
 mod defaults;
@@ -58,7 +61,7 @@ use tokio::process::Child;
 use tokio::sync::{mpsc, watch};
 
 use crate::bridge::CliBridge;
-use crate::bridge_tools::TurnMcpToken;
+use crate::bridge_tools::{CODEX_ROUTE_NAME, TurnMcpToken};
 use crate::journal;
 use crate::permissions::{self, PermissionRequest};
 use crate::rpc::{self, Inbound, RpcClient, RpcError};
@@ -401,6 +404,7 @@ impl CodexRuntime {
             session,
             cwd,
             model: thread.model.clone(),
+            closed: thread.host_tools_only(),
             text: text.to_string(),
             context,
             effort: effort.map(str::to_string),
@@ -646,6 +650,8 @@ struct Turn {
     /// session's own folder (checked before the turn started).
     cwd: PathBuf,
     model: Option<String>,
+    /// The agent has only ZLO's own tools.
+    closed: bool,
     text: String,
     context: TurnContext,
     /// The thread's effort pick; over the configured default.
@@ -1219,7 +1225,11 @@ impl Turn {
                 session: &self.session,
                 cwd: &self.cwd,
                 model: self.model.as_deref(),
-                policy: self.policy().await,
+                policy: match self.closed {
+                    true => closed::POLICY,
+                    false => self.policy().await,
+                },
+                closed: self.closed,
                 mcp,
                 start_over: true,
             },
@@ -1266,17 +1276,22 @@ impl Turn {
     /// Server requests: approvals go through the shared seam; everything a
     /// person would have to answer mid-turn is declined.
     fn answer_request(&self, client: &RpcClient, id: Value, method: &str, params: &Value) {
-        if asks::spawn_route_ask(self, client, &id, method, params)
-            || plan::answer_question(
-                self.bridge.as_ref(),
-                client,
-                &self.thread_id,
-                &self.run_id,
-                &id,
-                method,
-                params,
-            )
-        {
+        if asks::spawn_route_ask(self, client, &id, method, params) {
+            return;
+        }
+        if self.closed {
+            closed::refuse(client, &id, method);
+            return;
+        }
+        if plan::answer_question(
+            self.bridge.as_ref(),
+            client,
+            &self.thread_id,
+            &self.run_id,
+            &id,
+            method,
+            params,
+        ) {
             return;
         }
         let approval = match method {
@@ -1390,6 +1405,8 @@ struct OpenAs<'a> {
     /// `(approval policy, sandbox)`.
     policy: (&'static str, &'static str),
     mcp: Option<&'a TurnMcpToken>,
+    /// Only ZLO's own tools.
+    closed: bool,
     /// Start a new thread when Codex no longer has the saved one.
     start_over: bool,
 }
@@ -1432,6 +1449,9 @@ async fn open_session(
         params["model"] = json!(model);
     }
     params["config"] = thread_config(open.mcp);
+    if open.closed {
+        closed::shut(client, open.cwd, &mut params["config"]).await?;
+    }
     let mut resumed = None;
     if let Some(id) = saved_thread(config, open.session).await {
         let mut params = params.clone();
@@ -1632,6 +1652,11 @@ impl TurnRuntime for CodexRuntime {
         true
     }
 
+    /// See [`closed`].
+    fn runs_host_tools_only(&self) -> bool {
+        true
+    }
+
     fn default_work_dir(&self) -> Option<PathBuf> {
         Some(self.config.work_dir.clone())
     }
@@ -1678,15 +1703,23 @@ impl TurnRuntime for CodexRuntime {
             .await;
         // The preamble goes once per session (this process); the skills this
         // message asks for and the goal go with every turn that has them.
-        let session = self.primed.take(&thread.thread_id, listed.profile.as_ref());
+        let closed = thread
+            .host_tools_only()
+            .then(|| crate::closed_session(listed.profile.as_ref(), CODEX_ROUTE_NAME));
+        let session = match &closed {
+            Some(notes) => self.primed.first(&thread.thread_id).then(|| notes.clone()),
+            None => self.primed.take(&thread.thread_id, listed.profile.as_ref()),
+        };
         let turn = crate::context_meter::Notes::default()
             .instructions(listed.requested)
-            .then(crate::input_notes(&input));
+            .then(crate::thread_notes(&thread, &input));
         let context = TurnContext {
             notes: crate::prompt_context(session.as_ref(), &turn, &input),
             if_fresh: match session {
                 Some(_) => None,
-                None => crate::session_context(listed.profile.as_ref()).text(),
+                None => closed
+                    .unwrap_or_else(|| crate::session_context(listed.profile.as_ref()))
+                    .text(),
             },
             delegated: matches!(
                 input.origin,

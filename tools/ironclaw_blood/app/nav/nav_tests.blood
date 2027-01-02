@@ -8,14 +8,14 @@ test "every settings page is listed once" {
         assert !e.label.is_empty()
         assert !zlo.pages.blurb_of(e.label).is_empty()
     } }
-    assert seen.len() == 20
+    assert seen.len() == 21
 }
 
 test "search finds a page by a setting on it" {
     provide { std.sys.Random.Fixed } {
         let s = zlo.testing.state()
         let hits = search(s, "worktree")
-        assert hits[0].0 == "Agent"
+        assert hits[0].0 == SHARED
         assert hits[0].1[0].entry.page == .Threads
         assert hits[0].1[0].setting == .Some("Worktrees")
         assert search(s, "open login")[0].1[0].entry.page == .Settings
@@ -93,10 +93,9 @@ test "escape clears the search, then leads back to the garden" {
 test "up and down go through the pages while the list has the keyboard" {
     provide { std.sys.Random.Fixed } {
         let s = zlo.testing.live()
-        zlo.frame.show(mut s, .Settings)
+        zlo.frame.show(mut s, groups()[0].pages[0].page)
         let w = zlo.hand.window(mut s)
         let first = groups()[0].pages[0]
-        assert first.page == .Settings
         zlo.hand.act(mut s, mut w, [.Focus { id: list(s).child("p-${first.label}").child("row").child("hit") }])
         assert s.frame.in_list
         zlo.hand.act(mut s, mut w, [.Key { key: .Down }])
@@ -104,7 +103,7 @@ test "up and down go through the pages while the list has the keyboard" {
         assert s.page == second.page
         // The keyboard went along.
         zlo.hand.act(mut s, mut w, [.Key { key: .Down }, .Key { key: .Up }, .Key { key: .Up }, .Key { key: .Up }])
-        assert s.page == .Settings
+        assert s.page == first.page
     }
 }
 
@@ -153,5 +152,45 @@ test "a found setting stands under its page's name, and the icon beside the name
         let found = w.rect_of(words.child("under").child("found")) ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
         assert icon.w == 16.0 && std.f32.abs(icon.y + icon.h * 0.5 - name.y - name.h * 0.5) <= 1.0
         assert found.x == name.x && found.x == icon.x + 22.0 && found.y >= name.y + name.h && found.h == 16.0
+    }
+}
+
+test "a page is in the section of whom its settings are for" {
+    for g in groups() { for e in g.pages {
+        let single = zlo.target.machine_scoped(e.page) || zlo.target.of_the_app(e.page)
+        assert (g.name == SINGLE) == single
+    } }
+}
+
+priv fn pages(s: zlo.State, query: str) -> Vec<zlo.Page> {
+    let out: Vec<zlo.Page> = []
+    for (_, hits) in listed(s, query) { for h in hits { out.push(h.entry.page) } }
+    out
+}
+
+test "a press on a computer turns the second section to it, and the window's own pages wait for this one" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.testing.state()
+        assert zlo.scenes.computers.set(mut s, "settings-there")
+        assert title(s, SINGLE) == SINGLE
+        assert !pages(s, "").contains(.Appearance) && pages(s, "").contains(.Providers) && pages(s, "").contains(.Profiles)
+        assert pages(s, "wallpaper").contains(.Appearance)
+        // From a page that is the same everywhere, the press shows what it was for.
+        zlo.frame.show(mut s, .Profiles)
+        turn(mut s, zlo.scenes.computers.STUDIO)
+        assert s.page == .Providers
+        zlo.frame.show(mut s, .Files)
+        turn(mut s, zlo.peers.THIS)
+        assert s.page == .Files
+    }
+}
+
+test "the bar says which computers do not take part in the shared settings" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.testing.state()
+        assert zlo.scenes.computers.set(mut s, "computers-sync")
+        assert zlo.computers.syncing.apart(s) == ["Mac mini"]
+        s.prefs.config_sync_off = []
+        assert zlo.computers.syncing.apart(s).is_empty()
     }
 }

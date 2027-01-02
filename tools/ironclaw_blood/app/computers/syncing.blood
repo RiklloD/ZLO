@@ -70,6 +70,18 @@ pub enum Job {
 
 pub fn enabled(s: zlo.State, key: str) -> bool { !s.prefs.config_sync_off.contains(key) }
 
+/// The computers that do not take part now: switched off, too old, or the last pass failed.
+pub fn apart(s: zlo.State) -> Vec<str> {
+    let out: Vec<str> = []
+    if s.computers.app_only { return out }
+    for e in s.computers.registry.environments {
+        let off = !enabled(s, e.environment_id)
+        let failed = if s.computers.sync.rows.get_view(e.environment_id) is .Some(r) { r.phase is .Failed(_) | .NeedsUpdate(_) } else { false }
+        if off || failed { out.push(e.label.clone()) }
+    }
+    out
+}
+
 pub fn running(s: zlo.State, key: str) -> bool { s.computers.sync.rows.get_view(key) is .Some(r) && r.running }
 
 pub fn main_id(s: zlo.State) -> Option<str> { if s.computers.sync.primary is .Some(p) { p.environment_id.clone() } else { .None } }

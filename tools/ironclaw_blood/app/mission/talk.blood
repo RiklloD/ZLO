@@ -274,7 +274,7 @@ pub fn arrived(mut s: zlo.State, thread_id: str) {
         // Nobody here will see the answer come in.
         let claim = std.mem.replace(mut s.mission.talk.claim, .None)
         zlo.voice.submission_silent(mut s, claim)
-        zlo.mission.live.send(mut s, .NovaMessage(said))
+        zlo.mission.live.send(mut s, .NovaMessage { said, away: zlo.compose.files.away(s, thread(s)) })
     }
 }
 
@@ -347,7 +347,7 @@ priv fn pass_on(mut s: zlo.State) {
         return
     }
     if id.is_empty() { find(mut s) }
-    else if s.fixture { zlo.mission.live.send(mut s, .NovaMessage(zlo.compose.inline.join(s.mission.talk.waiting, zlo.compose.inline.Held {}))) }
+    else if s.fixture { zlo.mission.live.send(mut s, .NovaMessage { said: zlo.compose.inline.join(s.mission.talk.waiting, zlo.compose.inline.Held {}), away: .None }) }
     else { zlo.mission.thread.open(mut s, id); deliver(mut s) }
 }
 
@@ -357,7 +357,7 @@ priv fn deliver(mut s: zlo.State) {
     let said = std.mem.replace(mut s.mission.talk.waiting, zlo.compose.inline.Held {})
     if said.is_empty() { return }
     let id = thread(s)
-    if s.fixture { s.mission.live.sent.push(.NovaMessage(said)); return }
+    if s.fixture { s.mission.live.sent.push(.NovaMessage { said, away: zlo.compose.files.away(s, thread(s)) }); return }
     // A send the engine refused left its words in the conversation's composer.
     let left = if zlo.mission.thread.trouble(s, id).is_empty() { zlo.compose.inline.Held {} } else { zlo.compose.held_of(s, id) }
     let claim = std.mem.replace(mut s.mission.talk.claim, .None)
