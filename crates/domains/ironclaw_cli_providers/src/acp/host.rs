@@ -50,6 +50,12 @@ impl Host {
         let name = config.agent.id;
         let unavailable = |what: String| RuntimeError::Unavailable(format!("{name}: {what}"));
         let mut command = Command::new(&config.binary);
+        if let Reach::Only(server) = reach {
+            let closing = config.agent.closing;
+            command
+                .args(closing.args(&config.state_dir, server))
+                .envs(closing.env(&config.state_dir));
+        }
         command
             .args(config.agent.args)
             .envs(config.agent.environment(reach))

@@ -199,7 +199,7 @@ pub fn card(s: zlo.State, mut v: ui.View<zlo.Msg>, room: f32) {
         if !n.error.is_empty() { zlo.pages.error(mut v, l, n.error) }
         if n.open {
             v.col("choices", ui.Box { w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets { top: 8.0 }, style: v.style(l.wipe(ui.Style {})) }) { mut v =>
-                if now.options.is_empty() { zlo.pages.muted(mut v, l, "none", "Nothing she can run on is signed in there. Claude, Codex, Antigravity, OpenCode, a ChatGPT plan or an API key will do.") }
+                if now.options.is_empty() { zlo.pages.muted(mut v, l, "none", "Nothing she can run on is signed in there. Claude, Codex, Antigravity, Gemini CLI, Kimi, OpenCode, a ChatGPT plan or an API key will do.") }
                 for o in now.options {
                     v.col("on-${o.provider}", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
                         zlo.kit.line_fill(mut v, l, "t", o.name, l.xs())
@@ -207,9 +207,13 @@ pub fn card(s: zlo.State, mut v: ui.View<zlo.Msg>, room: f32) {
                         zlo.pages.press.line(mut v, l, "models", presses, room, 4.0, { i => msg(.Choose { choice: zlo.client.mission.NovaModelChoice { provider: o.provider.clone(), model: .Some(o.models[i].clone()) } }) })
                     }
                 }
+                if !now.left_out.is_empty() { zlo.pages.muted(mut v, l, "left-out", left_out(now.left_out)) }
             }
         }
     }
 }
+
+/// Why an agent the person knows is not among the choices.
+pub fn left_out(names: Vec<str>) -> str { "Not offered: ${std.text.join(names, ", ")}. Nothing sure switches off their own tools." }
 
 pub fn is_it(now: Option<zlo.client.mission.NovaModelChoice>, provider: str, model: str) -> bool { now is .Some(c) && c.provider == provider && c.model == .Some(model.clone()) }

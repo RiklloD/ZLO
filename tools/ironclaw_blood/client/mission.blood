@@ -724,6 +724,8 @@ pub struct NovaModelView {
     /// It cannot run now: she is on another until it can.
     pub standing_in: bool = false
     pub options: Vec<NovaModelOption> = []
+    /// Agents she cannot run on, by name: nothing sure switches their own tools off.
+    pub left_out: Vec<str> = []
 }
 
 pub fn nova_model(c: zlo.client.Client) -> NovaModelView needs { zlo.client.Wire } fails { zlo.client.Failure } {

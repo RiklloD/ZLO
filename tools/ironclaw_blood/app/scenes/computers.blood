@@ -47,6 +47,7 @@ pub fn set(mut s: zlo.State, name: str) -> bool {
                     zlo.client.mission.NovaModelOption { provider: "codex", name: "Codex CLI", brand: "codex", models: ["gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna"] }
                     zlo.client.mission.NovaModelOption { provider: "opencode-cli", name: "OpenCode", brand: "opencode-cli", models: ["zai-coding-plan/glm-5.4", "opencode/big-pickle"] }
                 ]
+                left_out: ["Copilot CLI", "Cursor", "Grok Build", "Kiro", "Muse Code", "Qwen Code"]
             })
         }
         "settings-there" | "settings-there-light" => {

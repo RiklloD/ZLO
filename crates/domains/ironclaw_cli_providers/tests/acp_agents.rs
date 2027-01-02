@@ -14,8 +14,10 @@ use async_trait::async_trait;
 use ironclaw_cli_providers::acp::agents::{AGENTS, AcpAgent};
 use ironclaw_cli_providers::acp::{AcpConfig, AcpRuntime};
 use ironclaw_cli_providers::bridge::{
-    CliBridge, DEFAULT_APPROVAL_TIMEOUT, GateAnswer, GateView, LiveEvent, QuestionView, ToolState,
+    CliBridge, DEFAULT_APPROVAL_TIMEOUT, GateAnswer, GateView, LiveEvent, QuestionView,
+    SessionGrant, ToolState,
 };
+use ironclaw_cli_providers::bridge_tools::{BridgeCallApproval, BridgeToolProvider};
 use ironclaw_host_api::agent_plan::{QuestionAnswer, QuestionValue};
 use ironclaw_host_api::ids::{TenantId, ThreadId, UserId};
 use ironclaw_orchestrator::model::{Millis, ThreadRecord, ThreadScope};
@@ -160,7 +162,7 @@ impl Rig {
         std::fs::write(self.dir.path().join("answer"), answer.to_string()).unwrap();
     }
 
-    async fn start(&self, text: &str, model: Option<&str>) {
+    async fn admit(&self, text: &str, model: Option<&str>) -> Result<TurnAdmission, RuntimeError> {
         let input = TurnInput {
             text: text.into(),
             memory: None,
@@ -175,7 +177,11 @@ impl Rig {
             holds: None,
             briefing: None,
         };
-        let started = self.rt.start_turn(&self.thread, input).await.unwrap();
+        self.rt.start_turn(&self.thread, input).await
+    }
+
+    async fn start(&self, text: &str, model: Option<&str>) {
+        let started = self.admit(text, model).await.unwrap();
         assert!(matches!(started, TurnAdmission::Started { .. }));
     }
 
@@ -484,6 +490,204 @@ async fn a_closed_opencode_has_only_zlos_server() {
     );
     let live = rig.bridge.snapshot(&rig.thread.thread_id);
     assert!(live.is_none_or(|live| live.gates.is_empty()));
+}
+
+/// The one tool ZLO has in these tests.
+struct Garden;
+
+#[async_trait]
+impl BridgeToolProvider for Garden {
+    fn tools(&self) -> Vec<Value> {
+        vec![json!({"name": "garden_look", "description": "d", "inputSchema": {}})]
+    }
+    fn handles(&self, name: &str) -> bool {
+        name == "garden_look"
+    }
+    async fn call_approval(&self, _: &SessionGrant, _: &str) -> BridgeCallApproval {
+        BridgeCallApproval::Allow
+    }
+    async fn call(&self, _: &ThreadRecord, _: &str, _: &Value) -> Value {
+        Value::Null
+    }
+}
+
+/// Makes `rig` Nova's, its agent one that answers `version`, and writes what
+/// it was started with to `args` and `env`. `SERVER` in what it plays is the
+/// name ZLO's server has.
+fn close(rig: &mut Rig, version: &str) {
+    rig.bridge.add_tool_provider(Arc::new(Garden));
+    rig.thread.profile_id = Some(
+        ironclaw_orchestrator::model::ProfileId::new(
+            ironclaw_product_contracts::profiles::NOVA_PROFILE_ID,
+        )
+        .unwrap(),
+    );
+    let hooks = r#"
+printf '%s\n' "$@" > "$D/args"; env > "$D/env"
+say() { S=$(grep -o 'ironclaw_[0-9a-f]*' "$D/log" | tail -n 1); printf '%s\n' "$1" | sed "s/SERVER/$S/g"; }
+initialize() { ok "{\"agentInfo\":{\"version\":\"VERSION\"},\"agentCapabilities\":$CAPS}"; }
+while IFS= read -r line; do"#;
+    let binary = rig.dir.path().join("agent");
+    let body = std::fs::read_to_string(&binary).unwrap();
+    let hooks = hooks.replace("VERSION", version);
+    // The last loop of the script is the one that reads requests.
+    let at = body.rfind("\nwhile IFS= read -r line; do").unwrap();
+    let rest = &body[at + "\nwhile IFS= read -r line; do".len()..];
+    std::fs::write(&binary, format!("{}{hooks}{rest}", &body[..at])).unwrap();
+}
+
+/// A permission request for the call `c1`.
+fn asks_for(call: Value) -> Value {
+    let mut ask = ask_about_c1();
+    ask["params"]["toolCall"] = call;
+    ask
+}
+
+/// Kimi Code and Gemini CLI hold Nova to ZLO's server: what each is started
+/// with, its requests for ZLO's tools let through and no other.
+#[tokio::test]
+async fn closed_kimi_and_gemini_have_only_zlos_server() {
+    let modes = r#"MODES='"configOptions":[{"id":"mode","category":"mode","currentValue":"default","options":[{"value":"default"}]}]'
+session_new() { ok "{\"sessionId\":\"s1\",$MODES}"; }
+session_load() { ok "{$MODES}"; }"#;
+    let meta =
+        json!({"gemini-cli": {"mcp": {"server_name": "SERVER", "tool_name": "garden_look"}}});
+    for (id, version, ours) in [
+        (
+            "kimi-cli",
+            "2.12.0",
+            json!({"toolCallId": "c1", "title": "mcp__SERVER__garden_look", "kind": "other"}),
+        ),
+        (
+            "gemini-cli",
+            "0.74.1",
+            json!({"toolCallId": "c1", "title": "look", "kind": "other", "_meta": meta}),
+        ),
+    ] {
+        let mut rig = Rig::with(agent(id), modes, |config| {
+            config.system_settings = config.state_dir.join("none.json");
+        })
+        .await;
+        close(&mut rig, version);
+        let shell = json!({"toolCallId": "c1", "title": "Shell", "kind": "execute"});
+        for (call, option) in [(ours, "once"), (shell, "reject")] {
+            rig.play(
+                &[asks_for(call), json!("WAIT"), say("m1", "Hello")],
+                json!({"stopReason": "end_turn"}),
+            );
+            let nth = rig.sent("session/prompt").len() + 1;
+            let outcome = rig.turn(nth, "what waits?").await;
+            assert_eq!(
+                outcome.status,
+                TurnEndStatus::Completed,
+                "{id}: {outcome:?}"
+            );
+            let log = rig.log();
+            let answer = log.lines().rfind(|line| line.contains("optionId")).unwrap();
+            assert!(answer.contains(&format!("\"{option}\"")), "{id}: {answer}");
+        }
+        let server = rig.sent("session/new")[0]["params"]["mcpServers"][0]["name"].clone();
+        let server = server.as_str().unwrap();
+        let read = |name: &str| std::fs::read_to_string(rig.dir.path().join(name)).unwrap();
+        let state = format!(".ironclaw/acp/{id}");
+        let args: Vec<String> = read("args").lines().map(str::to_string).collect();
+        if id == "kimi-cli" {
+            let file = rig.dir.path().join(&state).join("zlo-closed.md");
+            assert_eq!(args, ["--agent-file", file.to_str().unwrap(), "acp"]);
+            let agent = read(&format!("{state}/zlo-closed.md"));
+            assert!(
+                agent.contains(&format!(
+                    "tools:\n  - \"mcp__{server}__*\"\nsubagents: []\n"
+                )),
+                "{agent}"
+            );
+        } else {
+            assert_eq!(
+                args,
+                [
+                    "--extensions",
+                    "none",
+                    "--allowed-mcp-server-names",
+                    server,
+                    "--acp"
+                ]
+            );
+            let file = rig.dir.path().join(&state).join("zlo-closed.json");
+            let env = read("env");
+            assert!(env.contains(&format!(
+                "GEMINI_CLI_SYSTEM_SETTINGS_PATH={}\n",
+                file.display()
+            )));
+            assert!(env.contains("GEMINI_CLI_TRUST_WORKSPACE=true\n"));
+            let settings: Value =
+                serde_json::from_str(&read(&format!("{state}/zlo-closed.json"))).unwrap();
+            assert_eq!(
+                (&settings["tools"]["core"], &settings["skills"]["enabled"]),
+                (&json!([]), &json!(false))
+            );
+        }
+        let live = rig.bridge.snapshot(&rig.thread.thread_id);
+        assert!(live.is_none_or(|live| live.gates.is_empty()));
+    }
+}
+
+/// A Kimi from before its switch says nothing of ignoring it, and a session
+/// keeps the tools it was opened with: neither runs Nova.
+#[tokio::test]
+async fn a_closed_kimi_is_new_enough_and_its_session_this_zlos() {
+    let mut rig = Rig::new(agent("kimi-cli"), "").await;
+    close(&mut rig, "2.11.4");
+    let error = rig.turn(1, "hi").await.error.unwrap();
+    assert!(error.contains("update it"), "{error}");
+    assert!(rig.sent("session/new").is_empty());
+
+    let mut rig = Rig::new(agent("kimi-cli"), "").await;
+    close(&mut rig, "2.12.0");
+    let key = rig.thread.native_session_id.clone().unwrap();
+    let sessions = rig.dir.path().join(".ironclaw/acp/kimi-cli/sessions");
+    std::fs::create_dir_all(&sessions).unwrap();
+    std::fs::write(sessions.join(key), "from-before").unwrap();
+    for nth in [1, 2] {
+        assert_eq!(rig.turn(nth, "hi").await.status, TurnEndStatus::Completed);
+    }
+    assert_eq!(rig.sent("session/new").len(), 1);
+    let loaded = rig.sent("session/load");
+    assert_eq!(loaded.len(), 1);
+    assert_eq!(loaded[0]["params"]["sessionId"], "s1");
+}
+
+/// Gemini CLI reads one settings file of the highest rank: an
+/// administrator's stays in force.
+#[tokio::test]
+async fn a_closed_gemini_leaves_an_administrators_settings_alone() {
+    let mut rig = Rig::with(agent("gemini-cli"), "", |config| {
+        config.system_settings = config.binary.clone();
+    })
+    .await;
+    close(&mut rig, "0.74.1");
+    let refused = rig.admit("hi", None).await.unwrap_err().to_string();
+    assert!(refused.contains("administrator"), "{refused}");
+    assert!(rig.log().is_empty());
+}
+
+/// A closed agent that read a file all the same is stopped, one whose own
+/// call was refused goes on.
+#[tokio::test]
+async fn a_closed_agent_that_uses_its_own_tool_is_stopped() {
+    for (ended, status) in [
+        ("completed", TurnEndStatus::Failed),
+        ("failed", TurnEndStatus::Completed),
+    ] {
+        let mut rig = Rig::new(agent("opencode-cli"), "").await;
+        close(&mut rig, "2.6.7");
+        let read = json!({"sessionUpdate": "tool_call", "toolCallId": "c1", "title": "notes.md", "kind": "read", "status": ended});
+        rig.play(
+            &[update(read), say("m1", "Hello")],
+            json!({"stopReason": "end_turn"}),
+        );
+        let outcome = rig.turn(1, "what waits?").await;
+        assert_eq!(outcome.status, status, "{outcome:?}");
+    }
 }
 
 /// Cursor opens no session before its stored sign-in is picked up.

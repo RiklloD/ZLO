@@ -21,6 +21,7 @@
 //! without a prompt. A message sent while a turn runs is queued.
 
 pub mod agents;
+mod closed;
 mod compact;
 mod failure;
 mod forms;
@@ -81,6 +82,8 @@ pub struct AcpConfig {
     pub home: PathBuf,
     /// How long a turn may stand still before it is ended.
     pub quiet_limit: Duration,
+    /// Where Gemini CLI keeps an administrator's settings.
+    pub system_settings: PathBuf,
 }
 
 impl AcpConfig {
@@ -94,6 +97,7 @@ impl AcpConfig {
             attachments_root: Some(home.join(".ironclaw").join("attachments")),
             home: home.to_path_buf(),
             quiet_limit: QUIET_LIMIT,
+            system_settings: closed::gemini_system_settings(),
         }
     }
 
@@ -429,6 +433,9 @@ impl TurnRuntime for AcpRuntime {
             (false, Some(dir)) => Reach::Attached(dir),
             (false, None) => Reach::Folder,
         };
+        if let Reach::Only(server) = &reach {
+            closed::prepare(&self.config, server).await?;
+        }
         let mut host = Host::start(&self.config, &work_dir, &reach)?;
         let session = SharedSession::default();
         let (done_tx, done) = watch::channel(false);

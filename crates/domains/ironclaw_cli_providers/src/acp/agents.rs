@@ -10,6 +10,8 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
+use super::closed::Closing;
+
 /// A session setting that makes the agent ask first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct AskSetting {
@@ -38,6 +40,8 @@ pub struct AcpAgent {
     /// The agent's own command that compacts a session, sent as a prompt;
     /// used only when the session lists it.
     pub(crate) compact: Option<&'static str>,
+    /// How it is held to ZLO's own tools.
+    pub(crate) closing: Closing,
 }
 
 impl AcpAgent {
@@ -55,10 +59,9 @@ impl AcpAgent {
             .collect()
     }
 
-    /// Whether it can be started with no tool but ZLO's. The others have no
-    /// setting for it that was seen to hold.
+    /// Whether it can be started with no tool but ZLO's.
     pub(crate) fn closes(&self) -> bool {
-        self.env.iter().any(|(key, _)| *key == OPENCODE_CONFIG)
+        self.closing != Closing::Never
     }
 }
 
@@ -114,6 +117,7 @@ pub const AGENTS: [AcpAgent; 8] = [
         login: "opencode auth login",
         stored_login: None,
         compact: Some("/compact"),
+        closing: Closing::OpenCodeRules,
     },
     AcpAgent {
         id: "cursor-cli",
@@ -126,6 +130,8 @@ pub const AGENTS: [AcpAgent; 8] = [
         login: "cursor-agent login",
         stored_login: Some("cursor_login"),
         compact: None,
+        // Only permission rules, and some of its tools have none.
+        closing: Closing::Never,
     },
     AcpAgent {
         id: "copilot-cli",
@@ -137,6 +143,9 @@ pub const AGENTS: [AcpAgent; 8] = [
         login: "copilot login",
         stored_login: None,
         compact: Some("/compact"),
+        // `--available-tools` is an allowlist, but nothing says how it names an
+        // MCP server's tools.
+        closing: Closing::Never,
     },
     AcpAgent {
         id: "gemini-cli",
@@ -148,6 +157,7 @@ pub const AGENTS: [AcpAgent; 8] = [
         login: "gemini",
         stored_login: None,
         compact: None,
+        closing: Closing::GeminiSettings,
     },
     AcpAgent {
         id: "grok-cli",
@@ -159,6 +169,8 @@ pub const AGENTS: [AcpAgent; 8] = [
         login: "grok login",
         stored_login: None,
         compact: None,
+        // A profile's tool list is dropped when a model brings its own harness.
+        closing: Closing::Never,
     },
     AcpAgent {
         id: "kimi-cli",
@@ -170,6 +182,7 @@ pub const AGENTS: [AcpAgent; 8] = [
         login: "kimi login",
         stored_login: None,
         compact: Some("/compact"),
+        closing: Closing::KimiAgentFile,
     },
     AcpAgent {
         id: "qwen-cli",
@@ -181,6 +194,9 @@ pub const AGENTS: [AcpAgent; 8] = [
         login: "qwen",
         stored_login: None,
         compact: None,
+        // An empty core list is ignored, and its agent, skill and workflow tools
+        // pass a full one.
+        closing: Closing::Never,
     },
     AcpAgent {
         id: "kiro-cli",
@@ -197,6 +213,9 @@ pub const AGENTS: [AcpAgent; 8] = [
         login: "kiro-cli login",
         stored_login: None,
         compact: None,
+        // An agent's tool list cannot be given to V3's `acp` at launch, and what
+        // one with only an MCP server leaves is not written down.
+        closing: Closing::Never,
     },
 ];
 
@@ -228,6 +247,15 @@ mod tests {
             r#"{"permission":{"*":"deny","ironclaw_ab12_*":"allow"}}"#
         );
         let closing: Vec<&str> = AGENTS.iter().filter(|a| a.closes()).map(|a| a.id).collect();
-        assert_eq!(closing, ["opencode-cli"]);
+        assert_eq!(closing, ["opencode-cli", "gemini-cli", "kimi-cli"]);
+        // What Nova's model picker says of the rest, Muse Code among them.
+        let mut out: Vec<&str> = AGENTS
+            .iter()
+            .filter(|a| !a.closes())
+            .map(|a| a.name)
+            .collect();
+        out.push("Muse Code");
+        out.sort_unstable();
+        assert_eq!(out, ironclaw_orchestrator::nova_model::CANNOT_HOLD_HER);
     }
 }

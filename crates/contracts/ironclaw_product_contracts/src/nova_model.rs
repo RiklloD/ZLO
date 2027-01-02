@@ -38,6 +38,10 @@ pub struct NovaModelView {
     pub standing_in: bool,
     #[serde(default)]
     pub options: Vec<NovaModelOption>,
+    /// Agents ZLO runs that she cannot, by name: nothing sure switches
+    /// their own tools off.
+    #[serde(default)]
+    pub left_out: Vec<String>,
 }
 
 /// Input `{}`.

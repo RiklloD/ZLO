@@ -446,7 +446,7 @@ pub(super) fn takes_eager_servers(initialize: &Value) -> bool {
     at_least(initialize, FIRST_LAZY_MCP_CLI)
 }
 
-fn at_least(initialize: &Value, version: (u64, u64, u64)) -> bool {
+pub(crate) fn at_least(initialize: &Value, version: (u64, u64, u64)) -> bool {
     initialize["agentInfo"]["version"]
         .as_str()
         .and_then(parse_version)
